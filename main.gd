@@ -1,6 +1,8 @@
 extends Node3D
 # Mochi Coaster Operator - minimal Godot build
-# First-person platform operation: gate -> boarding -> safety-bar check -> dispatch -> pedal lift -> loop.
+# First-person platform operation: gate -> boarding -> safety-bar check -> dispatch ->
+# auto-run to the slope, then mount the winch bicycle beside the panel and mash Space
+# to haul the train up the lift (side camera; stopping on the slope costs rating).
 
 const PLATFORM_Y := 0.9
 const CAR_OFFSETS := [3.6, 1.2, -1.2, -3.6]
@@ -17,8 +19,22 @@ var lift_top_s := 0.0
 var train_s := 0.0
 var train_v := 0.0
 var travelled := 0.0
-var pedal_power := 0.0
 var in_lift := false
+# --- winch-bicycle pedal lift ---
+const BIKE_POS := Vector3(9.6, PLATFORM_Y, 2.6)  # bicycle beside the control panel
+const LIFT_SPEED := 2.0        # smooth constant climb speed while mashing
+const MASH_WINDOW := 0.45      # max seconds between Space presses that still counts as mashing
+var pedal_active := false      # player mounted on the bicycle, side camera
+var mash_timer := 99.0         # seconds since the last Space press
+var pedal_angle := 0.0
+var pedal_grace := 0.0         # no rating penalty right after mounting
+var lift_stopped := false
+var rating := 100.0            # simple evaluation score, persists across cycles
+var rating_flash := 0.0
+var avatar: Dictionary = {}
+var crank_node: Node3D
+var pedal_nodes: Array[Node3D] = []
+var drum_node: Node3D
 
 var cars: Array[Node3D] = []
 var bars: Array = []        # {pivot, lamp_mat, checked, car, seat}
@@ -40,6 +56,9 @@ var hud_prompt: Label
 var hud_message: Label
 var hud_pedal_bg: ColorRect
 var hud_pedal_fill: ColorRect
+var hud_rating: Label
+var hud_rating_flash: Label
+var hud_cross: Label
 var message_timer := 0.0
 var interact_kind := ""
 var interact_index := -1
@@ -110,6 +129,7 @@ func _ready() -> void:
 	_build_environment()
 	_build_track_mesh()
 	_build_station()
+	_build_bicycle()
 	_build_train()
 	_build_passengers()
 	_build_hud()
@@ -119,7 +139,7 @@ func _ready() -> void:
 		print("[autotest] start, track length=", track_length)
 	if shot_mode > 0:
 		_setup_shot(shot_mode)
-		if shot_mode >= 6:
+		if shot_mode >= 6 and shot_mode <= 8:
 			hud_layer.visible = false
 	if movie_mode:
 		hud_layer.visible = false
@@ -1689,13 +1709,238 @@ func _update_panel_visuals(delta: float) -> void:
 		State.WAIT_CLOSE: txt = "ゲート閉"
 		State.BAR_CHECK: txt = "安全バー確認 %d/%d" % [done, bars.size()]
 		State.READY: txt = "発車可能"
-		State.RUNNING: txt = "走行中"
+		State.RUNNING: txt = "巻き上げ中" if pedal_active else "走行中"
 		State.WAIT_ALIGHT_OPEN: txt = "降車案内"
 		State.ALIGHTING: txt = "降車中"
 		State.WAIT_ALIGHT_CLOSE: txt = "ゲート閉"
 	if panel_display and panel_display.text != txt:
 		panel_display.text = txt
 
+
+# ---------- winch bicycle (pedal lift) ----------
+func _wheel(parent: Node, center: Vector3, radius: float, tire_m: Material, spoke_m: Material) -> void:
+	# spoked wheel in the XY plane (axle along z), for the bicycle / drum / pulleys
+	var mi := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = radius - 0.055
+	tm.outer_radius = radius
+	tm.rings = 28
+	tm.ring_segments = 10
+	tm.material = tire_m
+	mi.mesh = tm
+	mi.position = center
+	mi.rotation.x = PI / 2.0
+	parent.add_child(mi)
+	for i in 6:
+		var a := float(i) * PI / 3.0
+		var rim := center + Vector3(cos(a), sin(a), 0) * (radius - 0.05)
+		beam(parent, center, rim, 0.014, spoke_m, 6)
+	cylm(parent, center, 0.045, 0.045, 0.10, MATS["steel_dark"], Vector3(PI / 2, 0, 0), 12)
+
+func _chain_run(parent: Node, p1: Vector3, p2: Vector3) -> void:
+	# a run of small dark links between two points (drive chain / haul cable)
+	var dist := p1.distance_to(p2)
+	var n := maxi(2, int(dist / 0.15))
+	var dir := (p2 - p1).normalized()
+	for i in n + 1:
+		var p := p1.lerp(p2, float(i) / float(n))
+		var link := boxm(parent, p, Vector3(0.085, 0.035, 0.05), MATS["steel_dark"])
+		link.look_at_from_position(p, p + dir, Vector3.UP)
+		link.rotate_object_local(Vector3(0, 0, 1), float(i % 2) * PI / 2.0)
+
+func _build_bicycle() -> void:
+	# Hand-built wooden winch bicycle beside the control panel: pedalling it
+	# turns a chainring -> belt -> winch drum -> haul cable to the lift base.
+	var root := Node3D.new()
+	root.position = BIKE_POS
+	add_child(root)
+	var wood: Material = MATS["wood_dark"]
+	var wood2: Material = MATS["support"]
+	var iron: Material = MATS["steel_dark"]
+	# ground skids + cross planks (fixed winch frame, not a rideable bike)
+	for sz in [-0.32, 0.32]:
+		boxm(root, Vector3(0, 0.05, sz), Vector3(2.0, 0.10, 0.16), wood)
+	for px in [-0.85, 0.0, 0.85]:
+		boxm(root, Vector3(px, 0.115, 0), Vector3(0.22, 0.05, 0.86), wood2)
+	# wheels (rear / front), fixed in stands
+	_wheel(root, Vector3(-0.55, 0.38, 0), 0.38, MATS["tire"], wood2)
+	_wheel(root, Vector3(0.62, 0.38, 0), 0.38, MATS["tire"], wood2)
+	for wx in [-0.55, 0.62]:
+		for sz in [-0.14, 0.14]:
+			beam(root, Vector3(wx, 0.38, sz * 0.4), Vector3(wx - 0.28, 0.10, sz), 0.03, wood)
+			beam(root, Vector3(wx, 0.38, sz * 0.4), Vector3(wx + 0.28, 0.10, sz), 0.03, wood)
+	# wooden frame: saddle (-0.08,1.02), head tube (0.40,0.95), crank (0.04,0.50)
+	var saddle := Vector3(-0.08, 0.98, 0)
+	var head := Vector3(0.40, 0.95, 0)
+	var crank := Vector3(0.04, 0.50, 0)
+	beam(root, Vector3(-0.55, 0.38, 0), saddle, 0.035, wood)
+	beam(root, saddle, head, 0.038, wood)
+	beam(root, head, Vector3(0.62, 0.38, 0), 0.033, wood)
+	beam(root, crank, saddle, 0.035, wood)
+	beam(root, crank, head, 0.038, wood)
+	beam(root, crank, Vector3(-0.55, 0.38, 0), 0.028, iron)
+	for sz in [-0.09, 0.09]:
+		beam(root, Vector3(-0.55, 0.38, sz), Vector3(-0.10, 0.94, sz * 0.5), 0.02, iron)
+	# iron bands + bolts where the frame meets
+	for jp in [saddle, head, crank]:
+		spherem(root, jp, 0.055, iron)
+	# saddle (leather) on its post
+	cylm(root, Vector3(-0.08, 0.99, 0), 0.028, 0.028, 0.12, iron)
+	boxm(root, Vector3(-0.08, 1.045, 0), Vector3(0.32, 0.06, 0.25), MATS["leather"])
+	boxm(root, Vector3(0.06, 1.03, 0), Vector3(0.16, 0.045, 0.11), MATS["leather"])
+	# swept-back handlebar with leather grips at (0.26, 1.18, +-0.24)
+	beam(root, head, Vector3(0.26, 1.18, 0), 0.028, iron)
+	cylm(root, Vector3(0.26, 1.18, 0), 0.024, 0.024, 0.56, iron, Vector3(PI / 2, 0, 0), 10)
+	for sz in [-0.24, 0.24]:
+		cylm(root, Vector3(0.26, 1.18, sz), 0.037, 0.037, 0.13, MATS["leather"], Vector3(PI / 2, 0, 0), 10)
+		spherem(root, Vector3(0.26, 1.18, sz * 1.22), 0.04, MATS["gold"])
+	# crank + chainring + pedals (rotates with pedal_angle)
+	crank_node = Node3D.new()
+	crank_node.position = crank
+	root.add_child(crank_node)
+	var ring := MeshInstance3D.new()
+	var rtm := TorusMesh.new()
+	rtm.inner_radius = 0.145
+	rtm.outer_radius = 0.19
+	rtm.rings = 24
+	rtm.ring_segments = 8
+	rtm.material = MATS["bronze_dark"]
+	ring.mesh = rtm
+	ring.rotation.x = PI / 2.0
+	crank_node.add_child(ring)
+	for i in 5:
+		var a := float(i) * TAU / 5.0
+		beam(crank_node, Vector3.ZERO, Vector3(cos(a), sin(a), 0) * 0.15, 0.016, MATS["bronze_dark"], 6)
+	cylm(crank_node, Vector3.ZERO, 0.04, 0.04, 0.30, iron, Vector3(PI / 2, 0, 0), 10)
+	pedal_nodes.clear()
+	for side in [-1.0, 1.0]:
+		# side -1: right pedal starts up; side +1: left pedal starts down
+		var arm_end := Vector3(0, -side * 0.17, side * 0.16)
+		beam(crank_node, Vector3(0, 0, side * 0.16), arm_end, 0.024, iron)
+		var pedal := Node3D.new()
+		pedal.position = arm_end
+		crank_node.add_child(pedal)
+		cylm(pedal, Vector3(0, 0, -side * 0.05), 0.018, 0.018, 0.10, iron, Vector3(PI / 2, 0, 0), 8)
+		boxm(pedal, Vector3(0, 0.01, 0), Vector3(0.20, 0.035, 0.12), wood2)
+		boxm(pedal, Vector3(0, 0.035, 0), Vector3(0.20, 0.02, 0.05), MATS["leather"])
+		pedal_nodes.append(pedal)
+	# winch drum on the track side, belt-driven from the chainring
+	var drum_c := Vector3(0.05, 0.58, -0.68)
+	for sz in [-0.92, -0.44]:
+		beam(root, Vector3(-0.30, 0.10, sz), drum_c + Vector3(0, 0, sz + 0.68), 0.04, wood)
+		beam(root, Vector3(0.40, 0.10, sz), drum_c + Vector3(0, 0, sz + 0.68), 0.04, wood)
+	drum_node = Node3D.new()
+	drum_node.position = drum_c
+	root.add_child(drum_node)
+	cylm(drum_node, Vector3.ZERO, 0.27, 0.27, 0.36, wood2, Vector3(PI / 2, 0, 0), 18)
+	for fz in [-0.20, 0.20]:
+		cylm(drum_node, Vector3(0, 0, fz), 0.34, 0.34, 0.045, iron, Vector3(PI / 2, 0, 0), 22)
+	for i in 4:
+		var wrap := MeshInstance3D.new()
+		var wtm := TorusMesh.new()
+		wtm.inner_radius = 0.272
+		wtm.outer_radius = 0.30
+		wtm.rings = 24
+		wtm.ring_segments = 8
+		wtm.material = MATS["rope"]
+		wrap.mesh = wtm
+		wrap.position = Vector3(0, 0, -0.12 + float(i) * 0.08)
+		wrap.rotation.x = PI / 2.0
+		drum_node.add_child(wrap)
+	# belt runs: chainring -> drum
+	_chain_run(root, crank + Vector3(0, 0.185, -0.02), drum_c + Vector3(0, 0.30, 0.16))
+	_chain_run(root, crank + Vector3(0, -0.185, -0.02), drum_c + Vector3(0, -0.30, 0.16))
+	# haul cable: drum -> pulley post at the platform corner -> lift-base housing
+	var drum_top := BIKE_POS + drum_c + Vector3(0, 0.30, 0)
+	var pulley_top := Vector3(11.85, PLATFORM_Y + 1.55, 1.95)
+	var housing_top := Vector3(13.6, 1.35, -2.2)
+	_chain_run(self, drum_top, pulley_top)
+	_chain_run(self, pulley_top, housing_top)
+	cylm(self, Vector3(11.85, PLATFORM_Y + 0.75, 1.95), 0.06, 0.08, 1.5, wood)
+	beam(self, Vector3(11.85, PLATFORM_Y + 1.35, 1.95), Vector3(11.35, PLATFORM_Y + 0.05, 2.45), 0.035, wood)
+	_wheel(self, pulley_top, 0.17, iron, MATS["bronze_dark"])
+	# lift-base sprocket housing beside the track
+	boxm(self, Vector3(13.6, 0.55, -2.2), Vector3(1.15, 1.1, 1.15), MATS["stone"])
+	boxm(self, Vector3(13.6, 1.16, -2.2), Vector3(1.3, 0.12, 1.3), wood)
+	_wheel(self, housing_top + Vector3(0, 0.05, 0), 0.24, iron, MATS["bronze_dark"])
+	_lantern_post(Vector3(10.85, PLATFORM_Y, 3.55), 2.3)
+	# player avatar (staff uniform + cap), shown only while pedalling
+	avatar = _make_person(Color(0.22, 0.64, 0.60), Color(0.46, 0.36, 0.26),
+		Color(0.94, 0.74, 0.58), Color(0.14, 0.11, 0.09), 2, 1.0)
+	add_child(avatar["node"])
+	avatar["node"].visible = false
+	_pose_avatar()
+
+func _ik2(l1: float, l2: float, ty: float, tz: float, bend_forward: bool) -> Array:
+	# two-bone IK in the sagittal plane for a limb hanging -y, facing +z.
+	# target (ty, tz) relative to the joint; returns [joint_rot_x, next_rot_x].
+	var d := clampf(sqrt(ty * ty + tz * tz), 0.08, l1 + l2 - 0.012)
+	var phi := atan2(tz, -ty)
+	var alpha := acos(clampf((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d), -1.0, 1.0))
+	var beta := acos(clampf((l1 * l1 + l2 * l2 - d * d) / (2.0 * l1 * l2), -1.0, 1.0))
+	if bend_forward:
+		# knee points forward (+z): thigh rotated past the target line
+		return [-(phi + alpha), PI - beta]
+	# elbow points back/down: upper arm short of the target line
+	return [-(phi - alpha), -(PI - beta)]
+
+func _pose_avatar() -> void:
+	if avatar.is_empty():
+		return
+	var node: Node3D = avatar["node"]
+	var j: Dictionary = avatar["joints"]
+	var bob := sin(pedal_angle * 2.0) * 0.012
+	node.position = BIKE_POS + Vector3(-0.08, 1.06 - 0.90 + bob, 0)
+	node.rotation = Vector3(0, PI / 2.0, 0)  # face +x, toward the lift
+	avatar["stand"].rotation = Vector3(0.06, 0, sin(pedal_angle) * 0.035)
+	# legs follow the pedals: crank centre is 0.12 ahead / 0.56 below the hips
+	for leg in [["hip_r", "knee_r", "ankle_r", pedal_angle],
+			["hip_l", "knee_l", "ankle_l", pedal_angle + PI]]:
+		var a: float = leg[3]
+		var ty := -0.56 + 0.17 * cos(a)
+		var tz := 0.12 + 0.17 * sin(a)
+		var ik := _ik2(0.42, 0.40, ty, tz, true)
+		j[leg[0]].rotation.x = ik[0]
+		j[leg[1]].rotation.x = ik[1]
+		j[leg[2]].rotation.x = -(ik[0] + ik[1]) * 0.9
+	# hands on the grips: 0.34 ahead / 0.12 above the hips, shoulder 0.52 above hips
+	var arm_ik := _ik2(0.30, 0.27, 0.12 - 0.52, 0.34, false)
+	j["sh_l"].rotation = Vector3(arm_ik[0], 0, -0.08)
+	j["sh_r"].rotation = Vector3(arm_ik[0], 0, 0.08)
+	j["el_l"].rotation.x = arm_ik[1]
+	j["el_r"].rotation.x = arm_ik[1]
+	# crank, level pedals and drum turn together
+	if crank_node:
+		crank_node.rotation.z = -pedal_angle
+	for pedal in pedal_nodes:
+		pedal.rotation.z = pedal_angle
+	if drum_node:
+		drum_node.rotation.z = -pedal_angle * 0.55
+
+func _update_pedal_camera() -> void:
+	# fixed side angle: pedalling player in front, train climbing behind
+	camera.global_position = Vector3(7.4, 2.6, 6.9)
+	camera.look_at(Vector3(11.2, 2.7, -4.2))
+
+func _pedal_mash() -> void:
+	mash_timer = 0.0
+
+func _mount_bicycle() -> void:
+	pedal_active = true
+	mash_timer = 99.0
+	pedal_grace = 1.2
+	lift_stopped = false
+	avatar["node"].visible = true
+	_pose_avatar()
+	_show_message("坂だ！ Space連打でペダルを漕いで巻き上げろ！")
+
+func _dismount_bicycle() -> void:
+	pedal_active = false
+	avatar["node"].visible = false
+	player_pos = PANEL_POS + Vector3(0, 0, 1.7)
+	yaw = 0.0
+	pitch = -0.10
+	_show_message("登り切った！ 操作盤に戻りました")
 
 # ---------- train / passengers ----------
 func _build_train() -> void:
@@ -2063,7 +2308,8 @@ func _build_hud() -> void:
 	panel.add_child(vbox)
 	_hud_label(vbox, "遺跡探検トロッコ 営業中", 20)
 	hud_objective = _hud_label(vbox, "", 17)
-	_hud_label(vbox, "WASD 移動 / マウス 視点 / E 操作 / Space ペダル", 13).modulate = Color(1, 1, 1, 0.75)
+	hud_rating = _hud_label(vbox, "評価：100", 17)
+	_hud_label(vbox, "WASD 移動 / マウス 視点 / E 操作 / Space連打 坂の巻き上げ", 13).modulate = Color(1, 1, 1, 0.75)
 	hud_prompt = _hud_label(layer, "", 21)
 	hud_prompt.anchor_left = 0.5
 	hud_prompt.anchor_right = 0.5
@@ -2088,7 +2334,21 @@ func _build_hud() -> void:
 	hud_message.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	hud_message.add_theme_constant_override("shadow_offset_x", 2)
 	hud_message.add_theme_constant_override("shadow_offset_y", 2)
+	hud_rating_flash = _hud_label(layer, "評価ダウン！", 34)
+	hud_rating_flash.anchor_left = 0.5
+	hud_rating_flash.anchor_right = 0.5
+	hud_rating_flash.offset_left = -200
+	hud_rating_flash.offset_top = 128
+	hud_rating_flash.offset_right = 200
+	hud_rating_flash.offset_bottom = 176
+	hud_rating_flash.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_rating_flash.add_theme_color_override("font_color", Color(1.0, 0.36, 0.28))
+	hud_rating_flash.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	hud_rating_flash.add_theme_constant_override("shadow_offset_x", 2)
+	hud_rating_flash.add_theme_constant_override("shadow_offset_y", 2)
+	hud_rating_flash.visible = false
 	var cross := _hud_label(layer, "+", 18)
+	hud_cross = cross
 	cross.anchor_left = 0.5
 	cross.anchor_right = 0.5
 	cross.anchor_top = 0.5
@@ -2205,8 +2465,10 @@ func _dispatch() -> void:
 	state = State.RUNNING
 	travelled = 0.0
 	train_v = 0.5
-	pedal_power = 0.0
-	_show_message("発車！ リフトでは Space 連打でペダルを漕いでください")
+	pedal_active = false
+	mash_timer = 99.0
+	lift_stopped = false
+	_show_message("発車！ 坂に来たら自転車で巻き上げ")
 
 func _arrive() -> void:
 	state = State.WAIT_ALIGHT_OPEN
@@ -2278,8 +2540,13 @@ func _process(delta: float) -> void:
 		message_timer -= delta
 		if message_timer <= 0.0:
 			hud_message.text = ""
-	if shot_mode == 0 and not autotest and not movie_mode:
+	if shot_mode == 0 and not autotest and not movie_mode and not pedal_active:
 		_update_player(delta)
+	if pedal_active and not movie_mode:
+		_update_pedal_camera()
+		_pose_avatar()
+	if rating_flash > 0.0:
+		rating_flash = maxf(0.0, rating_flash - delta)
 	_update_panel_visuals(delta)
 	_update_interact()
 	_update_hud()
@@ -2327,14 +2594,43 @@ func _update_train(delta: float) -> void:
 	var lift_a := fmod(lift_start_s - station_s + track_length, track_length)
 	var lift_b := fmod(lift_top_s - station_s + track_length, track_length)
 	in_lift = travelled > lift_a and travelled < lift_b
-	pedal_power = maxf(0.0, pedal_power - delta * 0.30)
-	if (autotest or movie_mode) and in_lift:
-		pedal_power = 1.0
+	mash_timer += delta
+	if pedal_active and ((autotest and not autotest_pedal_pause) or movie_mode):
+		_pedal_mash()  # scripted mashing for autotest / movie capture
+	# reaching the slope mounts the player on the winch bicycle;
+	# cresting it returns them to the control panel
+	if not pedal_active and travelled >= lift_a and travelled < lift_b:
+		_mount_bicycle()
+	elif pedal_active and travelled >= lift_b:
+		_dismount_bicycle()
 	var remaining := track_length - travelled
-	if in_lift:
-		var target_v := 0.8 + pedal_power * 2.2
-		train_v = move_toward(train_v, target_v, delta * 1.6)
+	if pedal_active:
+		# mashing: smooth constant climb; stop mashing: stops right away,
+		# no coasting and no rollback. A short grace creep right after
+		# mounting gives the player a moment to start mashing.
+		var mashing := mash_timer < MASH_WINDOW
+		pedal_grace = maxf(0.0, pedal_grace - delta)
+		var target_v := 0.0
+		if mashing:
+			target_v = LIFT_SPEED
+		elif pedal_grace > 0.0:
+			target_v = LIFT_SPEED * 0.55
+		var rate := 2.6 if target_v > train_v else 7.0
+		train_v = move_toward(train_v, target_v, delta * rate)
+		pedal_angle += train_v * delta * 2.4
+		# stopping on the slope costs rating: a flat hit per stop,
+		# then a steady drain while it stays stopped
+		if train_v < 0.05 and not mashing and pedal_grace <= 0.0:
+			if not lift_stopped:
+				lift_stopped = true
+				rating = maxf(0.0, rating - 1.0)
+				rating_flash = 30.0  # dev shot: keep the flash up until capture
+				_show_message("止まった！ 評価ダウン")
+			rating = maxf(0.0, rating - delta * 2.0)
+		elif train_v >= 0.3:
+			lift_stopped = false
 	elif travelled < lift_a:
+		# auto-run from the station to the foot of the slope
 		train_v = move_toward(train_v, 3.2, delta * 1.5)
 	else:
 		var h := _sample(train_s).y
@@ -2390,12 +2686,14 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_E:
 			_do_interact()
-		if event.keycode == KEY_SPACE and state == State.RUNNING and in_lift:
-			pedal_power = minf(1.0, pedal_power + 0.20)
+		if event.keycode == KEY_SPACE and pedal_active:
+			_pedal_mash()
 
 func _update_interact() -> void:
 	interact_kind = ""
 	interact_index = -1
+	if pedal_active:
+		return
 	if shot_mode > 0 and shot_mode > 2:
 		return
 	var pp := player_pos
@@ -2446,7 +2744,11 @@ func _update_hud() -> void:
 				if b["checked"]: done += 1
 			obj = "目標：列車の横を歩いて安全バーを確認 %d / %d" % [done, bars.size()]
 		State.READY: obj = "目標：操作盤で発車ボタン"
-		State.RUNNING: obj = "走行中" + ("　リフト：Space連打でペダル！" if in_lift else "")
+		State.RUNNING:
+			if pedal_active:
+				obj = "目標：Space連打で巻き上げ！ 止まると評価ダウン"
+			else:
+				obj = "走行中　坂に来たら自転車で巻き上げ"
 		State.ALIGHTING: obj = "目標：降車が終わるまで待つ"
 		State.WAIT_ALIGHT_OPEN: obj = "目標：操作盤でゲートを開けて降車案内"
 		State.WAIT_ALIGHT_CLOSE: obj = "目標：操作盤でゲートを閉める"
@@ -2457,9 +2759,17 @@ func _update_hud() -> void:
 		"gate_close": prompt = "[E] ゲートを閉める" + ("" if _panel_button_enabled("gate_close") else "（今は押せません）")
 		"bar": prompt = "[E] 安全バーを確認する"
 		"dispatch": prompt = "[E] 発車する" + ("" if _panel_button_enabled("dispatch") else "（今は押せません）")
+	if pedal_active:
+		prompt = "[Space] 連打！" + ("　止まってる！評価ダウン中" if lift_stopped else "")
 	hud_prompt.text = prompt
-	hud_pedal_bg.visible = state == State.RUNNING and in_lift
-	hud_pedal_fill.size.x = pedal_power * 334.0
+	hud_pedal_bg.visible = pedal_active
+	hud_pedal_fill.size.x = clampf(train_v / LIFT_SPEED, 0.0, 1.0) * 334.0
+	hud_pedal_fill.color = Color(0.92, 0.30, 0.24) if lift_stopped else Color(0.38, 0.82, 0.42)
+	hud_rating.text = "評価：%d" % int(round(rating))
+	hud_rating.modulate = Color(1.0, 0.45, 0.38) if rating < 90.0 else Color.WHITE
+	hud_rating_flash.visible = rating_flash > 0.0
+	if hud_cross:
+		hud_cross.visible = not pedal_active
 
 # ---------- screenshot / autotest ----------
 func _setup_seated(bars_closed: bool) -> void:
@@ -2551,6 +2861,32 @@ func _setup_shot(n: int) -> void:
 			state = State.WAIT_GATE
 			camera.global_position = Vector3(17.8, 4.6, 23.4)
 			camera.look_at(Vector3(4.0, 1.2, 13.8))
+		9, 10:
+			# winch bicycle from the gameplay side camera, train mid-slope;
+			# 9 = mashing smoothly, 10 = stopped with the rating-down display
+			_setup_seated(true)
+			state = State.RUNNING
+			train_s = curve.get_closest_offset(Vector3(15.5, 4.3, -13.5))
+			travelled = fmod(train_s - station_s + track_length, track_length)
+			in_lift = true
+			pedal_active = true
+			pedal_angle = 0.7
+			avatar["node"].visible = true
+			if n == 9:
+				train_v = LIFT_SPEED
+				mash_timer = 0.0
+				rating = 100.0
+				_show_message("坂だ！ Space連打でペダルを漕いで巻き上げろ！")
+			else:
+				train_v = 0.0
+				mash_timer = 99.0
+				lift_stopped = true
+				rating = 96.4
+				rating_flash = 30.0  # dev shot: keep the flash up until capture
+				_show_message("止まった！ 評価ダウン")
+			_update_train_transform()
+			_pose_avatar()
+			_update_pedal_camera()
 		5:
 			# wide: queue, station, ruins, park attractions
 			_setup_seated(true)
@@ -2559,7 +2895,6 @@ func _setup_shot(n: int) -> void:
 			travelled = fmod(train_s - station_s + track_length, track_length)
 			train_v = 2.2
 			in_lift = true
-			pedal_power = 0.65
 			_update_train_transform()
 			camera.global_position = Vector3(31, 27, 37)
 			camera.look_at(Vector3(-4, 0, -9))
@@ -2572,6 +2907,11 @@ func _capture_shot() -> void:
 	get_tree().quit()
 
 var _autotest_prev_state := -1
+var autotest_pedal_pause := false   # stop scripted mashing to test the stop penalty
+var autotest_pedal_phase := 0
+var autotest_pause_timer := 0.0
+var autotest_saw_pedal := false
+var autotest_saw_smooth := false
 
 func _press_panel_button(kind: String) -> bool:
 	player_pos = PANEL_POS + Vector3(0, 0, 1.7)
@@ -2619,7 +2959,51 @@ func _run_autotest(delta: float) -> void:
 				_press_panel_button("dispatch")
 				autotest_step = 4
 		4:
+			var lift_a := fmod(lift_start_s - station_s + track_length, track_length)
+			var lift_b := fmod(lift_top_s - station_s + track_length, track_length)
+			if pedal_active:
+				autotest_saw_pedal = true
+			match autotest_pedal_phase:
+				0:
+					# mounted and climbing smoothly at constant speed, then
+					# stop mashing mid-slope to test the stop + rating penalty
+					if pedal_active and travelled > lift_a + 3.0:
+						if train_v < LIFT_SPEED - 0.25:
+							print("[autotest] FAIL climb not smooth, v=", train_v)
+							get_tree().quit(1)
+							return
+						autotest_saw_smooth = true
+						autotest_pedal_pause = true
+						autotest_pause_timer = 0.0
+						autotest_pedal_phase = 1
+						print("[autotest] pedal: stop mashing mid-slope")
+				1:
+					autotest_pause_timer += delta
+					if autotest_pause_timer > 2.0:
+						if train_v >= 0.05:
+							print("[autotest] FAIL train did not stop, v=", train_v)
+							get_tree().quit(1)
+							return
+						if rating >= 100.0:
+							print("[autotest] FAIL no rating penalty, rating=", rating)
+							get_tree().quit(1)
+							return
+						print("[autotest] pedal: stopped, rating=", rating, " resume mashing")
+						autotest_pedal_pause = false
+						autotest_pedal_phase = 2
+				2:
+					if not pedal_active and travelled > lift_b:
+						if player_pos.distance_to(PANEL_POS + Vector3(0, 0, 1.7)) > 0.01:
+							print("[autotest] FAIL player not back at panel, pos=", player_pos)
+							get_tree().quit(1)
+							return
+						print("[autotest] pedal: crested, back at panel, rating=", rating)
+						autotest_pedal_phase = 3
 			if state == State.WAIT_ALIGHT_OPEN:
+				if not autotest_saw_pedal or not autotest_saw_smooth or autotest_pedal_phase != 3:
+					print("[autotest] FAIL pedal flow incomplete phase=", autotest_pedal_phase)
+					get_tree().quit(1)
+					return
 				_press_panel_button("gate_open")
 				autotest_step = 5
 		5:
