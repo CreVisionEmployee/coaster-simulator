@@ -38,7 +38,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' && inputs.release_tag == '' }}
 
 env:
-  GODOT_VERSION: "4.3.0"
+  GODOT_VERSION: "4.8.0"
 
 jobs:
   desktop-web:
