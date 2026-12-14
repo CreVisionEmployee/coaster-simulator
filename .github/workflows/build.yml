@@ -87,7 +87,7 @@ jobs:
 
       - name: Export Android APK
         run: |
-          godot --headless --export-release "Android" build/android/MochiCoasterOperator.apk
+          godot --headless --verbose --export-release "Android" build/android/MochiCoasterOperator.apk
 
       - name: Upload Android Artifact
         uses: actions/upload-artifact@v4
