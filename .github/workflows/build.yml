@@ -7,8 +7,7 @@ on:
   workflow_dispatch:
 
 env:
-  GODOT_VERSION: "4.3-stable"
-  GODOT_RELEASE_TAG: "4.3-stable"
+  GODOT_VERSION: "4.3.0"
 
 jobs:
   export-desktop:
@@ -22,8 +21,8 @@ jobs:
         uses: chickensoft-games/setup-godot@v2
         with:
           version: ${{ env.GODOT_VERSION }}
-          include-export-templates: true
-          export-templates-version: ${{ env.GODOT_RELEASE_TAG }}
+          use-dotnet: false
+          include-templates: true
 
       - name: Create output directories
         run: |
@@ -69,8 +68,8 @@ jobs:
         uses: chickensoft-games/setup-godot@v2
         with:
           version: ${{ env.GODOT_VERSION }}
-          include-export-templates: true
-          export-templates-version: ${{ env.GODOT_RELEASE_TAG }}
+          use-dotnet: false
+          include-templates: true
 
       - name: Configure Godot Android SDK Path
         run: |
