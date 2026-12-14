@@ -1,4 +1,4 @@
-name: Build Mochi Coaster Operator (Godot 4.3)
+name: Build Mochi Coaster Operator (Godot 4.8)
 
 on:
   push:
