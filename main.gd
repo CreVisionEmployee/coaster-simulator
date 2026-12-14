@@ -190,6 +190,8 @@ var lang := "ja"                 # "ja" / "en" (main UI; 3D signs stay Japanese)
 var lang_forced := false         # --lang= given on the command line
 var volume_pct := 80             # master volume 0..100
 var muted := false
+var renderer_pref := "opengl"    # "opengl" (Compatibility) / "vulkan" (Forward+)
+var renderer_current := "opengl" # renderer actually running this launch
 var tutorial_done := false       # first-day guide finished or skipped
 var tutorial_step := -1          # -1 inactive, 0..9 guide steps
 var tutorial_panel: PanelContainer
@@ -367,6 +369,8 @@ func _queue_of(slot: int) -> Array:
 	return queue if slot == 0 else queue2
 
 func _ready() -> void:
+	if _renderer_relaunch_if_needed():
+		return
 	rng.seed = 20261211
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--shot="):
@@ -5027,6 +5031,81 @@ func _build_audio() -> void:
 	print("[audio] ready in %d ms (sfx=%d bgm=%d)" % [
 		audio_init_ms, sfx_streams.size(), bgm_streams.size()])
 
+# ---------- renderer choice (OpenGL / Vulkan) ----------
+# The rendering method is fixed at engine start, so the choice is kept in
+# user://renderer.cfg and applied by relaunching the exported game with
+# --rendering-method/--rendering-driver when it differs from the running
+# renderer. Web and Android stay on OpenGL (Compatibility).
+func _renderer_switchable() -> bool:
+	return not OS.has_feature("web") and not OS.has_feature("android")
+
+func _renderer_cfg() -> ConfigFile:
+	var cfg := ConfigFile.new()
+	cfg.load("user://renderer.cfg")
+	return cfg
+
+func _save_renderer_pref(pending: bool) -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("renderer", "pref", renderer_pref)
+	cfg.set_value("renderer", "pending", pending)
+	cfg.save("user://renderer.cfg")
+
+func _renderer_relaunch_if_needed() -> bool:
+	renderer_current = "vulkan" if RenderingServer.get_current_rendering_method() == "forward_plus" else "opengl"
+	var cfg := _renderer_cfg()
+	renderer_pref = str(cfg.get_value("renderer", "pref", "opengl"))
+	if renderer_pref != "vulkan":
+		renderer_pref = "opengl"
+	if not _renderer_switchable():
+		renderer_pref = "opengl"
+		return false
+	if bool(cfg.get_value("renderer", "pending", false)):
+		# A relaunch was attempted last time. If we are not on the chosen
+		# renderer now, that attempt failed (e.g. no Vulkan support), so
+		# fall back to the running renderer instead of looping.
+		if renderer_current != renderer_pref:
+			print("[renderer] ", renderer_pref, " did not start; falling back to ", renderer_current)
+			renderer_pref = renderer_current
+		_save_renderer_pref(false)
+		return false
+	if renderer_pref == renderer_current:
+		return false
+	if OS.has_feature("editor"):
+		return false  # editor/dev run: applies to the exported game
+	if DisplayServer.get_name() == "headless":
+		return false
+	for arg in OS.get_cmdline_user_args():
+		if arg == "--autotest" or arg == "--movie" or arg.begins_with("--shot="):
+			return false
+	_save_renderer_pref(true)
+	var args := PackedStringArray(["--rendering-method",
+		"forward_plus" if renderer_pref == "vulkan" else "gl_compatibility",
+		"--rendering-driver",
+		"vulkan" if renderer_pref == "vulkan" else "opengl3", "--"])
+	args.append_array(OS.get_cmdline_user_args())
+	var pid := OS.create_instance(args)
+	if pid <= 0:
+		_save_renderer_pref(false)
+		print("[renderer] relaunch failed; staying on ", renderer_current)
+		return false
+	print("[renderer] relaunching as ", renderer_pref)
+	get_tree().quit()
+	return true
+
+func _set_renderer(pref: String) -> void:
+	if not _renderer_switchable():
+		return
+	renderer_pref = pref
+	_save_renderer_pref(false)
+	_play_sfx("click", -10.0)
+	_refresh_overlay()
+	if pref == renderer_current:
+		_show_message(_t("レンダラーは %s です" % ("Vulkan" if pref == "vulkan" else "OpenGL"),
+			"Renderer: %s" % ("Vulkan" if pref == "vulkan" else "OpenGL")))
+	else:
+		_show_message(_t("レンダラーを %s にしました。再起動すると反映されます" % ("Vulkan" if pref == "vulkan" else "OpenGL"),
+			"Renderer set to %s. Restart the game to apply." % ("Vulkan" if pref == "vulkan" else "OpenGL")))
+
 func _apply_volume() -> void:
 	if AudioServer.get_bus_count() <= 0:
 		return
@@ -5390,6 +5469,24 @@ func _ov_settings() -> void:
 	_make_button(row2, _t("次の曲", "Next track"), func() -> void:
 		_next_bgm()
 		_refresh_overlay(), false, 34, 13)
+	var row3 := HBoxContainer.new()
+	row3.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(row3)
+	if _renderer_switchable():
+		var rlabel := _ov_label(_t("レンダラー", "Renderer"), 14, Color(0.16, 0.13, 0.10), row3)
+		rlabel.autowrap_mode = TextServer.AUTOWRAP_OFF
+		rlabel.custom_minimum_size = Vector2(96, 0)
+		rlabel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		_make_button(row3, ("● " if renderer_pref == "opengl" else "") + "OpenGL",
+			func() -> void: _set_renderer("opengl"), false, 38, 14)
+		_make_button(row3, ("● " if renderer_pref == "vulkan" else "") + "Vulkan",
+			func() -> void: _set_renderer("vulkan"), false, 38, 14)
+		_ov_label(_t("再起動で反映（今は %s）" % ("Vulkan" if renderer_current == "vulkan" else "OpenGL"),
+			"Applies on restart (now %s)" % ("Vulkan" if renderer_current == "vulkan" else "OpenGL")),
+			12, Color(0.42, 0.38, 0.32))
+	else:
+		_ov_label(_t("レンダラー：OpenGL（この機種では固定）", "Renderer: OpenGL (fixed on this platform)"),
+			13, Color(0.42, 0.38, 0.32), row3)
 
 
 # ---------- HUD ----------
