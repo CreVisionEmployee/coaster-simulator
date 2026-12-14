@@ -1,0 +1,95 @@
+name: Build Mochi Coaster Operator (Godot 4.3)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.3-stable"
+  GODOT_RELEASE_TAG: "4.3-stable"
+
+jobs:
+  export-desktop:
+    name: Export Windows & Linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Godot & Export Templates
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          include-export-templates: true
+          export-templates-version: ${{ env.GODOT_RELEASE_TAG }}
+
+      - name: Create output directories
+        run: |
+          mkdir -p build/windows/x86_64 build/windows/x86_32 build/windows/arm64
+          mkdir -p build/linux/x86_64 build/linux/x86_32 build/linux/arm64 build/linux/arm32
+
+      - name: Export Windows (x86_64, x86_32, arm64)
+        run: |
+          godot --headless --export-release "Windows Desktop (x86_64)" build/windows/x86_64/MochiCoasterOperator.exe
+          godot --headless --export-release "Windows Desktop (x86_32)" build/windows/x86_32/MochiCoasterOperator.exe
+          godot --headless --export-release "Windows Desktop (arm64)" build/windows/arm64/MochiCoasterOperator.exe
+
+      - name: Export Linux (x86_64, x86_32, arm64, arm32)
+        run: |
+          godot --headless --export-release "Linux (x86_64)" build/linux/x86_64/MochiCoasterOperator.x86_64
+          godot --headless --export-release "Linux (x86_32)" build/linux/x86_32/MochiCoasterOperator.x86_32
+          godot --headless --export-release "Linux (arm64)" build/linux/arm64/MochiCoasterOperator.arm64
+          godot --headless --export-release "Linux (arm32)" build/linux/arm32/MochiCoasterOperator.arm32
+
+      - name: Upload Desktop Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mochi-coaster-operator-desktop
+          path: build/
+
+  export-android:
+    name: Export Android (All ABIs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Godot & Export Templates
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          include-export-templates: true
+          export-templates-version: ${{ env.GODOT_RELEASE_TAG }}
+
+      - name: Configure Godot Android SDK Path
+        run: |
+          mkdir -p ~/.config/godot
+          cat <<EOF > ~/.config/godot/editor_settings-4.editor_settings
+          [export/android]
+          java_sdk_path = "$JAVA_HOME"
+          android_sdk_path = "$ANDROID_HOME"
+          EOF
+
+      - name: Create Android output directory
+        run: mkdir -p build/android
+
+      - name: Export Android APK
+        run: |
+          godot --headless --export-release "Android" build/android/MochiCoasterOperator.apk
+
+      - name: Upload Android Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mochi-coaster-operator-android
+          path: build/android/
