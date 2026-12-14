@@ -46,7 +46,7 @@ var train_v := 0.0
 var travelled := 0.0
 var in_lift := false
 # --- winch-bicycle pedal lift ---
-const BIKE_POS := Vector3(9.6, PLATFORM_Y, 2.6)  # bicycle beside the control panel
+const BIKE_POS := Vector3(10.95, PLATFORM_Y, 2.6)  # bicycle beside the control panel
 const LIFT_SPEED := 2.0        # smooth constant climb speed while mashing
 const MASH_WINDOW := 0.45      # max seconds between Space presses that still counts as mashing
 var pedal_active := false      # player mounted on the bicycle, side camera
@@ -197,6 +197,7 @@ var tutorial_title: Label
 var tutorial_label: Label
 var tutorial_skip_button: Button
 var tutorial_cache := ""
+var tutorial_dim: ColorRect  # spotlight: bright hole over the target, dark around
 var stats_history: Array = []    # per-day {day, income, visitors, riders, rep, lv, wages}
 var total_income := 0            # lifetime gross sales (fares+priority+merch)
 var total_visitors := 0
@@ -280,7 +281,7 @@ var overlay_box: VBoxContainer
 var message_timer := 0.0
 var interact_kind := ""
 var interact_index := -1
-const PANEL_POS := Vector3(6.4, PLATFORM_Y, 2.45)
+const PANEL_POS := Vector3(8.6, PLATFORM_Y, 2.6)
 var panel_buttons := {}   # kind -> {pos, base, normal, mat, node, press, color}
 var panel_lamps := {}     # name -> material
 var panel_display: Label3D
@@ -313,6 +314,9 @@ var stick_touch_id := -1
 var stick_origin := Vector2.ZERO  # floating stick centre while held
 var stick_vec := Vector2.ZERO     # -1..1, y down
 var cam_touch_id := -1
+var cam_touch_last := Vector2.ZERO
+var cam_touch_start := Vector2.ZERO
+var cam_touch_time := 0.0
 var build_touch_id := -1
 var build_touch_start := Vector2.ZERO
 var build_touch_last := Vector2.ZERO
@@ -535,8 +539,14 @@ func _noise_img(seed_v: int, freq: float, bright: float, contrast: float, size :
 	img.adjust_bcs(0.34 + bright * 0.2, 0.30 + contrast * 0.22, 0.0)
 	return img
 
+# Reuse only identical deterministic textures; individual materials remain independent.
+var _noise_texture_cache: Dictionary = {}
+
 func _noise_tex(seed_v: int, freq: float, bright: float, contrast: float, size := 256) -> ImageTexture:
-	return ImageTexture.create_from_image(_noise_img(seed_v, freq, bright, contrast, size))
+	var key := [seed_v, freq, bright, contrast, size]
+	if not _noise_texture_cache.has(key):
+		_noise_texture_cache[key] = ImageTexture.create_from_image(_noise_img(seed_v, freq, bright, contrast, size))
+	return _noise_texture_cache[key] as ImageTexture
 
 func _normal_tex(seed_v: int, freq: float, strength: float) -> ImageTexture:
 	var img := _noise_img(seed_v, freq, 0.0, 1.0)
@@ -1270,6 +1280,15 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 		var side := t.cross(Vector3.UP).normalized()
 		side.y = 0.0
 		side = side.normalized()
+		if p.y <= 1.7 and p.y > 0.45:
+			# low sections: short posts so the track never floats
+			var near_station := absf(fmod(s - st_s + length * 1.5, length) - length * 0.5) < 15.0
+			if not near_station:
+				for ps in [-0.45, 0.45]:
+					var foot: Vector3 = Vector3(p.x, 0.0, p.z) + side * ps
+					beam(parent, foot + Vector3(0, 0.06, 0), p + side * ps + Vector3(0, -0.18, 0), 0.07, MATS["support"])
+					boxm(parent, foot + Vector3(0, 0.07, 0), Vector3(0.5, 0.14, 0.5), MATS["stone"])
+				beam(parent, p - side * 0.6 + Vector3(0, -0.20, 0), p + side * 0.6 + Vector3(0, -0.20, 0), 0.05, MATS["support_dark"])
 		if p.y > 1.7:
 			var top := p + Vector3(0, -0.22, 0)
 			var spread := clampf(0.55 + p.y * 0.16, 0.7, 1.5)
@@ -2006,9 +2025,19 @@ func _build_queue() -> void:
 	_queue_rail(Vector3(-9.8, PLATFORM_Y, 9.05), Vector3(11.9, PLATFORM_Y, 9.05))
 
 func _build_shop_exit() -> void:
-	# exit path along the west side, past the expedition shop
+	# exit path along the west side, past the expedition shop: one
+	# continuous paved return route from the alighting ramp to the
+	# promenade, with stone edging so the way home reads clearly
 	boxm(self, Vector3(-15.6, 0.025, 4.6), Vector3(2.4, 0.05, 15.5), MATS["dirt"])
 	boxm(self, Vector3(-13.9, 0.025, 14.6), Vector3(4.6, 0.05, 5.6), MATS["dirt"])
+	boxm(self, Vector3(-15.35, 0.03, -2.2), Vector3(2.6, 0.06, 2.2), MATS["sandstone"])  # ramp foot
+	boxm(self, Vector3(-12.8, 0.03, 18.55), Vector3(3.2, 0.06, 3.4), MATS["sandstone"])  # arch -> promenade
+	for ez in range(-2, 13, 2):
+		for ex in [-16.85, -14.35]:
+			boxm(self, Vector3(ex, 0.09, float(ez)), Vector3(0.28, 0.18, 0.55), MATS["stone"])
+	for ez2 in [13.5, 15.5, 17.5, 19.3]:
+		for ex2 in [-14.55, -11.05]:
+			boxm(self, Vector3(ex2, 0.09, ez2), Vector3(0.28, 0.18, 0.55), MATS["stone"])
 	# expedition goods shop, front facing the exit path
 	var sp := Vector3(-17.2, 0, 15.8)
 	boxm(self, sp + Vector3(0, 1.6, 0), Vector3(6.4, 3.2, 5.2), MATS["wood"])
@@ -2306,8 +2335,9 @@ func _chain_run(parent: Node, p1: Vector3, p2: Vector3) -> void:
 	var dir := (p2 - p1).normalized()
 	for i in n + 1:
 		var p := p1.lerp(p2, float(i) / float(n))
-		var link := boxm(parent, p, Vector3(0.085, 0.035, 0.05), MATS["steel_dark"])
-		link.look_at_from_position(p, p + dir, Vector3.UP)
+		var link := boxm(parent, p, Vector3(0.05, 0.035, 0.105), MATS["steel_dark"])
+		var up_hint := Vector3.UP if absf(dir.y) < 0.9 else Vector3.RIGHT
+		link.look_at_from_position(p, p + dir, up_hint)
 		link.rotate_object_local(Vector3(0, 0, 1), float(i % 2) * PI / 2.0)
 
 func _build_bicycle() -> void:
@@ -2409,9 +2439,22 @@ func _build_bicycle() -> void:
 		wrap.position = Vector3(0, 0, -0.12 + float(i) * 0.08)
 		wrap.rotation.x = PI / 2.0
 		drum_node.add_child(wrap)
-	# belt runs: chainring -> drum
-	_chain_run(root, crank + Vector3(0, 0.185, -0.02), drum_c + Vector3(0, 0.30, 0.16))
-	_chain_run(root, crank + Vector3(0, -0.185, -0.02), drum_c + Vector3(0, -0.30, 0.16))
+	# belt runs: chainring -> drum, both pulleys in the same plane (z=-0.50)
+	# a second ring on the crank axle extension carries the belt
+	var belt_ring := MeshInstance3D.new()
+	var brtm := TorusMesh.new()
+	brtm.inner_radius = 0.145
+	brtm.outer_radius = 0.19
+	brtm.rings = 24
+	brtm.ring_segments = 8
+	brtm.material = MATS["bronze_dark"]
+	belt_ring.mesh = brtm
+	belt_ring.position = Vector3(0, 0, -0.50)
+	belt_ring.rotation.x = PI / 2.0
+	crank_node.add_child(belt_ring)
+	cylm(crank_node, Vector3(0, 0, -0.32), 0.032, 0.032, 0.42, iron, Vector3(PI / 2, 0, 0), 10)
+	_chain_run(root, crank + Vector3(0, 0.185, -0.50), drum_c + Vector3(0, 0.30, 0.18))
+	_chain_run(root, crank + Vector3(0, -0.185, -0.50), drum_c + Vector3(0, -0.30, 0.18))
 	# haul cable: drum -> pulley post at the platform corner -> lift-base housing
 	var drum_top := BIKE_POS + drum_c + Vector3(0, 0.30, 0)
 	var pulley_top := Vector3(11.85, PLATFORM_Y + 1.55, 1.95)
@@ -2425,7 +2468,7 @@ func _build_bicycle() -> void:
 	boxm(self, Vector3(13.6, 0.55, -2.2), Vector3(1.15, 1.1, 1.15), MATS["stone"])
 	boxm(self, Vector3(13.6, 1.16, -2.2), Vector3(1.3, 0.12, 1.3), wood)
 	_wheel(self, housing_top + Vector3(0, 0.05, 0), 0.24, iron, MATS["bronze_dark"])
-	_lantern_post(Vector3(10.85, PLATFORM_Y, 3.55), 2.3)
+	_lantern_post(Vector3(9.78, PLATFORM_Y, 4.05), 2.3)
 	_merge_subtree(crank_node, pedal_nodes)
 	_merge_subtree(drum_node)
 	for pedal in pedal_nodes:
@@ -2485,8 +2528,8 @@ func _pose_avatar() -> void:
 
 func _update_pedal_camera() -> void:
 	# fixed side angle: pedalling player in front, train climbing behind
-	camera.global_position = Vector3(7.4, 2.6, 6.9)
-	camera.look_at(Vector3(11.2, 2.7, -4.2))
+	camera.global_position = Vector3(8.0, 3.1, 8.6)
+	camera.look_at(Vector3(13.2, 3.0, -6.0))
 
 func _pedal_mash() -> void:
 	mash_timer = 0.0
@@ -3244,7 +3287,7 @@ func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 			var sx: float = SEAT_X[si]
 			var pivot := Node3D.new()
 			pivot.position = Vector3(sx, 0.72, 0.12)
-			pivot.rotation.x = -1.15
+			pivot.rotation.x = 1.85  # open: raised up/back, lowers onto the lap
 			car.add_child(pivot)
 			var pad := MeshInstance3D.new()
 			var cap := CapsuleMesh.new()
@@ -3459,8 +3502,9 @@ func _pose_neutral(p: Dictionary) -> void:
 	j["ankle_l"].rotation.x = -0.02
 	j["ankle_r"].rotation.x = -0.02
 	p["stand"].rotation = Vector3.ZERO
+	p["stand"].position.y = 0.0
 
-func _pose_walk(p: Dictionary, phase: float) -> void:
+func _pose_walk(p: Dictionary, phase: float) -> float:
 	# gait: legs swing from the hip, knees fold during swing-through,
 	# arms counter-swing from the shoulder with a natural elbow bend
 	var j: Dictionary = p["joints"]
@@ -3477,6 +3521,7 @@ func _pose_walk(p: Dictionary, phase: float) -> void:
 	j["el_l"].rotation.x = -(0.34 - 0.20 * s)
 	j["el_r"].rotation.x = -(0.34 + 0.20 * s)
 	p["stand"].rotation = Vector3(0.055, s * 0.05, s * 0.035)
+	return c
 
 func _hair(parent: Node, head: Vector3, hair_m: Material, shirt_m: Material, style: int, f: float) -> void:
 	# sits back/up on the skull so the face stays clear
@@ -3696,9 +3741,9 @@ func _update_queue(delta: float, slot: int) -> void:
 			var step := clampf(target - d, -speed * delta, speed * delta)
 			g["queue_d"] = d + step
 			g["walk_phase"] += delta * 7.4
-			_pose_walk(g, g["walk_phase"])
+			var gait_cos := _pose_walk(g, g["walk_phase"])
 			var pos := _queue_pos_at(g["queue_d"], slot)
-			pos.y += absf(cos(g["walk_phase"])) * 0.035
+			pos.y += absf(gait_cos) * 0.035
 			g["node"].global_position = pos
 			var ahead := _queue_pos_at(clampf(g["queue_d"] + (0.6 if step > 0.0 else -0.6), 0.0, _queue_total(slot)), slot)
 			var dir: Vector3 = ahead - g["node"].global_position
@@ -5110,6 +5155,8 @@ func _skip_tutorial() -> void:
 	tutorial_cache = ""
 	if tutorial_panel:
 		tutorial_panel.visible = false
+	if tutorial_dim:
+		tutorial_dim.visible = false
 	_play_sfx("click", -10.0)
 	if phase != Phase.OPEN:
 		_save_game()
@@ -5133,14 +5180,14 @@ func _tutorial_desired_step() -> int:
 func _tutorial_body() -> String:
 	match tutorial_step:
 		0:
-			return _t("まずは開園前のテスト走行です。操作盤（先頭車両の前方）の発車ボタンに近づいてEキー、またはTキーで空車を1周させましょう。坂では自転車に乗るので、Space連打で漕いでください。クリックで視点、WASDで移動できます。",
-				"First, the pre-open test run. Walk to the control panel (ahead of the front car) and press E on the dispatch button, or press T. On the slope you will ride the winch bicycle: mash Space to pedal. Click for mouse look, WASD to move.")
+			return _t("まずは開園前のテスト走行です。操作盤（先頭車両の前方）の発車ボタンに照準を合わせてクリック、またはTキーで空車を1周させましょう。坂では自転車に乗るので、Space連打で漕いでください。クリックで視点、WASDで移動できます。",
+				"First, the pre-open test run. Walk to the control panel (ahead of the front car), aim the crosshair at the dispatch button and click, or press T. On the slope you will ride the winch bicycle: mash Space to pedal. Click for mouse look, WASD to move.")
 		1:
 			return _t("テスト走行OK。料金はZ/Xキーや右のボタンで変えられます。準備ができたらEnterキー（または「開園する」ボタン）で開園しましょう。",
 				"Test run done. Adjust the fare with Z/X or the buttons, then open the park with Enter (or the Open button).")
 		2:
-			return _t("開園しました。お客さまが待ち列に並んでいます。操作盤の「ゲート開」ボタン（Eキー）で乗車案内しましょう。",
-				"We are open and guests are queuing. Use the panel's Gate Open button (E) to start boarding.")
+			return _t("開園しました。お客さまが待ち列に並んでいます。操作盤の「ゲート開」ボタンに照準を合わせてクリック（タッチは直接タップ）して乗車案内しましょう。",
+				"We are open and guests are queuing. Aim at the panel's Gate Open button and click (or tap it) to start boarding.")
 		3:
 			return _t("乗車中です。全員が座るまで待ちましょう。",
 				"Boarding in progress. Wait until everyone is seated.")
@@ -5182,9 +5229,49 @@ func _tutorial_body() -> String:
 				"In management you can set prices, buy upgrades, hire staff, place decorations, rebuild coasters and view statistics. Press Enter for the next day. That ends the tutorial - well done!")
 	return ""
 
+func _tutorial_target() -> Vector3:
+	# world position the current step wants the player to look at / use
+	match tutorial_step:
+		0, 2, 4, 6:
+			return PANEL_POS + Vector3(0, 1.15, 0)
+		3:
+			return Vector3(0, PLATFORM_Y + 1.2, 1.2)  # boarding train
+		5:
+			for i in bars.size():
+				if not bars[i]["checked"] and _bar_active(bars[i]):
+					return Vector3(CAR_OFFSETS[bars[i]["car"]] + SEAT_X[bars[i]["seat"]],
+						PLATFORM_Y + 1.05, 0.0)
+			return PANEL_POS + Vector3(0, 1.15, 0)
+		7:
+			return BIKE_POS + Vector3(0, 0.9, 0) if pedal_active else Vector3(6, PLATFORM_Y + 1.2, 0)
+		8:
+			return PANEL_POS + Vector3(0, 1.15, 0) if state != State.ALIGHTING \
+				else Vector3(0, PLATFORM_Y + 1.2, -2.6)
+	return Vector3.ZERO  # steps 1/9: the right-hand card, no 3D target
+
+func _update_tutorial_dim() -> void:
+	if tutorial_dim == null:
+		return
+	if not _tutorial_active() or movie_mode or build_mode:
+		tutorial_dim.visible = false
+		return
+	var target := _tutorial_target()
+	if target == Vector3.ZERO or camera.is_position_behind(target):
+		tutorial_dim.visible = false
+		return
+	var vp := get_viewport().get_visible_rect().size
+	var sp := camera.unproject_position(target)
+	var m := tutorial_dim.material as ShaderMaterial
+	m.set_shader_parameter("center", Vector2(sp.x / vp.x, sp.y / vp.y))
+	m.set_shader_parameter("aspect", vp.x / maxf(vp.y, 1.0))
+	m.set_shader_parameter("radius", 0.20)
+	m.set_shader_parameter("strength", 0.52)
+	tutorial_dim.visible = true
+
 func _update_tutorial() -> void:
 	if tutorial_panel == null:
 		return
+	_update_tutorial_dim()
 	if not _tutorial_active() or movie_mode:
 		tutorial_panel.visible = false
 		return
@@ -5320,6 +5407,17 @@ func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	hud_layer = layer
 	add_child(layer)
+	tutorial_dim = ColorRect.new()
+	tutorial_dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tutorial_dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tutorial_dim.color = Color(0, 0, 0, 0)
+	var dim_shader := Shader.new()
+	dim_shader.code = "shader_type canvas_item;\nuniform vec2 center = vec2(0.5, 0.5);\nuniform float radius = 0.22;\nuniform float aspect = 1.78;\nuniform float strength = 0.0;\nvoid fragment() { vec2 d = UV - center; d.x *= aspect; float dist = length(d); float hole = smoothstep(radius, radius * 1.9, dist); COLOR = vec4(0.02, 0.02, 0.03, strength * hole); }"
+	var dim_mat := ShaderMaterial.new()
+	dim_mat.shader = dim_shader
+	tutorial_dim.material = dim_mat
+	tutorial_dim.visible = false
+	layer.add_child(tutorial_dim)
 	# thin always-on status bar across the top; the game view stays full-screen
 	var bar := PanelContainer.new()
 	bar.anchor_right = 1.0
@@ -5364,14 +5462,17 @@ func _build_hud() -> void:
 	hud_message.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	hud_message.add_theme_constant_override("shadow_offset_x", 2)
 	hud_message.add_theme_constant_override("shadow_offset_y", 2)
-	var cross := _hud_label(layer, "+", 18)
+	var cross := _hud_label(layer, "+", 26)
 	hud_cross = cross
 	cross.anchor_left = 0.5
 	cross.anchor_right = 0.5
 	cross.anchor_top = 0.5
 	cross.anchor_bottom = 0.5
-	cross.position = Vector2(-8, -14)
-	cross.modulate = Color(1, 1, 1, 0.8)
+	cross.position = Vector2(-11, -20)
+	cross.modulate = Color(1, 1, 1, 0.85)
+	cross.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	cross.add_theme_constant_override("shadow_offset_x", 2)
+	cross.add_theme_constant_override("shadow_offset_y", 2)
 	hud_pedal_bg = ColorRect.new()
 	hud_pedal_bg.color = Color(0.05, 0.06, 0.08, 0.75)
 	hud_pedal_bg.anchor_left = 0.5
@@ -5542,10 +5643,9 @@ func _build_touch_ui() -> void:
 	var brown := Color(0.45, 0.32, 0.18, 0.88)
 	var green := Color(0.30, 0.52, 0.26, 0.90)
 	var orange := Color(0.85, 0.48, 0.14, 0.92)
-	# big action button (E) bottom-right; pedal mash button takes the
-	# corner while hauling, extra large for fast tapping
-	_touch_button("action", _t("操作", "Use"), Vector2(1, 1),
-		Vector4(-156, -212, -36, -92), green, 24, func() -> void: _do_interact())
+	# no bottom-right action button: panel buttons and safety bars are
+	# tapped directly in 3D. The pedal mash button takes the corner
+	# while hauling, extra large for fast tapping.
 	_touch_button("pedal", _t("連打！", "Mash!"), Vector2(1, 1),
 		Vector4(-230, -230, -34, -34), orange, 36,
 		func() -> void:
@@ -5640,17 +5740,6 @@ func _update_touch_ui() -> void:
 	stick_knob.position = center + stick_vec * STICK_KNOB_TRAVEL - Vector2(37, 37)
 	stick_caption.position = center + Vector2(-60, STICK_RADIUS + 2)
 	stick_caption.size = Vector2(120, 24)
-	var action_btn: Button = touch_buttons["action"]
-	action_btn.visible = walking
-	match interact_kind:
-		"gate_open": action_btn.text = _t("ゲート開", "Open gate")
-		"gate_close": action_btn.text = _t("ゲート閉", "Close gate")
-		"bar": action_btn.text = _t("バー確認", "Check bar")
-		"dispatch":
-			action_btn.text = _t("テスト走行", "Test run") if phase == Phase.PREOPEN \
-				else _t("発車", "Dispatch")
-		_: action_btn.text = _t("操作", "Use")
-	action_btn.modulate.a = 1.0 if interact_kind != "" else 0.55
 	touch_buttons["pedal"].visible = pedal_active
 	var enter_btn: Button = touch_buttons["enter"]
 	enter_btn.visible = phase != Phase.OPEN and not build_mode
@@ -5717,12 +5806,19 @@ func _handle_touch_event(event: InputEvent) -> void:
 				stick_vec = Vector2.ZERO
 			elif cam_touch_id < 0:
 				cam_touch_id = event.index
+				cam_touch_start = event.position
+				cam_touch_last = event.position
+				cam_touch_time = Time.get_ticks_msec() / 1000.0
 		else:
 			if event.index == stick_touch_id:
 				stick_touch_id = -1
 				stick_vec = Vector2.ZERO
 			if event.index == cam_touch_id:
 				cam_touch_id = -1
+				# a short, nearly still touch is a tap on a 3D button / bar
+				if event.position.distance_to(cam_touch_start) < 20.0 \
+						and Time.get_ticks_msec() / 1000.0 - cam_touch_time < 0.45:
+					_tap_pick(event.position)
 			if event.index == build_pinch_id:
 				build_pinch_id = -1
 			if event.index == build_touch_id:
@@ -5738,8 +5834,10 @@ func _handle_touch_event(event: InputEvent) -> void:
 				stick_vec = stick_vec.normalized()
 			_update_touch_ui()
 		elif event.index == cam_touch_id:
-			yaw -= event.relative.x * 0.0042
-			pitch = clampf(pitch - event.relative.y * 0.0042, -1.25, 1.25)
+			var rel: Vector2 = event.position - cam_touch_last
+			cam_touch_last = event.position
+			yaw -= rel.x * 0.0042
+			pitch = clampf(pitch - rel.y * 0.0042, -1.25, 1.25)
 		elif build_mode and event.index == build_pinch_id:
 			var dist: float = event.position.distance_to(build_touch_last)
 			if build_pinch_dist > 1.0 and dist > 1.0:
@@ -5753,10 +5851,49 @@ func _handle_touch_event(event: InputEvent) -> void:
 				var fwd := Vector3(-sin(build_yaw), 0, -cos(build_yaw))
 				var right := Vector3(cos(build_yaw), 0, -sin(build_yaw))
 				var scale_v := build_height / 620.0
-				build_target += (-right * event.relative.x + fwd * event.relative.y) * scale_v
+				var brel: Vector2 = event.position - build_touch_last
+				build_target += (-right * brel.x + fwd * brel.y) * scale_v
 				build_target.x = clampf(build_target.x, -24.0, 80.0)
 				build_target.z = clampf(build_target.z, -46.0, 24.0)
 			build_touch_last = event.position
+
+func _tap_pick(screen_pos: Vector2) -> void:
+	# tap directly on a 3D panel button (or a safety bar) to operate it
+	if pedal_active or build_mode:
+		return
+	if phase != Phase.PREOPEN and phase != Phase.OPEN:
+		return
+	if player_pos.distance_to(PANEL_POS) < 3.4:
+		var best_kind := ""
+		var best_d := 84.0
+		for kind in panel_buttons:
+			var wp: Vector3 = panel_buttons[kind]["pos"]
+			if camera.is_position_behind(wp):
+				continue
+			var d := camera.unproject_position(wp).distance_to(screen_pos)
+			if d < best_d:
+				best_d = d
+				best_kind = kind
+		if best_kind != "":
+			interact_kind = best_kind
+			_do_interact()
+			return
+	if state == State.BAR_CHECK and not up_auto_bar:
+		var best_i := -1
+		var best_d2 := 84.0
+		for i in bars.size():
+			if bars[i]["checked"] or not _bar_active(bars[i]):
+				continue
+			var wp := Vector3(CAR_OFFSETS[bars[i]["car"]] + SEAT_X[bars[i]["seat"]],
+				PLATFORM_Y + 1.05, 0.0)
+			if wp.distance_to(player_pos) > 3.4 or camera.is_position_behind(wp):
+				continue
+			var d := camera.unproject_position(wp).distance_to(screen_pos)
+			if d < best_d2:
+				best_d2 = d
+				best_i = i
+		if best_i >= 0:
+			_check_bar(best_i)
 
 func _stick_speed(mag: float) -> float:
 	# tilt adjusts speed up to walking pace, deep tilt dashes (Shift)
@@ -6370,6 +6507,9 @@ func _season_name() -> String:
 func _roll_weather() -> void:
 	if forced_weather != "":
 		weather = forced_weather
+		return
+	if day <= 1:
+		weather = "sunny"  # opening day is always fine
 		return
 	var r := rng.randf()
 	weather = "sunny" if r < 0.55 else ("cloudy" if r < 0.85 else "rain")
@@ -7216,6 +7356,7 @@ func _seat_passenger(p: Dictionary) -> void:
 	p["node"].reparent(c2_cars[ci] if int(p.get("coaster", 0)) == 1 else (train2_cars[ci] if int(p.get("train", 1)) == 2 else cars[ci]))
 	p["node"].position = Vector3(SEAT_X[si], 0.78, 0.28)
 	p["node"].rotation = Vector3.ZERO
+	p["stand"].position.y = 0.0
 	p["stand"].visible = false
 	p["sit"].visible = true
 	p["phase"] = "seated"
@@ -7225,6 +7366,16 @@ func _all_seated() -> bool:
 		if p["phase"] != "seated":
 			return false
 	return not riders.is_empty()
+
+func _all_off_train() -> bool:
+	# every rider has stepped off and passed through the alighting gate,
+	# so the gate can close without waiting for them to leave the exit
+	for p in riders:
+		if p["phase"] == "gone":
+			continue
+		if p["node"].global_position.z > -2.75:
+			return false
+	return true
 
 func _all_gone() -> bool:
 	for p in riders:
@@ -7273,13 +7424,13 @@ func _process(delta: float) -> void:
 		state = State.WAIT_CLOSE
 		_show_message(_t("全員乗車しました。ゲートを閉めてください",
 			"Everyone aboard. Please close the gate"))
-	if state == State.ALIGHTING and _all_gone():
+	if state == State.ALIGHTING and _all_off_train():
 		state = State.WAIT_ALIGHT_CLOSE
 		_show_message(_t("降車完了。操作盤でゲートを閉めてください",
 			"Alighting done. Close the gate at the panel"))
 	# bars animate down when checked
 	for b in bars + train2_bars + c2_bars:
-		var target := 0.0 if b["checked"] else -1.15
+		var target := 0.0 if b["checked"] else 1.85
 		b["pivot"].rotation.x = move_toward(b["pivot"].rotation.x, target, delta * 3.0)
 	# automatic bar check: one seat at a time so the lamps walk along the train
 	if state == State.BAR_CHECK and up_auto_bar and shot_mode == 0:
@@ -7370,7 +7521,8 @@ func _move_passenger(p: Dictionary, delta: float) -> void:
 	var target: Vector3 = wp[0]
 	var to := target - node.global_position
 	to.y = 0.0
-	if to.length() < 0.12:
+	var distance := to.length()
+	if distance < 0.12:
 		wp.pop_front()
 		p["wp"] = wp
 		return
@@ -7380,7 +7532,7 @@ func _move_passenger(p: Dictionary, delta: float) -> void:
 		step *= 1.7
 	if _staff_stars("operator") > 0 and p.get("dest", "") == "seat":
 		step *= 1.0 + 0.06 * float(_staff_stars("operator"))
-	if to.length() <= step:
+	if distance <= step:
 		node.global_position.x = target.x
 		node.global_position.z = target.z
 		wp.pop_front()
@@ -7388,8 +7540,12 @@ func _move_passenger(p: Dictionary, delta: float) -> void:
 		return
 	node.global_position += dir * step
 	p["walk_phase"] += delta * 7.4
-	_pose_walk(p, p["walk_phase"])
-	node.global_position.y = move_toward(node.global_position.y, target.y, delta * 1.3) + absf(cos(p["walk_phase"])) * 0.035
+	var gait_cos := _pose_walk(p, p["walk_phase"])
+	# Keep the movement height independent of the visual gait offset.
+	# Adding the bob to last frame\'s height makes guests climb at high FPS.
+	node.global_position.y = move_toward(node.global_position.y, target.y, delta * 1.3)
+	var stand: Node3D = p["stand"]
+	stand.position.y = absf(gait_cos) * 0.035 / maxf(node.global_basis.y.length(), 0.001)
 	node.rotation.y = atan2(dir.x, dir.z)
 
 func _update_train(delta: float) -> void:
@@ -7518,10 +7674,17 @@ func _unhandled_input(event: InputEvent) -> void:
 	if build_mode and phase == Phase.MANAGEMENT:
 		if _build_input(event):
 			return
-	if event is InputEventMouseButton and event.pressed and not mouse_captured \
-			and phase == Phase.OPEN and complaint.is_empty():
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-		mouse_captured = true
+	if event is InputEventMouseButton and event.pressed \
+			and event.button_index == MOUSE_BUTTON_LEFT \
+			and (phase == Phase.OPEN or phase == Phase.PREOPEN) \
+			and complaint.is_empty() and not build_mode:
+		if mouse_captured:
+			# crosshair click: operate the panel button being aimed at
+			if panel_buttons.has(interact_kind):
+				_do_interact()
+		else:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			mouse_captured = true
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		mouse_captured = false
@@ -7537,7 +7700,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_set_volume(volume_pct + 10)
 		if event.keycode == KEY_Y and _tutorial_active():
 			_skip_tutorial()
-		if event.keycode == KEY_E:
+		if event.keycode == KEY_E and interact_kind == "bar":
 			_do_interact()
 		if not complaint.is_empty():
 			if event.keycode == KEY_1:
@@ -7575,7 +7738,7 @@ func _update_interact() -> void:
 	if pp.distance_to(PANEL_POS) < 2.7:
 		var cam := pp + Vector3(0, 1.62, 0)
 		var fwd := Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
-		var best_ang := 0.42
+		var best_ang := 0.30
 		for kind in panel_buttons:
 			var to: Vector3 = panel_buttons[kind]["pos"] - cam
 			var ang := fwd.angle_to(to.normalized())
@@ -7585,15 +7748,20 @@ func _update_interact() -> void:
 		if interact_kind != "":
 			return
 	if state == State.BAR_CHECK and not up_auto_bar:
-		var best := 3.1
+		var cam2 := pp + Vector3(0, 1.62, 0)
+		var fwd2 := Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
+		var best := 0.55  # aim cone for the crosshair
 		for i in bars.size():
 			if bars[i]["checked"] or not _bar_active(bars[i]):
 				continue
 			var ci: int = bars[i]["car"]
-			var seat_pos := Vector3(CAR_OFFSETS[ci] - 0.2, PLATFORM_Y, SEAT_X[bars[i]["seat"]])
-			var d := pp.distance_to(seat_pos)
-			if d < best:
-				best = d
+			var seat_pos := Vector3(CAR_OFFSETS[ci] + SEAT_X[bars[i]["seat"]],
+				PLATFORM_Y + 1.05, 0.0)
+			if pp.distance_to(seat_pos) > 3.1:
+				continue
+			var ang := fwd2.angle_to((seat_pos - cam2).normalized())
+			if ang < best:
+				best = ang
 				interact_kind = "bar"
 				interact_index = i
 
@@ -7687,13 +7855,15 @@ func _update_hud() -> void:
 			State.ALIGHTING: obj = _t("降車が終わるまで待つ", "Wait for alighting to finish")
 			State.WAIT_ALIGHT_OPEN: obj = _t("操作盤でゲートを開けて降車案内", "Open the gate for alighting")
 			State.WAIT_ALIGHT_CLOSE: obj = _t("操作盤でゲートを閉める", "Close the gate at the panel")
-	hud_objective.text = obj
-	var key := _t("タップ：", "Tap: ") if touch_mode else "[E] "
+	if hud_objective.text != obj:
+		hud_objective.text = obj
+	var key := _t("タップ：", "Tap: ") if touch_mode else _t("[クリック] ", "[Click] ")
 	var prompt := ""
 	match interact_kind:
 		"gate_open": prompt = key + _t("ゲートを開ける", "Open gate") + ("" if _panel_button_enabled("gate_open") else _t("（今は押せません）", " (not now)"))
 		"gate_close": prompt = key + _t("ゲートを閉める", "Close gate") + ("" if _panel_button_enabled("gate_close") else _t("（今は押せません）", " (not now)"))
-		"bar": prompt = key + _t("安全バーを確認する", "Check safety bar")
+		"bar": prompt = (_t("タップ：", "Tap: ") if touch_mode else "[E] ") \
+			+ _t("安全バーを確認する", "Check safety bar")
 		"dispatch":
 			if phase == Phase.PREOPEN:
 				prompt = key + _t("テスト走行する", "Test run")
@@ -7702,12 +7872,16 @@ func _update_hud() -> void:
 	if pedal_active:
 		prompt = (_t("連打ボタン！", "Mash the button!") if touch_mode else _t("[Space] 連打！", "[Space] Mash!")) \
 			+ (_t("　止まってる！漕ぎ続けよう", "  Stopped! Keep pedalling") if lift_stopped else "")
-	hud_prompt.text = prompt
+	if hud_prompt.text != prompt:
+		hud_prompt.text = prompt
 	hud_pedal_bg.visible = pedal_active
 	hud_pedal_fill.size.x = clampf(train_v / LIFT_SPEED, 0.0, 1.0) * 334.0
 	hud_pedal_fill.color = Color(0.92, 0.30, 0.24) if lift_stopped else Color(0.38, 0.82, 0.42)
 	if hud_cross:
-		hud_cross.visible = not pedal_active and phase == Phase.OPEN
+		hud_cross.visible = not pedal_active and not build_mode \
+			and (phase == Phase.OPEN or phase == Phase.PREOPEN)
+		hud_cross.modulate = Color(0.55, 1.0, 0.6, 0.95) if interact_kind != "" \
+			else Color(1, 1, 1, 0.85)
 	_update_touch_ui()
 func _debug_add_staff(name: String, stars: int, post: String) -> void:
 	staff.append({"name": name, "stars": stars, "post": post, "look": look_counter})
@@ -7729,7 +7903,7 @@ func _setup_seated(bars_closed: bool) -> void:
 		_seat_passenger(p)
 	for b in bars:
 		b["checked"] = bars_closed and _bar_active(b)
-		b["pivot"].rotation.x = 0.0 if b["checked"] else -1.15
+		b["pivot"].rotation.x = 0.0 if b["checked"] else 1.85
 		if b["checked"]:
 			b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
 			b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
