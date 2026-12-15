@@ -441,7 +441,7 @@ func _ready() -> void:
 	if shot_mode > 0:
 		_setup_shot(shot_mode)
 		_refresh_overlay()
-		if shot_mode >= 6 and shot_mode <= 8:
+		if (shot_mode >= 6 and shot_mode <= 8) or shot_mode == 31:
 			hud_layer.visible = false
 	if movie_mode:
 		hud_layer.visible = false
@@ -8532,6 +8532,33 @@ func _setup_shot(n: int) -> void:
 			stick_vec = Vector2(0.35, -0.8)
 			_update_interact()
 			_update_touch_ui()
+		31:
+			# boot splash: whole boarding platform, no HUD
+			_spawn_burst(16, true)
+			spawned_visitors = 21
+			_update_wait_sign()
+			riders = queue.slice(0, 8)
+			queue = queue.slice(8)
+			for i in riders.size():
+				riders[i]["seat"] = i
+			state = State.BOARDING
+			gate_open = 1.0
+			gate_target = 1.0
+			for g in gate_pivots:
+				if g["side"] > 0.0:
+					g["pivot"].rotation.y = g["sign"] * 1.78
+			for i in riders.size():
+				var p: Dictionary = riders[i]
+				var cx: float = CAR_OFFSETS[_seat_car(i)]
+				if i % 2 == 0:
+					p["node"].global_position = Vector3(cx, PLATFORM_Y, 2.72)
+					_pose_walk(p, 0.9 + float(i) * 0.7)
+				else:
+					p["node"].global_position = Vector3(cx - 0.10, PLATFORM_Y, 3.85)
+					_pose_walk(p, 2.4 + float(i) * 0.7)
+				p["node"].rotation = Vector3(0, PI, 0)
+			camera.global_position = Vector3(15.5, 6.8, 17.5)
+			camera.look_at(Vector3(-2.5, 1.2, 1.5))
 		5:
 			# wide: queue, station, ruins, park attractions
 			_setup_seated(true)
