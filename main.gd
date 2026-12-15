@@ -1153,14 +1153,18 @@ func _prefab_pts(lv: int) -> Array:
 	# drop deeper and swing wider. Lv1 is the original kiddie coaster.
 	var top: float = [5.0, 5.0, 6.6, 9.2, 12.4, 15.6][clampi(lv, 1, 5)]
 	var wide: float = [0.0, 0.0, 0.8, 1.8, 2.8, 3.8][clampi(lv, 1, 5)]
+	# Station straight runs the full platform length (x -13..13, z=0);
+	# the curve only starts beyond the platform ends so ties never
+	# swing into the boarding / alighting platforms.
 	return [
-		Vector3(-8, 1, 0), Vector3(-4, 1, 0), Vector3(0, 1, 0), Vector3(4, 1, 0), Vector3(8, 1, 0),
-		Vector3(12 + wide * 0.4, 1.2, -2.5), Vector3(14.5 + wide * 0.5, 1.0 + (top - 1.0) * 0.25, -6.5),
-		Vector3(15.5 + wide * 0.6, 1.0 + (top - 1.0) * 0.65, -11), Vector3(15.5 + wide * 0.6, top, -16 - wide * 0.4),
-		Vector3(13 + wide * 0.4, top - 0.2, -20 - wide * 0.5), Vector3(9, 1.0 + (top - 1.0) * 0.25, -21.5 - wide * 0.5),
+		Vector3(-13, 1, 0), Vector3(-9, 1, 0), Vector3(-4.5, 1, 0), Vector3(0, 1, 0),
+		Vector3(4.5, 1, 0), Vector3(9, 1, 0), Vector3(13, 1, 0),
+		Vector3(15.4 + wide * 0.3, 1.15, -3.2), Vector3(16.4 + wide * 0.4, 1.0 + (top - 1.0) * 0.25, -7),
+		Vector3(16.8 + wide * 0.45, 1.0 + (top - 1.0) * 0.65, -11.5), Vector3(16.8 + wide * 0.45, top, -16.5 - wide * 0.4),
+		Vector3(14.5 + wide * 0.4, top - 0.2, -20.5 - wide * 0.5), Vector3(9, 1.0 + (top - 1.0) * 0.25, -21.5 - wide * 0.5),
 		Vector3(4.5, 1.7 + wide * 0.25, -20 - wide * 0.5), Vector3(0, 1.0 + (top - 1.0) * 0.5, -18.5 - wide * 0.4),
 		Vector3(-4.5, 1.8 + wide * 0.2, -19.5 - wide * 0.5), Vector3(-9 - wide * 0.4, 1.6, -17 - wide * 0.3),
-		Vector3(-13 - wide * 0.5, 1.3, -12), Vector3(-14.5 - wide * 0.5, 1.1, -6.5), Vector3(-12 - wide * 0.4, 1, -2.5),
+		Vector3(-14.5 - wide * 0.5, 1.3, -12), Vector3(-16.5 - wide * 0.5, 1.1, -7), Vector3(-15 - wide * 0.4, 1, -3.2),
 	]
 
 func _make_curve(lv: int, offset: Vector3) -> Curve3D:
@@ -1173,6 +1177,8 @@ func _make_curve(lv: int, offset: Vector3) -> Curve3D:
 		var prev: Vector3 = pts[(i - 1 + n) % n]
 		var next: Vector3 = pts[(i + 1) % n]
 		var tangent := (next - prev).normalized()
+		if i % n <= 6:
+			tangent = Vector3.RIGHT  # station straight: handles stay level
 		var hl := minf(pt.distance_to(prev + offset), pt.distance_to(next + offset)) * 0.32
 		c.add_point(pt, -tangent * hl, tangent * hl)
 	return c
@@ -1182,8 +1188,8 @@ func _build_track_curve() -> void:
 	track_length = curve.get_baked_length()
 	station_s = curve.get_closest_offset(Vector3(0, 1, 0))
 	var pts: Array = _prefab_pts(c_lv[0])
-	lift_start_s = curve.get_closest_offset(pts[6])
-	lift_top_s = curve.get_closest_offset(pts[8])
+	lift_start_s = curve.get_closest_offset(pts[8])
+	lift_top_s = curve.get_closest_offset(pts[10])
 	train_s = station_s
 
 func _lift_top_y(slot: int) -> float:
@@ -1214,6 +1220,10 @@ func _build_track_mesh() -> void:
 
 func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 		st_s: float, lf_a: float, lf_b: float, lv: int, offset: Vector3) -> void:
+	# station track bed: fills the trough between the platforms so the
+	# straight sits on a bed instead of floating over the gap
+	boxm(parent, offset + Vector3(0, 0.39, 0), Vector3(27.0, 0.78, 3.0), MATS["stone_dark"])
+	boxm(parent, offset + Vector3(0, 0.775, 0), Vector3(27.0, 0.03, 2.2), MATS["dirt"])
 	# rails
 	var rail_mesh := BoxMesh.new()
 	rail_mesh.size = Vector3(0.075, 0.12, 0.92)
@@ -2034,7 +2044,7 @@ func _build_shop_exit() -> void:
 	# promenade, with stone edging so the way home reads clearly
 	boxm(self, Vector3(-15.6, 0.025, 4.6), Vector3(2.4, 0.05, 15.5), MATS["dirt"])
 	boxm(self, Vector3(-13.9, 0.025, 14.6), Vector3(4.6, 0.05, 5.6), MATS["dirt"])
-	boxm(self, Vector3(-15.35, 0.03, -2.2), Vector3(2.6, 0.06, 2.2), MATS["sandstone"])  # ramp foot
+	boxm(self, Vector3(-15.35, 0.03, -3.4), Vector3(2.6, 0.06, 1.8), MATS["sandstone"])  # ramp foot
 	boxm(self, Vector3(-12.8, 0.03, 18.55), Vector3(3.2, 0.06, 3.4), MATS["sandstone"])  # arch -> promenade
 	for ez in range(-2, 13, 2):
 		for ex in [-16.85, -14.35]:
@@ -2106,10 +2116,10 @@ func _build_alight_platform() -> void:
 		glow.emission_energy_multiplier = 1.1
 		boxm(self, Vector3(lx, PLATFORM_Y + 3.22, -3.1), Vector3(0.26, 0.36, 0.26), glow)
 	# exit ramp down at the west end toward the shop path
-	var ramp := boxm(self, Vector3(-13.9, 0.42, -2.2), Vector3(2.9, 0.13, 1.9), MATS["wood"])
+	var ramp := boxm(self, Vector3(-14.2, 0.42, -3.4), Vector3(2.9, 0.13, 1.2), MATS["wood"])
 	ramp.rotation.z = 0.33
-	beam(self, Vector3(-12.7, PLATFORM_Y + 0.85, -3.05), Vector3(-15.2, 0.80, -3.05), 0.04, MATS["wood_dark"])
-	beam(self, Vector3(-12.7, PLATFORM_Y + 0.85, -1.35), Vector3(-15.2, 0.80, -1.35), 0.04, MATS["wood_dark"])
+	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -3.95), Vector3(-15.5, 0.80, -3.95), 0.04, MATS["wood_dark"])
+	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -2.85), Vector3(-15.5, 0.80, -2.85), 0.04, MATS["wood_dark"])
 	_sign_board(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.42), 1.8, 0.62, 0.0, true)
 	_carved_text(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.32), "出口 →", 0.40)
 func _build_station() -> void:
@@ -2339,7 +2349,7 @@ func _chain_run(parent: Node, p1: Vector3, p2: Vector3) -> void:
 	var dir := (p2 - p1).normalized()
 	for i in n + 1:
 		var p := p1.lerp(p2, float(i) / float(n))
-		var link := boxm(parent, p, Vector3(0.05, 0.035, 0.105), MATS["steel_dark"])
+		var link := boxm(parent, p, Vector3(0.04, 0.028, 0.085), MATS["steel_dark"])
 		var up_hint := Vector3.UP if absf(dir.y) < 0.9 else Vector3.RIGHT
 		link.look_at_from_position(p, p + dir, up_hint)
 		link.rotate_object_local(Vector3(0, 0, 1), float(i % 2) * PI / 2.0)
@@ -2461,16 +2471,16 @@ func _build_bicycle() -> void:
 	_chain_run(root, crank + Vector3(0, -0.185, -0.50), drum_c + Vector3(0, -0.30, 0.18))
 	# haul cable: drum -> pulley post at the platform corner -> lift-base housing
 	var drum_top := BIKE_POS + drum_c + Vector3(0, 0.30, 0)
-	var pulley_top := Vector3(11.85, PLATFORM_Y + 1.55, 1.95)
-	var housing_top := Vector3(13.6, 1.35, -2.2)
+	var pulley_top := Vector3(11.85, PLATFORM_Y + 1.10, 1.95)
+	var housing_top := Vector3(15.0, 1.30, -1.4)
 	_chain_run(self, drum_top, pulley_top)
 	_chain_run(self, pulley_top, housing_top)
-	cylm(self, Vector3(11.85, PLATFORM_Y + 0.75, 1.95), 0.06, 0.08, 1.5, wood)
-	beam(self, Vector3(11.85, PLATFORM_Y + 1.35, 1.95), Vector3(11.35, PLATFORM_Y + 0.05, 2.45), 0.035, wood)
+	cylm(self, Vector3(11.85, PLATFORM_Y + 0.55, 1.95), 0.06, 0.08, 1.1, wood)
+	beam(self, Vector3(11.85, PLATFORM_Y + 0.95, 1.95), Vector3(11.35, PLATFORM_Y + 0.05, 2.45), 0.035, wood)
 	_wheel(self, pulley_top, 0.17, iron, MATS["bronze_dark"])
 	# lift-base sprocket housing beside the track
-	boxm(self, Vector3(13.6, 0.55, -2.2), Vector3(1.15, 1.1, 1.15), MATS["stone"])
-	boxm(self, Vector3(13.6, 1.16, -2.2), Vector3(1.3, 0.12, 1.3), wood)
+	boxm(self, Vector3(15.0, 0.55, -1.4), Vector3(1.15, 1.1, 1.15), MATS["stone"])
+	boxm(self, Vector3(15.0, 1.16, -1.4), Vector3(1.3, 0.12, 1.3), wood)
 	_wheel(self, housing_top + Vector3(0, 0.05, 0), 0.24, iron, MATS["bronze_dark"])
 	_lantern_post(Vector3(9.78, PLATFORM_Y, 4.05), 2.3)
 	_merge_subtree(crank_node, pedal_nodes)
@@ -4345,8 +4355,8 @@ func _build_c2() -> void:
 	track2_length = curve2.get_baked_length()
 	station2_s = curve2.get_closest_offset(Vector3(0, 1, 0) + off)
 	var pts: Array = _prefab_pts(c_lv[1])
-	lift2_start_s = curve2.get_closest_offset(pts[6] + off)
-	lift2_top_s = curve2.get_closest_offset(pts[8] + off)
+	lift2_start_s = curve2.get_closest_offset(pts[8] + off)
+	lift2_top_s = curve2.get_closest_offset(pts[10] + off)
 	_build_track_mesh_into(c2_root, curve2, track2_length, station2_s,
 		lift2_start_s, lift2_top_s, c_lv[1], off)
 	# fence around the expanded area
@@ -4376,7 +4386,7 @@ func _build_c2() -> void:
 		boxm(c2_root, Vector3(px2, PLATFORM_Y + 1.85, -4.35) + off, Vector3(0.22, 3.7, 0.22), MATS["wood_dark"])
 	_sign_board(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.42) + off, 3.1, 1.0)
 	_carved_text(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.32) + off, "降り場", 0.72)
-	var ramp := boxm(c2_root, Vector3(-13.9, 0.42, -2.2) + off, Vector3(2.9, 0.13, 1.9), MATS["wood"])
+	var ramp := boxm(c2_root, Vector3(-14.2, 0.42, -3.1) + off, Vector3(2.9, 0.13, 1.6), MATS["wood"])
 	ramp.rotation.z = 0.33
 	# air gates for the four cars in use (both sides) + fence runs
 	for side in [1.0, -1.0]:
@@ -7225,8 +7235,8 @@ func _exit_waypoints(p: Dictionary) -> Array:
 	var off := C2_OFFSET if slot == 1 else Vector3.ZERO
 	var cx: float = CAR_OFFSETS[_seat_car(seat)] if slot == 0 else CAR_OFFSETS[seat / 2]
 	var wp: Array = [Vector3(cx, PLATFORM_Y, -2.45) + off, Vector3(cx, PLATFORM_Y, -3.80) + off,
-		Vector3(-10.8, PLATFORM_Y, -3.95) + off, Vector3(-12.9, PLATFORM_Y, -2.2) + off,
-		Vector3(-14.9, 0.0, -2.2) + off, Vector3(-15.6, 0.0, 0.5) + off,
+		Vector3(-10.8, PLATFORM_Y, -3.95) + off, Vector3(-12.9, PLATFORM_Y, -3.4) + off,
+		Vector3(-14.9, 0.0, -3.4) + off, Vector3(-15.6, 0.0, 0.5) + off,
 		Vector3(-15.6, 0.0, 11.5) + off, Vector3(-13.9, 0.0, 13.4) + off]
 	if p.get("shop_stop", false):
 		wp.append(Vector3(-13.15, 0.0, 15.8) + off)
