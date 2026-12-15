@@ -154,7 +154,8 @@ enum Phase { PREOPEN, OPEN, SUMMARY, MANAGEMENT }
 var phase: int = Phase.PREOPEN
 var day := 1
 var coins := 800
-var rep_pt := 0.0              # reputation points, accumulate from 0
+var rep_pt := 0.0              # park reputation points (can go down; Lv never does)
+var c_rep_pt := [0.0, 0.0]     # per-coaster reputation points (ride gains/losses)
 var unlocked_lv := 1           # highest reputation level reached (never rolls back)
 var ticket_price := 30         # per-coaster price (this coaster)
 var day_length := 360.0        # 1 day = 6 real minutes of opening hours
@@ -207,6 +208,15 @@ var complaint_timer := 45.0     # countdown to the next complaint while open
 var complaints_seen := 0
 var auto_bar_timer := 0.0
 var auto_dispatch_timer := -1.0
+var signal_done := false       # dispatch signal step (buzzer + announcement) done
+# unlatched safety-bar event: at most one occupied seat per boarding cycle
+const UNLATCH_CHANCE := 0.30   # per cycle with riders (maintenance staff: x0.6)
+const UNLATCH_ANGLE := -0.30   # bar stops this far short of fully closed (rad)
+var pending_bar_stop := false  # dispatched with an unlatched bar: stop shortly
+var bar_stop_timer := 0.0
+var day_unlatch_found := 0
+var day_unlatch_missed := 0
+var autotest_force_unlatch := false
 var ride_photo_taken := false
 var ride_priority_count := 0
 var photo_flash: OmniLight3D
@@ -364,10 +374,15 @@ var lod_timer := 0.0
 var guide_auto_timer := 0.0
 var closing_checks: Array = []
 var closing_done_day := -1
-# custom course editor (reputation Lv5)
+# custom course editor (reputation Lv6; coaster 2 starts as a custom course)
 var custom_active := false
 var custom_pts: Array = []      # 13 points replacing prefab points 7..19
+var custom2_active := false
+var custom2_pts: Array = []
 var editor_active := false
+var editor_slot := 0
+var editor_backup_pts: Array = []
+var editor_backup_active := false
 var editor_sel := 3
 var editor_markers: Node3D
 var editor_test_text := ""
@@ -407,8 +422,10 @@ var yaw := -0.5
 var pitch := -0.08
 var mouse_captured := false
 
-var hud_status: Label
 var hud_objective: Label
+var info_panel: PanelContainer  # callable status menu (Tab / I / touch button)
+var info_label: Label
+var info_open := false
 var hud_prompt: Label
 var hud_message: Label
 var hud_pedal_bg: ColorRect
@@ -640,7 +657,7 @@ func _ready() -> void:
 	if movie_mode and editor_movie:
 		hud_layer.visible = false
 		phase = Phase.MANAGEMENT
-		unlocked_lv = 5
+		unlocked_lv = 6
 		_editor_open()
 		editor_movie_from = custom_pts.duplicate()
 		_editor_preset("hill")
@@ -1464,6 +1481,8 @@ func _build_track_curve() -> void:
 func _lift_top_y(slot: int) -> float:
 	if slot == 0 and custom_active and custom_pts.size() == 13:
 		return (custom_pts[3] as Vector3).y
+	if slot == 1 and custom2_active and custom2_pts.size() == 13:
+		return (custom2_pts[3] as Vector3).y
 	return [7.3, 7.3, 8.9, 11.5, 14.7, 17.9][clampi(c_lv[slot], 1, 5)]
 
 func _sample(s: float) -> Vector3:
@@ -3063,7 +3082,8 @@ func _panel_label(parent: Node, pos: Vector3, text: String, size: int, c: Color,
 
 func _build_panel() -> void:
 	# Dispatch panel near the front car: cabinet + sloped console with
-	# gate open / gate close / dispatch buttons, indicator lamps and a status display.
+	# gate open / gate close / signal / dispatch buttons, indicator lamps
+	# and a status display. The signal step is separate from dispatch.
 	var root := Node3D.new()
 	root.position = PANEL_POS
 	add_child(root)
@@ -3099,11 +3119,12 @@ func _build_panel() -> void:
 	panel_display = _panel_label(root, disp_c + normal * 0.03, "乗車案内", 20, Color(0.55, 0.95, 0.62), slope)
 	# indicator lamps: gate / bar-check / ready
 	var lamp_defs := [["gate", -0.62, Color(0.85, 0.30, 0.20), "ゲート"],
+		["signal", -0.62, Color(0.95, 0.55, 0.15), "合図"],
 		["check", 0.62, Color(0.95, 0.70, 0.20), "確認"],
 		["ready", 0.62, Color(0.30, 0.90, 0.40), "発車可"]]
-	# place gate lamp left of display, check/ready right of display (stacked)
-	var lamp_pos := {"gate": Vector3(-0.74, 0.07, -0.26), "check": Vector3(0.74, 0.07, -0.35),
-		"ready": Vector3(0.74, 0.07, -0.12)}
+	# gate/signal lamps left of the display, check/ready right (stacked)
+	var lamp_pos := {"gate": Vector3(-0.74, 0.07, -0.40), "signal": Vector3(-0.74, 0.07, -0.18),
+		"check": Vector3(0.74, 0.07, -0.40), "ready": Vector3(0.74, 0.07, -0.18)}
 	for d in lamp_defs:
 		var lp: Vector3 = console_c + basis * lamp_pos[d[0]]
 		var lm := _pmat(d[2], 0.3, 0.1)
@@ -3114,11 +3135,12 @@ func _build_panel() -> void:
 		spherem(root, lp + normal * 0.028, 0.042, lm, Vector3(1, 0.72, 1))
 		panel_lamps[d[0]] = lm
 		_mark_live(lm)
-		_panel_label(root, lp + basis * Vector3(0, 0.012, 0.085), d[3], 16, Color(0.96, 0.97, 0.94), slope)
-	# buttons: gate open / gate close / dispatch (big)
-	var btn_defs := [["gate_open", -0.56, 0.105, Color(0.90, 0.58, 0.14), "ゲート開"],
-		["gate_close", 0.0, 0.105, Color(0.78, 0.30, 0.22), "ゲート閉"],
-		["dispatch", 0.56, 0.145, Color(0.22, 0.68, 0.34), "発車"]]
+		_panel_label(root, lp + basis * Vector3(0, 0.012, 0.08), d[3], 13, Color(0.96, 0.97, 0.94), slope)
+	# buttons: gate open / gate close / signal / dispatch (big)
+	var btn_defs := [["gate_open", -0.66, 0.095, Color(0.90, 0.58, 0.14), "ゲート開"],
+		["gate_close", -0.22, 0.095, Color(0.78, 0.30, 0.22), "ゲート閉"],
+		["signal", 0.22, 0.11, Color(0.92, 0.72, 0.16), "合図"],
+		["dispatch", 0.66, 0.13, Color(0.22, 0.68, 0.34), "発車"]]
 	for d in btn_defs:
 		var bp: Vector3 = console_c + basis * Vector3(d[1], 0.05, 0.17)
 		cylm(root, bp, d[2] + 0.035, d[2] + 0.045, 0.04, MATS["black"], Vector3(slope, 0, 0), 22)
@@ -3127,7 +3149,7 @@ func _build_panel() -> void:
 		bm.emission = d[3]
 		bm.emission_energy_multiplier = 0.15
 		var btn := cylm(root, bp + normal * 0.045, d[2], d[2] * 1.06, 0.075, bm, Vector3(slope, 0, 0), 22)
-		_panel_label(root, bp + basis * Vector3(0, 0.02, -0.20), d[4], 18, Color(0.95, 0.95, 0.92), slope)
+		_panel_label(root, bp + basis * Vector3(0, 0.02, -0.16), d[4], 16, Color(0.95, 0.95, 0.92), slope)
 		_mark_live(bm)
 		panel_buttons[d[0]] = {"pos": PANEL_POS + bp + normal * 0.08, "base": btn.position,
 			"normal": normal, "mat": bm, "node": btn, "press": 0.0, "color": d[3]}
@@ -3139,9 +3161,10 @@ func _panel_button_enabled(kind: String) -> bool:
 				return true
 			return phase == Phase.OPEN and state == State.WAIT_GATE and not staged_seats[0].is_empty()
 		"gate_close": return state == State.WAIT_CLOSE or state == State.WAIT_ALIGHT_CLOSE
+		"signal": return state == State.READY and not signal_done
 		"dispatch":
 			if state == State.READY:
-				return true
+				return signal_done
 			return phase == Phase.PREOPEN and not test_done and state == State.WAIT_GATE
 	return false
 
@@ -3157,7 +3180,10 @@ func _update_panel_visuals(delta: float) -> void:
 	var all_checked := _bars_done(bars) >= _capacity()
 	panel_lamps["gate"].emission_energy_multiplier = 1.2 if (gate_target > 0.5 or gate_target_alight > 0.5) else 0.12
 	panel_lamps["check"].emission_energy_multiplier = 1.2 if all_checked else 0.12
-	var ready_on := state == State.READY and int(Time.get_ticks_msec() / 450) % 2 == 0
+	var blink := int(Time.get_ticks_msec() / 450) % 2 == 0
+	panel_lamps["signal"].emission_energy_multiplier = \
+		1.3 if (state == State.READY and (signal_done or blink)) else 0.12
+	var ready_on := state == State.READY and signal_done and blink
 	panel_lamps["ready"].emission_energy_multiplier = 1.4 if ready_on else 0.12
 	var done := _bars_done(bars)
 	var txt := ""
@@ -3170,7 +3196,7 @@ func _update_panel_visuals(delta: float) -> void:
 		State.BOARDING: txt = "乗車中"
 		State.WAIT_CLOSE: txt = "ゲート閉"
 		State.BAR_CHECK: txt = "安全バー確認 %d/%d" % [done, _capacity()]
-		State.READY: txt = "発車可能"
+		State.READY: txt = "発車可能" if signal_done else "合図待ち"
 		State.RUNNING: txt = "巻き上げ中" if pedal_active else ("モーター巻き上げ" if up_motor and in_lift else "走行中")
 		State.WAIT_ALIGHT_OPEN: txt = "降車案内"
 		State.ALIGHTING: txt = "降車中"
@@ -3548,7 +3574,7 @@ func _upgrade_defs() -> Array:
 		{"id": "motor", "name": _t("モーター化", "Motorised lift"), "price": 4000, "owned": up_motor,
 			"desc": _t("坂は自動で登る。自転車漕ぎが不要になる", "The lift climbs automatically; no more pedalling")},
 		{"id": "auto_dispatch", "name": _t("自動発車", "Auto dispatch"), "price": 4500, "owned": up_auto_dispatch,
-			"desc": _t("安全バー確認が終わると自動で発車する", "Dispatches automatically after the bar check")},
+			"desc": _t("安全バー確認後に自動で合図→発車する", "Signals and dispatches automatically after the bar check")},
 		{"id": "auto_bar", "name": _t("自動バー確認", "Auto bar check"), "price": 6000, "owned": up_auto_bar,
 			"desc": _t("ゲートを閉めると全席を自動確認（完全自動化）", "Checks every bar when the gate closes (full automation)")},
 		{"id": "extra_car", "name": _t("車両増結", "Extra cars"), "price": 4000, "owned": up_extra_car,
@@ -3735,8 +3761,7 @@ func _gen_candidates() -> void:
 		used[name] = true
 		var roll := r.randf()
 		var stars := 1 if roll < 0.45 else (2 if roll < 0.80 else 3)
-		candidates.append({"name": name, "stars": stars, "look": look_counter, "hired": false})
-		look_counter += 1
+		candidates.append({"name": name, "stars": stars, "look": _next_unique_look(), "hired": false})
 
 func _hire_candidate(idx: int) -> bool:
 	if idx < 0 or idx >= candidates.size() or candidates[idx]["hired"]:
@@ -3776,16 +3801,37 @@ func _fire_staff(idx: int) -> void:
 		_save_game()
 	_refresh_overlay()
 
-func _cycle_post(idx: int) -> void:
+func _set_post(idx: int, post: String) -> void:
+	# direct assignment: pick the exact post, no cycling through the list
 	if idx < 0 or idx >= staff.size():
 		return
-	var order: Array = [""] + STAFF_POSTS
-	var cur: int = order.find(staff[idx]["post"])
-	staff[idx]["post"] = order[(cur + 1) % order.size()]
+	if post != "" and not STAFF_POSTS.has(post):
+		return
+	staff[idx]["post"] = post
 	_rebuild_staff_visuals()
+	_play_sfx("click", -10.0)
 	if phase == Phase.MANAGEMENT or phase == Phase.SUMMARY:
 		_save_game()
 	_refresh_overlay()
+
+func _look_key(look: int) -> String:
+	# the visible combination a look seed produces in _rebuild_staff_visuals
+	return "%d/%d/%d/%d" % [look % 4, (look / 3) % 6, look % 8, look % 5]
+
+func _next_unique_look() -> int:
+	# no two staff (or candidates) share the same visible combination
+	var used := {}
+	for st in staff:
+		used[_look_key(int(st["look"]))] = true
+	for c in candidates:
+		used[_look_key(int(c["look"]))] = true
+	var guard := 0
+	while used.has(_look_key(look_counter)) and guard < 1000:
+		look_counter += 1
+		guard += 1
+	var look := look_counter
+	look_counter += 1
+	return look
 
 func _daily_wages() -> int:
 	var total := 0
@@ -3870,9 +3916,10 @@ func _resolve_complaint(choice: int) -> bool:
 					"They accepted the explanation (rep +4 pt)"))
 			else:
 				day_sat_penalty += 4.0
+				_add_rep(-3.0)
 				_play_sfx("denied", -10.0)
-				_show_message(_t("説明だけでは納得してもらえませんでした…",
-					"The explanation alone did not convince them..."))
+				_show_message(_t("説明だけでは納得してもらえませんでした…（評判 -3 pt）",
+					"The explanation alone did not convince them... (rep -3 pt)"))
 	complaint = {}
 	_refresh_complaint_panel()
 	return true
@@ -3885,9 +3932,11 @@ func _update_complaint(delta: float) -> void:
 		if float(complaint["timer"]) <= 0.0:
 			complaint = {}
 			day_sat_penalty += 6.0
+			_add_rep(-6.0)
 			_refresh_complaint_panel()
 			_play_sfx("denied", -10.0)
-			_show_message(_t("クレームに対応できませんでした…", "The complaint went unanswered..."))
+			_show_message(_t("クレームに対応できませんでした…（評判 -6 pt）",
+				"The complaint went unanswered... (rep -6 pt)"))
 		return
 	complaint_timer -= delta
 	if complaint_timer <= 0.0:
@@ -3997,6 +4046,7 @@ func _update_train2(delta: float) -> void:
 						seated = false
 				if seated or train2_timer > 20.0:
 					gate_target = 0.0
+					_roll_unlatch(train2_bars, train2_riders)
 					_schedule_empty_bars(train2_bars)
 					train2_dwell = "bar"
 					train2_timer = 0.0
@@ -4012,10 +4062,19 @@ func _update_train2(delta: float) -> void:
 						var b: Dictionary = train2_bars[next_idx]
 						b["checked"] = true
 						b["tug"] = 0.22
+						if b.get("unlatched", false):
+							_fix_unlatched(b, true)
 						b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
 						b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
 					elif _bars_done(train2_bars) >= _capacity():
-						_train2_dispatch()
+						# staff operation passes the signal step too
+						train2_dwell = "signal"
+						train2_timer = 0.0
+						_play_sfx("signal_buzzer", -11.0)
+						_play_sfx("announce", -12.0)
+			"signal":
+				if train2_timer >= 0.9:
+					_train2_dispatch()
 			"wait":
 				if phase == Phase.OPEN and not queue.is_empty():
 					_train2_start_board()
@@ -4521,6 +4580,8 @@ func _bars_done(bar_list: Array) -> int:
 func _reset_bar(b: Dictionary, closed := false) -> void:
 	b["checked"] = closed
 	b["lowered"] = closed
+	b["unlatched"] = false
+	b["unlatched_kind"] = ""
 	b["lowering"] = false
 	b["lower_delay"] = -1.0
 	b["occupied"] = false
@@ -4554,6 +4615,31 @@ func _schedule_passenger_bar(p: Dictionary) -> void:
 	b["occupied"] = true
 	if not b["lowered"] and not b["lowering"]:
 		b["lower_delay"] = 0.45 + float(int(p["seat"]) % 6) * 0.14 + rng.randf_range(0.0, 0.45)
+
+func _roll_unlatch(bar_list: Array, riders_list: Array) -> void:
+	# Sometimes one guest has not pulled the bar fully down, or luggage is
+	# caught under it. The bar stops short of closed and its lamp stays
+	# amber after the pull-test, so checking carefully finds it. Staff /
+	# automatic checking fixes it; rushing past it stops the train.
+	if riders_list.is_empty() or movie_mode:
+		return
+	var chance := UNLATCH_CHANCE
+	if _staff_stars("maintenance") > 0:
+		chance *= 0.6
+	var force := autotest_force_unlatch and bar_list == bars
+	if not force and rng.randf() >= chance:
+		return
+	if force:
+		autotest_force_unlatch = false
+	var occupied: Array = []
+	for i in _active_bar_indices(bar_list):
+		if bar_list[i]["occupied"]:
+			occupied.append(i)
+	if occupied.is_empty():
+		return
+	var b: Dictionary = bar_list[occupied[rng.randi_range(0, occupied.size() - 1)]]
+	b["unlatched"] = true
+	b["unlatched_kind"] = "luggage" if rng.randf() < 0.4 else "loose"
 
 func _schedule_empty_bars(bar_list: Array, slot := 0) -> void:
 	# Empty seats are closed after the gate shuts so no bar flops open;
@@ -4656,13 +4742,15 @@ func _choose_coaster() -> int:
 	var score := [0.0, 0.0]
 	for slot in 2:
 		score[slot] = 1.0 + float(c_lv[slot]) * 0.55 + float(c_decor_lv[slot]) * 0.30 \
+			+ clampf(float(c_rep_pt[slot]) / 600.0, 0.0, 1.0) * 0.8 \
 			+ _decor_sat_bonus(slot) * 0.05 \
 			- float(c_price[slot]) / float(maxi(10, _standard_price_of(slot))) * 0.85 \
 			- float(_queue_of(slot).size()) * 0.16
 	var p2 := clampf(0.5 + (score[1] - score[0]) * 0.22, 0.08, 0.92)
 	return 1 if rng.randf() < p2 else 0
 
-func _spawn_guest(at_slot: bool, group_id: int, force_slot := -1) -> bool:
+func _spawn_guest(at_slot: bool, group_id: int, force_slot := -1,
+		group_patience := -1.0, group_priority := -1) -> bool:
 	var g := _obtain_guest()
 	if g.is_empty():
 		return false
@@ -4685,13 +4773,18 @@ func _spawn_guest(at_slot: bool, group_id: int, force_slot := -1) -> bool:
 	if g.has("umbrella"):
 		g["umbrella"].visible = weather == "rain"
 	g["wait_time"] = 0.0
-	# guide staff keep the queue patient; priority guests skip the line
+	# patience and priority pass are decided per group, never per guest,
+	# so a group waits, boards and gives up together
 	var q := _queue_of(slot)
-	g["patience"] = rng.randf_range(150.0, 280.0) * (1.0 + 0.28 * float(_staff_stars("guide")))
+	g["patience"] = group_patience if group_patience > 0.0 else \
+		rng.randf_range(150.0, 280.0) * (1.0 + 0.28 * float(_staff_stars("guide")))
 	g["group"] = group_id
-	var prio_rate := 0.12 + minf(0.10, float(q.size()) * 0.004)
-	g["priority"] = priority_enabled and (force_priority_next or rng.randf() < prio_rate)
-	force_priority_next = false
+	if group_priority >= 0:
+		g["priority"] = group_priority == 1
+	else:
+		var prio_rate := 0.12 + minf(0.10, float(q.size()) * 0.004)
+		g["priority"] = priority_enabled and (force_priority_next or rng.randf() < prio_rate)
+		force_priority_next = false
 	g["badge"].visible = g["priority"]
 	if g["priority"]:
 		# fast-pass lane distance, not switchback distance
@@ -4720,13 +4813,19 @@ func _spawn_guest(at_slot: bool, group_id: int, force_slot := -1) -> bool:
 	return true
 
 func _spawn_burst(n: int, at_slot: bool) -> void:
-	# guests arrive in small groups
+	# guests arrive in small groups; patience / priority are per group
 	var left := n
 	while left > 0:
 		var gsize := mini(left, rng.randi_range(1, 4))
 		var gid := rng.randi_range(0, 100000)
+		var patience := rng.randf_range(150.0, 280.0) \
+			* (1.0 + 0.28 * float(_staff_stars("guide")))
+		var qlen := queue.size() + queue2.size()
+		var prio_rate := 0.12 + minf(0.10, float(qlen) * 0.004)
+		var prio := 1 if priority_enabled and (force_priority_next or rng.randf() < prio_rate) else 0
+		force_priority_next = false
 		for i in gsize:
-			if not _spawn_guest(at_slot, gid):
+			if not _spawn_guest(at_slot, gid, -1, patience, prio):
 				return
 		left -= gsize
 
@@ -5025,10 +5124,39 @@ func _update_queue(delta: float, slot: int) -> void:
 			dir2.y = 0.0
 			if dir2.length() > 0.01:
 				g["node"].rotation.y = atan2(dir2.x, dir2.z)
-		if phase == Phase.OPEN and not closing and g["wait_time"] > g["patience"]:
-			_guest_give_up(i, true, slot)
-			continue
 		i += 1
+	# giving up is judged per group: when the group's patience runs out
+	# everyone leaves together (a group never splits). Groups with a
+	# member already guided to the gate stay.
+	if phase == Phase.OPEN and not closing:
+		var expired: Array = []
+		for g2 in q:
+			if g2["phase"] == "queue" and float(g2["wait_time"]) > float(g2["patience"]) \
+					and not expired.has(int(g2["group"])):
+				var has_staged := false
+				for g3 in q:
+					if int(g3["group"]) == int(g2["group"]) and g3["phase"] != "queue":
+						has_staged = true
+				if not has_staged:
+					expired.append(int(g2["group"]))
+		for gid in expired:
+			var members: Array = []
+			var j := q.size() - 1
+			while j >= 0:
+				if int(q[j]["group"]) == gid and q[j]["phase"] == "queue":
+					members.append(q[j])
+					q.remove_at(j)
+				j -= 1
+			if members.is_empty():
+				continue
+			day_gave_up += members.size()
+			_add_rep(-1.0, slot)
+			for g4 in members:
+				_guest_leave(g4, slot)
+			_show_message(_t("%d人のグループが待ちきれず帰ってしまいました（評判 -1 pt）" % members.size(),
+				"A group of %d gave up waiting and left (rep -1 pt)" % members.size()))
+			_update_wait_sign()
+			_update_wait2_sign()
 
 func _guest_give_up(index: int, count_it := true, slot := 0) -> void:
 	var q := _queue_of(slot)
@@ -5036,6 +5164,9 @@ func _guest_give_up(index: int, count_it := true, slot := 0) -> void:
 	q.remove_at(index)
 	if count_it:
 		day_gave_up += 1
+	_guest_leave(g, slot)
+
+func _guest_leave(g: Dictionary, slot := 0) -> void:
 	g["phase"] = "walk"
 	g["dest"] = "gone"
 	# back out along the queue to the entrance, then to the promenade
@@ -5365,18 +5496,29 @@ func _prefab_net_price(slot: int, lv: int) -> int:
 	var refund: int = c_cost[slot] / 2 if c_lv[slot] > 0 else 0
 	return PREFAB_PRICES[lv] - refund
 
-func _buy_prefab(slot: int, lv: int) -> bool:
+func _prefab_rep_required(lv: int) -> int:
+	# prefab LvN (and its gimmicks, which are built in) needs reputation
+	# LvN as well as the money: Lv2 at rep Lv2 ... Lv5 at rep Lv5, then
+	# custom courses unlock at rep Lv6.
+	return clampi(lv, 1, 5)
+
+func _buy_prefab(slot: int, lv: int, force := false) -> bool:
 	if lv < 1 or lv > 5:
 		return false
-	if demo_mode and lv >= 3:
+	if demo_mode and lv >= 3 and not force:
 		_play_sfx("denied", -12.0)
 		_show_message(_t("既製 Lv%d は製品版で解放されます（体験版は Lv2 まで）" % lv,
 			"Prefab Lv%d needs the full version (demo up to Lv2)" % lv))
 		return false
-	if slot == 1 and c_lv[1] <= 0 and not _fully_automated():
+	if slot == 1 and c_lv[1] <= 0 and not force:
 		_play_sfx("denied", -12.0)
-		_show_message(_t("2台目は1台目の完全自動化（モーター＋自動発車＋自動バー確認）後に建設できます",
-			"Coaster 2 needs coaster 1 fully automated first"))
+		_show_message(_t("2台目は自作コースから始まります。コースタータブの「自作コースで建設」から設計してください",
+			"Coaster 2 starts as a custom course - design it from the Coasters tab"))
+		return false
+	if not force and unlocked_lv < _prefab_rep_required(lv):
+		_play_sfx("denied", -12.0)
+		_show_message(_t("既製 Lv%d の解放には評判 Lv%d が必要です（現在 Lv%d）。お金だけでは買えません" % [lv, _prefab_rep_required(lv), unlocked_lv],
+			"Prefab Lv%d needs reputation Lv%d (now Lv%d), not just money" % [lv, _prefab_rep_required(lv), unlocked_lv]))
 		return false
 	if c_lv[slot] == lv:
 		_play_sfx("denied", -12.0)
@@ -5392,6 +5534,10 @@ func _buy_prefab(slot: int, lv: int) -> bool:
 	var was_built: bool = c_lv[slot] > 0
 	c_lv[slot] = lv
 	c_cost[slot] = PREFAB_PRICES[lv]
+	if slot == 0:
+		custom_active = false
+	else:
+		custom2_active = false
 	if slot == 0:
 		_build_track_curve()
 		_build_track_mesh()
@@ -5425,6 +5571,8 @@ func _remove_coaster(slot: int) -> bool:
 	coins += refund
 	c_lv[slot] = 0
 	c_cost[slot] = 0
+	custom2_active = false
+	custom2_pts = []
 	c_decor_lv[slot] = 0
 	remove_armed = -1
 	while not queue2.is_empty():
@@ -5603,19 +5751,27 @@ func _build_c2() -> void:
 		for ch in c2_root.get_children():
 			c2_root.remove_child(ch)
 			ch.queue_free()
+	var preview := editor_active and editor_slot == 1
 	for ci in c2_cars.size():
-		c2_cars[ci].visible = c_lv[1] > 0 and ci < 4
-	if c_lv[1] <= 0:
+		c2_cars[ci].visible = (c_lv[1] > 0 or preview) and ci < 4
+	if c_lv[1] <= 0 and not preview:
 		return
 	var off := C2_OFFSET
-	curve2 = _make_curve(c_lv[1], off)
+	var pts: Array
+	if custom2_active and custom2_pts.size() == 13:
+		pts = _prefab_pts(1).slice(0, 7)
+		for pt in custom2_pts:
+			pts.append(pt)
+		curve2 = _make_curve_from_pts(pts, off)
+	else:
+		pts = _prefab_pts(maxi(1, c_lv[1]))
+		curve2 = _make_curve(maxi(1, c_lv[1]), off)
 	track2_length = curve2.get_baked_length()
 	station2_s = curve2.get_closest_offset(Vector3(0, 1, 0) + off)
-	var pts: Array = _prefab_pts(c_lv[1])
 	lift2_start_s = curve2.get_closest_offset(pts[8] + off)
 	lift2_top_s = curve2.get_closest_offset(pts[10] + off)
 	_build_track_mesh_into(c2_root, curve2, track2_length, station2_s,
-		lift2_start_s, lift2_top_s, c_lv[1], off)
+		lift2_start_s, lift2_top_s, maxi(1, c_lv[1]), off)
 	# fence around the expanded area
 	for seg in [[Vector3(36.5, 0, -41.5), Vector3(75.5, 0, -41.5)],
 			[Vector3(36.5, 0, -41.5), Vector3(36.5, 0, -18.6)],
@@ -5856,6 +6012,7 @@ func _update_c2(delta: float) -> void:
 						seated = false
 				if seated or c2_timer > 24.0:
 					c2_gate_target = 0.0
+					_roll_unlatch(c2_bars, c2_riders)
 					_schedule_empty_bars(c2_bars, 1)
 					c2_dwell = "bar"
 					c2_timer = 0.0
@@ -5871,10 +6028,18 @@ func _update_c2(delta: float) -> void:
 						var b: Dictionary = c2_bars[next_idx]
 						b["checked"] = true
 						b["tug"] = 0.22
+						if b.get("unlatched", false):
+							_fix_unlatched(b, true)
 						b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
 						b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
 					elif _bars_done(c2_bars) >= _capacity_of(1):
-						_c2_dispatch()
+						c2_dwell = "signal"
+						c2_timer = 0.0
+						_play_sfx("signal_buzzer", -13.0)
+						_play_sfx("announce", -14.0)
+			"signal":
+				if c2_timer >= 0.9:
+					_c2_dispatch()
 			"wait":
 				if phase == Phase.OPEN and not queue2.is_empty():
 					_c2_start_board()
@@ -5920,21 +6085,50 @@ func _update_c2(delta: float) -> void:
 	_place_c2_train()
 
 # ----- custom course editor -----
-func _editor_open() -> void:
-	if unlocked_lv < 5:
-		_show_message(_t("自作コースエディタは評判 Lv5 で解放されます",
-			"Custom editor unlocks at reputation Lv5"))
-		return
-	if custom_pts.size() != 13:
-		custom_pts = _prefab_pts(maxi(1, c_lv[0])).slice(7)
+const SECOND_COASTER_COST := 4500  # initial custom build (= prefab Lv1 price)
+
+func _editor_pts() -> Array:
+	return custom2_pts if editor_slot == 1 else custom_pts
+
+func _editor_set_pts(pts: Array) -> void:
+	if editor_slot == 1:
+		custom2_pts = pts
+	else:
+		custom_pts = pts
+
+func _editor_open(slot := 0) -> bool:
+	if unlocked_lv < 6:
+		_play_sfx("denied", -12.0)
+		_show_message(_t("自作コースエディタは評判 Lv6 で解放されます（現在 Lv%d）" % unlocked_lv,
+			"Custom editor unlocks at reputation Lv6 (now Lv%d)" % unlocked_lv))
+		return false
+	if slot == 1 and c_lv[1] <= 0:
+		if not _fully_automated():
+			_play_sfx("denied", -12.0)
+			_show_message(_t("2台目は1台目の完全自動化（モーター＋自動発車＋自動バー確認）後に建設できます",
+				"Coaster 2 needs coaster 1 fully automated first"))
+			return false
+		if coins < SECOND_COASTER_COST:
+			_play_sfx("denied", -12.0)
+			_show_message(_t("2台目の建設には %d コイン必要です" % SECOND_COASTER_COST,
+				"Building coaster 2 needs %d coins" % SECOND_COASTER_COST))
+			return false
+	editor_slot = slot
+	editor_backup_pts = _editor_pts().duplicate()
+	editor_backup_active = custom2_active if slot == 1 else custom_active
+	if _editor_pts().size() != 13:
+		_editor_set_pts(_prefab_pts(maxi(1, c_lv[slot])).slice(7))
 	editor_active = true
 	build_mode = true
-	build_target = Vector3(0, 0, -11)
+	build_target = (C2_OFFSET if slot == 1 else Vector3.ZERO) + Vector3(0, 0, -11)
 	build_height = 42.0
+	editor_test_text = ""
 	_editor_rebuild_preview()
 	_refresh_overlay()
+	return true
 
 func _editor_close(apply: bool) -> void:
+	var slot := editor_slot
 	editor_active = false
 	build_mode = false
 	if editor_markers:
@@ -5942,32 +6136,64 @@ func _editor_close(apply: bool) -> void:
 	if build_ghost:
 		build_ghost.visible = false
 	if apply:
-		custom_active = true
-		_build_track_curve()
-		_build_track_mesh()
-		train_s = station_s
-		train_v = 0.0
-		_reset_train2()
-		_update_train_transform()
-		_show_message(_t("自作コースを適用しました。次の日から営業できます",
-			"Custom course applied; it runs from tomorrow"))
+		if slot == 1 and c_lv[1] <= 0:
+			coins -= SECOND_COASTER_COST
+			c_lv[1] = 1
+			c_cost[1] = SECOND_COASTER_COST
+			custom2_active = true
+			_build_c2()
+			_reset_c2()
+			_play_sfx("purchase", -3.0)
+			_show_message(_t("2台目を自作コースで建設しました（-%d コイン）。次の日から営業できます" % SECOND_COASTER_COST,
+				"Coaster 2 built as a custom course (-%d coins); it runs from tomorrow" % SECOND_COASTER_COST))
+		elif slot == 1:
+			custom2_active = true
+			_build_c2()
+			_reset_c2()
+			_show_message(_t("2台目の自作コースを適用しました。次の日から営業できます",
+				"Coaster 2 custom course applied; it runs from tomorrow"))
+		else:
+			custom_active = true
+			_build_track_curve()
+			_build_track_mesh()
+			train_s = station_s
+			train_v = 0.0
+			_reset_train2()
+			_update_train_transform()
+			_show_message(_t("自作コースを適用しました。次の日から営業できます",
+				"Custom course applied; it runs from tomorrow"))
 		_save_game()
 	else:
-		_build_track_curve()
-		_build_track_mesh()
-		train_s = station_s
-		_update_train_transform()
+		_editor_set_pts(editor_backup_pts)
+		if slot == 1:
+			custom2_active = editor_backup_active
+			_build_c2()
+			_reset_c2()
+		else:
+			custom_active = editor_backup_active
+			_build_track_curve()
+			_build_track_mesh()
+			train_s = station_s
+			_update_train_transform()
 	_refresh_overlay()
 
 func _editor_rebuild_preview() -> void:
 	# live preview: rebuild curve + mesh (supports follow automatically)
-	var was_active := custom_active
-	custom_active = true
-	_build_track_curve()
-	_build_track_mesh()
-	custom_active = was_active
-	train_s = station_s
-	_update_train_transform()
+	var off := C2_OFFSET if editor_slot == 1 else Vector3.ZERO
+	if editor_slot == 1:
+		var was2 := custom2_active
+		custom2_active = true
+		_build_c2()
+		custom2_active = was2
+		_reset_c2()
+	else:
+		var was_active := custom_active
+		custom_active = true
+		_build_track_curve()
+		_build_track_mesh()
+		custom_active = was_active
+		train_s = station_s
+		_update_train_transform()
 	if editor_markers == null:
 		editor_markers = Node3D.new()
 		add_child(editor_markers)
@@ -5975,8 +6201,9 @@ func _editor_rebuild_preview() -> void:
 		editor_markers.remove_child(ch)
 		ch.queue_free()
 	editor_markers.visible = true
-	for i in custom_pts.size():
-		var pt: Vector3 = custom_pts[i]
+	var pts := _editor_pts()
+	for i in pts.size():
+		var pt: Vector3 = pts[i] + off
 		var sel := i == editor_sel
 		var m := _pmat(Color(1.0, 0.78, 0.20) if sel else Color(0.35, 0.75, 1.0), 0.4)
 		m.emission_enabled = true
@@ -5989,19 +6216,24 @@ func _editor_rebuild_preview() -> void:
 			Color(1.0, 0.85, 0.35) if sel else Color(0.85, 0.93, 1.0))
 
 func _editor_move_selected(to: Vector3) -> void:
-	if custom_pts.size() != 13:
+	var pts := _editor_pts()
+	if pts.size() != 13:
 		return
-	var pt: Vector3 = custom_pts[editor_sel]
-	pt.x = clampf(to.x, -25.0, 25.0)
-	pt.z = clampf(to.z, -32.0, -2.5)
-	custom_pts[editor_sel] = pt
+	var local := to - (C2_OFFSET if editor_slot == 1 else Vector3.ZERO)
+	var pt: Vector3 = pts[editor_sel]
+	pt.x = clampf(local.x, -25.0, 25.0)
+	pt.z = clampf(local.z, -32.0, -2.5)
+	pts[editor_sel] = pt
+	_editor_set_pts(pts)
 	_editor_rebuild_preview()
 	_refresh_overlay()
 
 func _editor_set_height(dy: float) -> void:
-	var pt: Vector3 = custom_pts[editor_sel]
+	var pts := _editor_pts()
+	var pt: Vector3 = pts[editor_sel]
 	pt.y = clampf(pt.y + dy, 1.0, 17.0)
-	custom_pts[editor_sel] = pt
+	pts[editor_sel] = pt
+	_editor_set_pts(pts)
 	_editor_rebuild_preview()
 	_refresh_overlay()
 
@@ -6024,18 +6256,21 @@ func _editor_preset(kind: String) -> void:
 			base[4].y = 12.0
 			base[5].y = 1.6
 			base[6].y = 2.4
-	custom_pts = base
+	_editor_set_pts(base)
 	_editor_rebuild_preview()
 	_refresh_overlay()
 
 func _editor_test_run() -> void:
 	# estimate top speed from the highest drop and peak G from curvature
 	var top_y := 1.0
-	for pt in custom_pts:
+	for pt in _editor_pts():
 		top_y = maxf(top_y, (pt as Vector3).y)
 	var vmax := sqrt(2.0 * 9.8 * maxf(0.0, top_y - 1.0)) * 0.92
 	var max_g := 1.0
-	var c := _make_curve_from_pts(_custom_full_pts(), Vector3.ZERO)
+	var full: Array = _prefab_pts(1).slice(0, 7)
+	for pt2 in _editor_pts():
+		full.append(pt2)
+	var c := _make_curve_from_pts(full, Vector3.ZERO)
 	var length := c.get_baked_length()
 	var step := 2.2
 	var s_pos := 0.0
@@ -6060,14 +6295,19 @@ func _editor_test_run() -> void:
 	_refresh_overlay()
 
 func _ov_editor() -> void:
-	_ov_label(_t("自作コースエディタ", "Custom course editor"), 19)
+	_ov_label(_t("自作コースエディタ（%d台目）" % (editor_slot + 1),
+		"Custom course editor (coaster %d)" % (editor_slot + 1)), 19)
+	if editor_slot == 1 and c_lv[1] <= 0:
+		_ov_label(_t("2台目は自作コースから始まります。適用すると建設費 %d コインで建設されます。" % SECOND_COASTER_COST,
+			"Coaster 2 starts custom. Applying builds it for %d coins." % SECOND_COASTER_COST),
+			13, Color(0.42, 0.38, 0.32))
 	_ov_label(_t("左の画面をクリック／タップすると選択中の制御点がそこへ移動します。"
 		+ "WASDでカメラ移動、ホイール／ピンチで拡大。駅の直線は固定です。"
 		+ "支柱は自動で立ちます。",
 		"Click/tap the scene to move the selected point. WASD pans, wheel/pinch zooms. "
 		+ "The station straight is fixed; supports are automatic."),
 		12, Color(0.42, 0.38, 0.32))
-	var pt: Vector3 = custom_pts[editor_sel]
+	var pt: Vector3 = _editor_pts()[editor_sel]
 	_ov_label(_t("選択中：制御点 %d / 13（高さ %.1fm）%s" % [editor_sel + 1, pt.y,
 		" ← 巻き上げ頂上" if editor_sel == 3 else ""],
 		"Selected point %d / 13 (height %.1fm)" % [editor_sel + 1, pt.y]), 15)
@@ -6426,6 +6666,10 @@ func _build_audio() -> void:
 		"pedal": _synth_tones([[0, 0.0, 0.045, 0.22, 7], [290, 0.0, 0.05, 0.14, 0]], 0.09),
 		"arrive": _synth_tones([[0, 0.0, 0.55, 0.13, 3], [130, 0.52, 0.16, 0.30, 0],
 			[196, 0.52, 0.12, 0.15, 1]], 0.74),
+		"signal_buzzer": _synth_tones([[196, 0.0, 0.55, 0.22, 2], [392, 0.0, 0.55, 0.10, 2]], 0.62),
+		"announce": _synth_tones([[880, 0.0, 0.22, 0.16, 4], [659, 0.24, 0.34, 0.16, 4]], 0.66),
+		"bar_rattle": _synth_tones([[0, 0.0, 0.05, 0.26, 7], [0, 0.07, 0.05, 0.22, 7],
+			[0, 0.14, 0.07, 0.18, 7], [340, 0.02, 0.16, 0.10, 2]], 0.28),
 	}
 	loop_streams = {
 		"run": _synth_loop_noise("run"),
@@ -6999,8 +7243,8 @@ func _tutorial_body() -> String:
 			return _t("まずは開園前のテスト走行です。操作盤（先頭車両の前方）の発車ボタンに照準を合わせてクリック、またはTキーで空車を1周させましょう。坂では自転車に乗るので、Space連打で漕いでください。クリックで視点、WASDで移動できます。",
 				"First, the pre-open test run. Walk to the control panel (ahead of the front car), aim the crosshair at the dispatch button and click, or press T. On the slope you will ride the winch bicycle: mash Space to pedal. Click for mouse look, WASD to move.")
 		1:
-			return _t("テスト走行OK。料金はZ/Xキーや右のボタンで変えられます。準備ができたらEnterキー（または「開園する」ボタン）で開園しましょう。",
-				"Test run done. Adjust the fare with Z/X or the buttons, then open the park with Enter (or the Open button).")
+			return _t("テスト走行OK。料金はZ/Xキーや右のボタンで変えられます（営業中は変更できません）。準備ができたらEnterキー（または「開園する」ボタン）で開園しましょう。園内はWASDで歩いて回れます。情報メニューはTabキーです。",
+				"Test run done. Adjust the fare with Z/X or the buttons (not during opening hours), then open with Enter (or the Open button). WASD walks around the park; Tab opens the info menu.")
 		2:
 			return _t("開園しました。まず待ち列のグループに照準を合わせてEキー（タッチはタップ）で、何号車のゲート前に入れるか案内しましょう。案内が済んだら操作盤の「ゲート開」で乗車案内です。",
 				"We are open. First aim at a waiting group and press E (or tap it) to guide them to a car's gate lane. Then open the gate from the panel to board them.")
@@ -7011,11 +7255,11 @@ func _tutorial_body() -> String:
 			return _t("全員乗車しました。操作盤で「ゲート閉」ボタンを押しましょう。",
 				"Everyone is aboard. Press Gate Close on the panel.")
 		5:
-			return _t("お客さんがバーを降ろしたら、列車の横を歩いて各席に近づき、Eキーで引っ張って確認しましょう（%d / %d）。ランプが緑になればOKです。" % [_bars_done(bars), _capacity()],
-				"Once guests have lowered their bars, walk alongside the train and press E at each seat to pull-test it (%d / %d). Green lamp means OK." % [_bars_done(bars), _capacity()])
+			return _t("お客さんがバーを降ろしたら、列車の横を歩いて各席に近づき、Eキーで引っ張って確認しましょう（%d / %d）。ランプが緑になればOK。バーが浮いて橙ランプの席は未施錠です。もう一度Eキーで押し込んで施錠しましょう。見逃して発車すると一時停止＋評判ダウンです。" % [_bars_done(bars), _capacity()],
+				"Once guests have lowered their bars, walk alongside the train and press E at each seat to pull-test it (%d / %d). Green lamp means OK. A raised bar with an amber lamp is unlatched: press E again to push it home. Dispatching past it stops the train and costs reputation." % [_bars_done(bars), _capacity()])
 		6:
-			return _t("全席確認OK。操作盤の「発車」ボタンを押しましょう。アナウンスとブザーが鳴って発車します。",
-				"All bars checked. Press Dispatch on the panel; the chime and buzzer will sound.")
+			return _t("全席確認OK。まず操作盤の「合図」ボタンでブザーとアナウンスを流し、それから「発車」ボタンを押しましょう。合図なしでは発車できません。",
+				"All bars checked. First press Signal on the panel for the buzzer and announcement, then press Dispatch. The train cannot leave without the signal.")
 		7:
 			if pedal_active:
 				return _t("坂に来ました。Spaceキーを連打してペダルを漕ぎ、列車を巻き上げましょう。連打をやめると止まってしまい、評判の伸びが小さくなります。",
@@ -7109,7 +7353,7 @@ func _update_tutorial() -> void:
 # ---------- stage 4: statistics ----------
 func _record_day_stats() -> void:
 	var entry := {"day": day, "income": day_income, "visitors": spawned_visitors,
-		"riders": day_riders, "rep": int(round(day_rep_gain)), "lv": _rep_lv(),
+		"riders": day_riders, "rep": int(round(day_rep_gain)), "lv": _rep_lv_disp(),
 		"wages": day_wages}
 	var replaced := false
 	for i in stats_history.size():
@@ -7269,26 +7513,38 @@ func _build_hud() -> void:
 	tutorial_dim.material = dim_mat
 	tutorial_dim.visible = false
 	layer.add_child(tutorial_dim)
-	# thin always-on status bar across the top; the game view stays full-screen
-	var bar := PanelContainer.new()
-	bar.anchor_right = 1.0
-	bar.offset_bottom = 36
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.10, 0.09, 0.07, 0.78)
-	sb.content_margin_left = 14
-	sb.content_margin_right = 14
-	sb.content_margin_top = 6
-	sb.content_margin_bottom = 6
-	bar.add_theme_stylebox_override("panel", sb)
-	layer.add_child(bar)
-	var hbox := HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 18)
-	bar.add_child(hbox)
-	hud_status = _hud_label(hbox, "", 16)
-	hud_objective = _hud_label(hbox, "", 15)
-	hud_objective.modulate = Color(1.0, 0.92, 0.75, 0.95)
-	hud_objective.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hud_objective.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	# No always-on status bar: the view stays clear. A one-line objective
+	# sits at the bottom left; full status is a callable menu (Tab / I).
+	hud_objective = _hud_label(layer, "", 15)
+	hud_objective.anchor_top = 1.0
+	hud_objective.anchor_bottom = 1.0
+	hud_objective.offset_left = 16
+	hud_objective.offset_top = -58
+	hud_objective.offset_right = 640
+	hud_objective.offset_bottom = -30
+	hud_objective.modulate = Color(1.0, 0.95, 0.85, 0.95)
+	hud_objective.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	hud_objective.add_theme_constant_override("shadow_offset_x", 2)
+	hud_objective.add_theme_constant_override("shadow_offset_y", 2)
+	info_panel = PanelContainer.new()
+	info_panel.offset_left = 16
+	info_panel.offset_top = 16
+	info_panel.offset_right = 430
+	var isb := StyleBoxFlat.new()
+	isb.bg_color = Color(0.98, 0.96, 0.91, 0.96)
+	isb.border_color = Color(0.45, 0.34, 0.20)
+	isb.set_border_width_all(2)
+	isb.set_corner_radius_all(10)
+	isb.content_margin_left = 16
+	isb.content_margin_right = 16
+	isb.content_margin_top = 12
+	isb.content_margin_bottom = 12
+	info_panel.add_theme_stylebox_override("panel", isb)
+	info_panel.visible = false
+	layer.add_child(info_panel)
+	info_label = _hud_label(info_panel, "", 15)
+	info_label.add_theme_color_override("font_color", Color(0.16, 0.13, 0.10))
+	info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hud_prompt = _hud_label(layer, "", 21)
 	hud_prompt.anchor_left = 0.5
 	hud_prompt.anchor_right = 0.5
@@ -7306,9 +7562,9 @@ func _build_hud() -> void:
 	hud_message.anchor_left = 0.5
 	hud_message.anchor_right = 0.5
 	hud_message.offset_left = -420
-	hud_message.offset_top = 46
+	hud_message.offset_top = 14
 	hud_message.offset_right = 420
-	hud_message.offset_bottom = 82
+	hud_message.offset_bottom = 50
 	hud_message.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud_message.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	hud_message.add_theme_constant_override("shadow_offset_x", 2)
@@ -7358,7 +7614,7 @@ func _build_hud() -> void:
 	overlay_panel.anchor_bottom = 1.0
 	overlay_panel.offset_left = -492
 	overlay_panel.offset_right = -18
-	overlay_panel.offset_top = 52
+	overlay_panel.offset_top = 16
 	overlay_panel.offset_bottom = -18
 	var osb := StyleBoxFlat.new()
 	osb.bg_color = Color(0.98, 0.96, 0.91, 0.97)
@@ -7384,7 +7640,7 @@ func _build_hud() -> void:
 	complaint_panel.anchor_right = 1.0
 	complaint_panel.offset_left = -452
 	complaint_panel.offset_right = -18
-	complaint_panel.offset_top = 52
+	complaint_panel.offset_top = 16
 	var csb := StyleBoxFlat.new()
 	csb.bg_color = Color(0.99, 0.96, 0.90, 0.98)
 	csb.border_color = Color(0.72, 0.34, 0.22)
@@ -7406,7 +7662,7 @@ func _build_hud() -> void:
 	guide_panel.anchor_right = 1.0
 	guide_panel.offset_left = -392
 	guide_panel.offset_right = -18
-	guide_panel.offset_top = 120
+	guide_panel.offset_top = 84
 	var gsb := StyleBoxFlat.new()
 	gsb.bg_color = Color(0.98, 0.96, 0.90, 0.97)
 	gsb.border_color = Color(0.45, 0.34, 0.20)
@@ -7422,10 +7678,10 @@ func _build_hud() -> void:
 	guide_box = VBoxContainer.new()
 	guide_box.add_theme_constant_override("separation", 8)
 	guide_panel.add_child(guide_box)
-	# first-day tutorial guide card (top-left, under the status bar)
+	# first-day tutorial guide card (top-left)
 	tutorial_panel = PanelContainer.new()
 	tutorial_panel.offset_left = 14
-	tutorial_panel.offset_top = 48
+	tutorial_panel.offset_top = 14
 	tutorial_panel.offset_right = 404
 	tutorial_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var tsb := StyleBoxFlat.new()
@@ -7548,15 +7804,17 @@ func _build_touch_ui() -> void:
 		func() -> void:
 			if phase == Phase.PREOPEN:
 				_start_test_run())
-	# volume / mute (M and [ ] keys), top-right under the status bar
+	# volume / mute (M and [ ] keys) + callable status menu, top-right
+	_touch_button("info", _t("情報", "Info"), Vector2(1, 0),
+		Vector4(-350, 14, -274, 70), brown, 17, func() -> void: _toggle_info())
 	_touch_button("vol_down", _t("音量−", "Vol-"), Vector2(1, 0),
-		Vector4(-266, 48, -190, 104), brown, 17,
+		Vector4(-266, 14, -190, 70), brown, 17,
 		func() -> void: _set_volume(volume_pct - 10))
 	_touch_button("vol_up", _t("音量＋", "Vol+"), Vector2(1, 0),
-		Vector4(-182, 48, -106, 104), brown, 17,
+		Vector4(-182, 14, -106, 70), brown, 17,
 		func() -> void: _set_volume(volume_pct + 10))
 	_touch_button("mute", _t("ミュート", "Mute"), Vector2(1, 0),
-		Vector4(-98, 48, -14, 104), brown, 15, func() -> void: _toggle_mute())
+		Vector4(-98, 14, -14, 70), brown, 15, func() -> void: _toggle_mute())
 	# decoration build mode: tap sets the ghost, buttons do the rest
 	# (place / remove / rotate item / rotate camera / zoom / exit)
 	var build_defs := [
@@ -7641,7 +7899,7 @@ func _update_touch_ui() -> void:
 	touch_buttons["test"].visible = phase == Phase.PREOPEN and not test_done \
 		and not build_mode and state == State.WAIT_GATE
 	var sound_row := complaint.is_empty()
-	for n in ["vol_down", "vol_up", "mute"]:
+	for n in ["info", "vol_down", "vol_up", "mute"]:
 		touch_buttons[n].visible = sound_row
 	touch_buttons["mute"].text = _t("ミュート中", "Muted") if muted else _t("ミュート", "Mute")
 	for n in ["b_place", "b_remove", "b_rot", "b_yaw_l", "b_yaw_r",
@@ -7649,8 +7907,8 @@ func _update_touch_ui() -> void:
 		touch_buttons[n].visible = build_mode
 
 func _touch_over_ui(pos: Vector2) -> bool:
-	if pos.y < 40.0:
-		return true  # status bar
+	if info_panel and info_panel.visible and info_panel.get_global_rect().has_point(pos):
+		return true
 	if overlay_panel and overlay_panel.visible \
 			and overlay_panel.get_global_rect().has_point(pos):
 		return true
@@ -7786,11 +8044,13 @@ func _tap_pick(screen_pos: Vector2) -> void:
 		if best_gid >= 0:
 			_open_guide_panel(_guide_members(0, best_gid), 0)
 			return
-	if state == State.BAR_CHECK and not up_auto_bar:
+	if state in [State.BAR_CHECK, State.READY]:
 		var best_i := -1
 		var best_d2 := 84.0
 		for i in bars.size():
-			if bars[i]["checked"] or not bars[i]["lowered"] or not _bar_active(bars[i]):
+			if not bars[i]["lowered"] or not _bar_active(bars[i]):
+				continue
+			if bars[i]["checked"] and not bars[i].get("unlatched", false):
 				continue
 			var wp := Vector3(CAR_OFFSETS[bars[i]["car"]] + SEAT_X[bars[i]["seat"]],
 				PLATFORM_Y + 1.05, 0.0)
@@ -7944,8 +8204,8 @@ func _refresh_overlay() -> void:
 	var d:= _date_parts()
 	if phase == Phase.PREOPEN:
 		_ov_label(_t("%d日目　開園前" % day, "Day %d - Before opening" % day), 24)
-		_ov_label(_t("%d月%d日（%s）　天気：%s　評判 Lv%d（%d pt）" % [d[0], d[1], _season_name(), _weather_name(), _rep_lv(), int(rep_pt)],
-			"%d/%d (%s) Weather: %s Reputation Lv%d (%d pt)" % [d[0], d[1], _season_name(), _weather_name(), _rep_lv(), int(rep_pt)]), 15)
+		_ov_label(_t("%d月%d日（%s）　天気：%s　評判 Lv%d（%d pt）" % [d[0], d[1], _season_name(), _weather_name(), _rep_lv_disp(), int(rep_pt)],
+			"%d/%d (%s) Weather: %s Reputation Lv%d (%d pt)" % [d[0], d[1], _season_name(), _weather_name(), _rep_lv_disp(), int(rep_pt)]), 15)
 		_ov_label(_t("本日の来客見込み：約%d人" % _expected_visitors(),
 			"Expected guests today: about %d" % _expected_visitors()), 15)
 		var owned: Array = []
@@ -7964,7 +8224,9 @@ func _refresh_overlay() -> void:
 		_ov_button(_t("テスト走行する（1回）" if not test_done else "テスト走行 済み",
 				"Test run (once)" if not test_done else "Test run done"),
 			func() -> void: _start_test_run(), test_done or state!= State.WAIT_GATE)
-		_ov_button(_t("開園する（Enter）", "Open the park (Enter)"), func() -> void: _open_park(), state!= State.WAIT_GATE)
+		_ov_button(_t("開園する（Enter）" if test_done else "開園する（テスト走行が先です）",
+			"Open the park (Enter)" if test_done else "Open (test run first)"),
+			func() -> void: _open_park(), state!= State.WAIT_GATE or not test_done)
 		_ov_settings()
 		_ov_label(_t("操作：左スティック移動（深く倒すとダッシュ）/ 右側ドラッグで視点 / 操作ボタン / 連打ボタンで巻き上げ。",
 				"Controls: left stick moves (deep tilt dashes) / drag right side to look / Use button / mash button to haul up.") if touch_mode else _t("操作：クリックで視点 / WASD 移動 / E 操作 / Space連打で巻き上げ。Escでマウス解除。Mでミュート、[]で音量。",
@@ -7987,8 +8249,15 @@ func _refresh_overlay() -> void:
 		if day_complaints > 0:
 			_ov_label(_t("クレーム %d件（対応済み %d件）" % [day_complaints, day_complaints_resolved],
 				"Complaints %d (handled %d)" % [day_complaints, day_complaints_resolved]), 15)
-		_ov_label(_t("評判 +%d pt（Lv%d・累計 %d pt）　所持 %d コイン" % [int(round(day_rep_gain)), _rep_lv(), int(rep_pt), coins],
-			"Reputation +%d pt (Lv%d, total %d pt) Coins %d" % [int(round(day_rep_gain)), _rep_lv(), int(rep_pt), coins]), 16)
+		_ov_label(_t("評判 %s%d pt（Lv%d・累計 %d pt）　所持 %d コイン" % [
+				"+" if day_rep_gain >= 0.0 else "", int(round(day_rep_gain)), _rep_lv_disp(), int(rep_pt), coins],
+			"Reputation %s%d pt (Lv%d, total %d pt) Coins %d" % [
+				"+" if day_rep_gain >= 0.0 else "", int(round(day_rep_gain)), _rep_lv_disp(), int(rep_pt), coins]), 16)
+		_ov_label(_t("台の評判：%s %d pt%s" % [c_name[0], int(c_rep_pt[0]),
+				"　%s %d pt" % [c_name[1], int(c_rep_pt[1])] if c_lv[1] > 0 else ""],
+			"Coaster reputation: %s %d pt%s" % [c_name[0], int(c_rep_pt[0]),
+				"  %s %d pt" % [c_name[1], int(c_rep_pt[1])] if c_lv[1] > 0 else ""]),
+			13, Color(0.42, 0.38, 0.32))
 		_ov_label(_t("累計売上 %d コイン　累計来客 %d人（統計タブで履歴）" % [total_income, total_visitors],
 			"Lifetime sales %d coins Lifetime guests %d (see Statistics tab)" % [total_income, total_visitors]),
 			13, Color(0.42, 0.38, 0.32))
@@ -8017,8 +8286,8 @@ func _refresh_overlay() -> void:
 		_ov_editor()
 	elif phase == Phase.MANAGEMENT:
 		_ov_label(_t("閉園後　管理", "After closing - Management"), 24)
-		_ov_label(_t("所持 %d コイン　評判 Lv%d（%d pt）" % [coins, _rep_lv(), int(rep_pt)],
-			"Coins %d Reputation Lv%d (%d pt)" % [coins, _rep_lv(), int(rep_pt)]), 16)
+		_ov_label(_t("所持 %d コイン　評判 Lv%d（%d pt）" % [coins, _rep_lv_disp(), int(rep_pt)],
+			"Coins %d Reputation Lv%d (%d pt)" % [coins, _rep_lv_disp(), int(rep_pt)]), 16)
 		var tab_row:= HBoxContainer.new()
 		tab_row.add_theme_constant_override("separation", 6)
 		overlay_box.add_child(tab_row)
@@ -8112,7 +8381,7 @@ func _ov_closing_checks() -> void:
 				_play_sfx("click", -10.0)
 			if closing_checks.size() >= 3 and closing_done_day != day:
 				closing_done_day = day
-				rep_pt += 3.0
+				_add_rep(3.0)
 				_show_message(_t("清掃・点検完了。評判 +3pt", "Checks complete. Rep +3pt"))
 			_refresh_overlay(), done)
 func _ov_mgmt_upgrades() -> void:
@@ -8160,8 +8429,23 @@ func _ov_mgmt_staff() -> void:
 			"Wage %d Post: %s" % [int(STAFF_WAGES[int(st["stars"])]), _post_name(str(st["post"]))]),
 			12, Color(0.42, 0.38, 0.32), texts)
 		var captured:= i
-		_make_button(row, _t("配置転換", "Reassign"), func() -> void: _cycle_post(captured), false, 40, 14)
 		_make_button(row, _t("解雇", "Fire"), func() -> void: _fire_staff(captured), false, 40, 14)
+		# direct post assignment: one button per post, current one bracketed
+		var post_row:= HBoxContainer.new()
+		post_row.add_theme_constant_override("separation", 4)
+		overlay_box.add_child(post_row)
+		var short_names := {"": _t("待機", "Idle"), "operator": _t("発車", "Dispatch"),
+			"guide": _t("案内", "Guide"), "complaint": _t("クレーム", "Complaints"),
+			"cleaning": _t("清掃", "Cleaning"), "shop": _t("物販", "Shop"),
+			"maintenance": _t("整備", "Maintenance")}
+		for post in [""] + STAFF_POSTS:
+			var captured_post: String = post
+			var label: String = short_names[post]
+			if str(st["post"]) == post:
+				label = "[%s]" % label
+			var pb := _make_button(post_row, label,
+				func() -> void: _set_post(captured, captured_post), false, 34, 12)
+			pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_ov_label(_t("本日の候補者（日替わり）", "Today's candidates (change daily)"), 16)
 	if candidate_day!= day:
 		_gen_candidates()
@@ -8185,12 +8469,12 @@ func _ov_mgmt_staff() -> void:
 			_make_button(row2, _t("枠なし", "No slot"), func() -> void: pass, true, 40, 14)
 		else:
 			_make_button(row2, _t("雇用する", "Hire"), func() -> void: _hire_candidate(captured2), false, 40, 14)
-	_ov_label(_t("配置の効果：発車オペレーター＝自動発車の補助／案内係＝自動案内＋待ち客の忍耐アップ／"
+	_ov_label(_t("配置の効果：発車オペレーター＝安全バー確認＋合図＋発車を担当／案内係＝自動案内＋待ち客の忍耐アップ／"
 		+ "クレーム対応＝自動対応／清掃＝満足アップ／物販店員＝物販収入アップ／"
-		+ "整備＝テスト走行不要・トラブル減。配置転換ボタンで順に切り替えます。",
-		"Post effects: operator assists dispatch / guide auto-guides groups and improves patience / "
+		+ "整備＝未施錠イベント減・トラブル減（テスト走行は必須のまま）。配置は各スタッフの下のボタンで直接指定します。",
+		"Post effects: operator checks bars, signals and dispatches / guide auto-guides groups and improves patience / "
 		+ "complaints auto-handled / cleaning raises satisfaction / shop boosts sales / "
-		+ "maintenance skips the test run and cuts trouble. Reassign cycles posts."),
+		+ "maintenance cuts unlatched bars and trouble (test run stays mandatory). Assign posts directly with the buttons under each staff member."),
 		12, Color(0.42, 0.38, 0.32))
 func _ov_mgmt_decor() -> void:
 	_ov_label(_t("装飾配置（俯瞰カメラ）", "Decoration placement (overhead camera)"), 18)
@@ -8247,20 +8531,32 @@ func _ov_coaster_slot(slot: int) -> void:
 	_ov_label(_t("%d台目：%s" % [slot + 1, c_name[slot] if c_lv[slot] > 0 else "未建設"],
 		"Coaster %d: %s" % [slot + 1, c_name[slot] if c_lv[slot] > 0 else "not built"]), 18)
 	if c_lv[slot] > 0:
-		_ov_label(_t("既製 Lv%d（%s）　料金 %d（%s／標準 %d）　装飾 Lv%d　車両色 %s" % [
-				c_lv[slot], _gimmick_names(slot),
+		var course_kind := _t("自作コース", "Custom course") if (custom_active if slot == 0 else custom2_active) \
+			else _t("既製 Lv%d（%s）" % [c_lv[slot], _gimmick_names(slot)],
+				"Prefab Lv%d (%s)" % [c_lv[slot], _gimmick_names(slot)])
+		_ov_label(_t("%s　料金 %d（%s／標準 %d）　装飾 Lv%d　車両色 %s　台の評判 %d pt" % [
+				course_kind,
 				c_price[slot], _price_label_disp(slot), _standard_price_of(slot),
-				c_decor_lv[slot], _color_name(c_color[slot])],
-			"Prefab Lv%d (%s) Fare %d (%s / standard %d) Decor Lv%d Colour %s" % [
-				c_lv[slot], _gimmick_names(slot),
+				c_decor_lv[slot], _color_name(c_color[slot]), int(c_rep_pt[slot])],
+			"%s Fare %d (%s / standard %d) Decor Lv%d Colour %s Coaster rep %d pt" % [
+				course_kind,
 				c_price[slot], _price_label_disp(slot), _standard_price_of(slot),
-				c_decor_lv[slot], _color_name(c_color[slot])]), 13, Color(0.42, 0.38, 0.32))
-	elif slot == 1 and not _fully_automated():
-		_ov_label(_t("1台目の完全自動化（モーター＋自動発車＋自動バー確認）で建設できます。"
-			+ "担当エリアが東へ広がり、駅・待ち列・出口の店も付きます。",
-			"Fully automate coaster 1 (motor + auto dispatch + auto bar check) to build here. "
-			+ "Your area expands east with its own station, queue and exit shop."),
-			13, Color(0.42, 0.38, 0.32))
+				c_decor_lv[slot], _color_name(c_color[slot]), int(c_rep_pt[slot])]), 13, Color(0.42, 0.38, 0.32))
+	elif slot == 1:
+		if not _fully_automated():
+			_ov_label(_t("2台目は、1台目が完全自動化（モーター＋自動発車＋自動バー確認）したら解禁されます。"
+				+ "2台目は自作コースから始まります。担当エリアが東へ広がり、駅・待ち列・出口の店も付きます。",
+				"Coaster 2 unlocks when coaster 1 is fully automated (motor + auto dispatch + auto bar check). "
+				+ "It starts as a custom course, with its own station, queue and exit shop to the east."),
+				13, Color(0.42, 0.38, 0.32))
+		elif unlocked_lv < 6:
+			_ov_label(_t("1台目は完全自動化済み。2台目は自作コースから始まるので、評判 Lv6 で自作が解禁されたら建設できます（現在 Lv%d）。" % unlocked_lv,
+				"Coaster 1 is fully automated. Coaster 2 starts custom, so it can be built once custom courses unlock at reputation Lv6 (now Lv%d)." % unlocked_lv),
+				13, Color(0.42, 0.38, 0.32))
+		else:
+			_ov_button(_t("2台目を自作コースで建設する（エディタ・%d コイン）" % SECOND_COASTER_COST,
+				"Build coaster 2 as a custom course (editor, %d coins)" % SECOND_COASTER_COST),
+				func() -> void: _editor_open(1), coins < SECOND_COASTER_COST)
 	# prefab purchase / rebuild buttons
 	for lv in range(1, 6):
 		var captured_lv:= lv
@@ -8271,17 +8567,21 @@ func _ov_coaster_slot(slot: int) -> void:
 		elif c_lv[slot] == lv:
 			_ov_button(_t("既製 Lv%d（現在のコース）" % lv, "Prefab Lv%d (current)" % lv),
 				func() -> void: pass, true)
-		elif slot == 1 and c_lv[1] <= 0 and not _fully_automated():
-			_ov_button(_t("既製 Lv%d を建設（%d コイン）" % [lv, PREFAB_PRICES[lv]],
-				"Build prefab Lv%d (%d coins)" % [lv, PREFAB_PRICES[lv]]),
+		elif slot == 1 and c_lv[1] <= 0:
+			_ov_button(_t("既製 Lv%d（2台目は自作から。建設後に建て替え可）" % lv,
+				"Prefab Lv%d (coaster 2 starts custom)" % lv),
+				func() -> void: _buy_prefab(captured_slot, captured_lv), true)
+		elif unlocked_lv < _prefab_rep_required(lv):
+			_ov_button(_t("既製 Lv%d　評判 Lv%d で解放（現在 Lv%d）" % [lv, _prefab_rep_required(lv), unlocked_lv],
+				"Prefab Lv%d - reputation Lv%d (now Lv%d)" % [lv, _prefab_rep_required(lv), unlocked_lv]),
 				func() -> void: _buy_prefab(captured_slot, captured_lv), true)
 		else:
 			var net:= _prefab_net_price(slot, lv)
 			var gim2: Array = PREFAB_GIMMICKS[lv]
-			_ov_button(_t("既製 Lv%d %s（%d コイン%s）" % [lv,
+			_ov_button(_t("既製 Lv%d %s（%d コイン・評判 Lv%d 解放済み%s）" % [lv,
 					"・".join(gim2) if not gim2.is_empty() else "",
-					net, "・旧コース下取り込み" if c_lv[slot] > 0 else ""],
-				"Prefab Lv%d (%d coins%s)" % [lv, net,
+					net, _prefab_rep_required(lv), "・旧コース下取り込み" if c_lv[slot] > 0 else ""],
+				"Prefab Lv%d (%d coins, rep Lv%d met%s)" % [lv, net, _prefab_rep_required(lv),
 					" incl. trade-in" if c_lv[slot] > 0 else ""]),
 				func() -> void: _buy_prefab(captured_slot, captured_lv), coins < net)
 	if c_lv[slot] <= 0:
@@ -8323,19 +8623,29 @@ func _ov_coaster_slot(slot: int) -> void:
 func _ov_mgmt_coasters() -> void:
 	_ov_coaster_slot(0)
 	_ov_coaster_slot(1)
-	_ov_label(_t("自作コースエディタ：評判 Lv5 で解放（現在 Lv%d）%s" % [unlocked_lv,
-		"・自作コース営業中" if custom_active else ""],
-		"Custom coaster editor: unlocks at reputation Lv5 (now Lv%d)" % unlocked_lv),
+	_ov_label(_t("自作コースエディタ：評判 Lv6 で解放（現在 Lv%d）%s" % [unlocked_lv,
+		"・1台目自作営業中" if custom_active else ""],
+		"Custom coaster editor: unlocks at reputation Lv6 (now Lv%d)" % unlocked_lv),
 		13, Color(0.42, 0.38, 0.32))
-	_ov_button(_t("自作コースエディタを開く", "Open custom course editor"),
-		func() -> void: _editor_open(), unlocked_lv < 5)
+	_ov_button(_t("1台目の自作コースエディタを開く", "Open coaster 1 custom editor"),
+		func() -> void: _editor_open(0), unlocked_lv < 6)
+	if c_lv[1] > 0:
+		_ov_button(_t("2台目の自作コースエディタを開く", "Open coaster 2 custom editor"),
+			func() -> void: _editor_open(1), unlocked_lv < 6)
 	if custom_active:
-		_ov_button(_t("既製コースに戻す", "Back to prefab course"), func() -> void:
+		_ov_button(_t("1台目を既製コースに戻す", "Coaster 1 back to prefab course"), func() -> void:
 			custom_active = false
 			_build_track_curve()
 			_build_track_mesh()
 			train_s = station_s
 			_update_train_transform()
+			_save_game()
+			_refresh_overlay())
+	if custom2_active and c_lv[1] > 0:
+		_ov_button(_t("2台目を既製コースに戻す", "Coaster 2 back to prefab course"), func() -> void:
+			custom2_active = false
+			_build_c2()
+			_reset_c2()
 			_save_game()
 			_refresh_overlay())
 	_ov_button(_t("体験版モード：%s（既製 Lv3 以上は製品版で解放）" % ("ON" if demo_mode else "OFF"),
@@ -8350,18 +8660,23 @@ func _show_message(text: String) -> void:
 
 # ---------- stage 1: day cycle / economy / weather / save ----------
 func _rep_lv() -> int:
+	# level from current points (can dip when points fall)
 	var lv := 1
 	for i in REP_THRESHOLDS.size():
 		if rep_pt >= float(REP_THRESHOLDS[i]):
 			lv = i + 1
 	return lv
 
+func _rep_lv_disp() -> int:
+	# displayed / effective level: points can fall, the level never does
+	return maxi(unlocked_lv, _rep_lv())
+
 func _gimmick_count(slot: int) -> int:
 	return PREFAB_GIMMICKS[clampi(c_lv[slot], 0, 5)].size()
 
 func _standard_price_of(slot: int) -> int:
 	# 20 + reputation Lv x 10 + gimmicks x 5 + prefab level bonus
-	return 20 + _rep_lv() * 10 + _gimmick_count(slot) * 5 + maxi(0, c_lv[slot] - 1) * 8
+	return 20 + _rep_lv_disp() * 10 + _gimmick_count(slot) * 5 + maxi(0, c_lv[slot] - 1) * 8
 
 func _standard_price() -> int:
 	return _standard_price_of(0)
@@ -8386,30 +8701,48 @@ func _price_factor() -> float:
 		return (_price_factor_of(0) + _price_factor_of(1)) * 0.5
 	return _price_factor_of(0)
 
-func _set_price(v: int) -> void:
-	_set_price_of(0, v)
+func _price_change_blocked() -> bool:
+	# fares and shop prices are fixed while the park is open
+	if phase != Phase.OPEN:
+		return false
+	_play_sfx("denied", -12.0)
+	_show_message(_t("営業中は料金を変更できません（開園前・閉園後に変更できます）",
+		"Prices cannot change during opening hours"))
+	return true
 
-func _set_price_of(slot: int, v: int) -> void:
+func _set_price(v: int) -> bool:
+	return _set_price_of(0, v)
+
+func _set_price_of(slot: int, v: int) -> bool:
+	if _price_change_blocked():
+		return false
 	c_price[slot] = clampi(v, 10, 300)
 	if slot == 0:
 		ticket_price = c_price[0]
 	if phase == Phase.SUMMARY or phase == Phase.MANAGEMENT:
 		_save_game()
 	_refresh_overlay()
+	return true
 
-func _set_goods_price(v: int) -> void:
+func _set_goods_price(v: int) -> bool:
+	if _price_change_blocked():
+		return false
 	goods_price = clampi(v, 5, 150)
 	_apply_upgrades_visual()
 	if phase == Phase.SUMMARY or phase == Phase.MANAGEMENT:
 		_save_game()
 	_refresh_overlay()
+	return true
 
-func _set_photo_price(v: int) -> void:
+func _set_photo_price(v: int) -> bool:
+	if _price_change_blocked():
+		return false
 	photo_price = clampi(v, 5, 150)
 	_apply_upgrades_visual()
 	if phase == Phase.SUMMARY or phase == Phase.MANAGEMENT:
 		_save_game()
 	_refresh_overlay()
+	return true
 
 func _weather_name() -> String:
 	match weather:
@@ -8423,7 +8756,7 @@ func _weather_factor() -> float:
 	return 1.0
 
 func _expected_visitors() -> int:
-	var base := float(30 + _rep_lv() * 12) * _weather_factor() * _price_factor() \
+	var base := float(30 + _rep_lv_disp() * 12) * _weather_factor() * _price_factor() \
 		* _attract_factor()
 	if c_lv[1] > 0:
 		base *= 1.45
@@ -8608,8 +8941,12 @@ func _start_day() -> void:
 		c2_dwell = ""
 		c2_v = 0.5
 	_apply_upgrades_visual()
-	if _staff_stars("maintenance") > 0:
-		test_done = true  # maintenance staff did the morning inspection
+	# the pre-open test run is mandatory every day, maintenance staff or not
+	signal_done = false
+	pending_bar_stop = false
+	bar_stop_timer = 0.0
+	day_unlatch_found = 0
+	day_unlatch_missed = 0
 	_update_train_transform()
 	_roll_weather()
 	_apply_weather_season()
@@ -8623,9 +8960,9 @@ func _start_day() -> void:
 	elif day > 1:
 		tutorial_step = -1
 	tutorial_cache = ""
-	if test_done:
-		_show_message(_t("%d日目 開園前。整備スタッフが点検済みです" % day,
-			"Day %d, before opening. Maintenance staff finished the inspection" % day))
+	if _staff_stars("maintenance") > 0:
+		_show_message(_t("%d日目 開園前。整備スタッフ立会いでテスト走行をしてから開園しましょう" % day,
+			"Day %d, before opening. Test run with maintenance staff, then open" % day))
 	else:
 		_show_message(_t("%d日目 開園前。テスト走行してから開園しましょう" % day,
 			"Day %d, before opening. Do a test run, then open" % day))
@@ -8639,6 +8976,16 @@ func _start_test_run() -> void:
 
 func _open_park() -> void:
 	if phase != Phase.PREOPEN or state != State.WAIT_GATE:
+		return
+	if not test_done:
+		_play_sfx("denied", -12.0)
+		_show_message(_t("テスト走行が終わるまで開園できません",
+			"The park cannot open before the test run"))
+		return
+	if c_lv[1] > 0 and not c2_test_done:
+		_play_sfx("denied", -12.0)
+		_show_message(_t("%sのテスト走行が終わるまで開園できません" % c_name[1],
+			"Waiting for %s to finish its test run" % c_name[1]))
 		return
 	phase = Phase.OPEN
 	day_elapsed = 0.0
@@ -8675,6 +9022,7 @@ func _update_day(delta: float) -> void:
 			state = State.READY
 			_show_message(_t("閉園のため空車を発車し、2編成目を駅に入れます",
 				"Dispatching an empty train so train 2 can enter the station"))
+			_do_signal()
 			_dispatch()
 		if closing and state == State.WAIT_GATE and train2_riders.is_empty() \
 				and train2_dwell != "board" and train2_dwell != "bar" \
@@ -8740,6 +9088,11 @@ func _request_newgame() -> void:
 	day = 1
 	coins = 800
 	rep_pt = 0.0
+	c_rep_pt = [0.0, 0.0]
+	custom_active = false
+	custom_pts = []
+	custom2_active = false
+	custom2_pts = []
 	unlocked_lv = 1
 	ticket_price = 30
 	up_motor = false
@@ -8865,10 +9218,13 @@ func _save_game() -> void:
 		var pos: Vector3 = it["pos"]
 		decor_data.append({"type": it["type"], "x": pos.x, "z": pos.z, "rot": float(it["rot"])})
 	var data := {
-		"version": 4, "day": save_day, "coins": coins, "rep_pt": rep_pt,
+		"version": 5, "day": save_day, "coins": coins, "rep_pt": rep_pt,
+		"c_rep_pt": c_rep_pt,
 		"unlocked_lv": unlocked_lv, "ticket_price": ticket_price,
 		"custom_active": custom_active,
 		"custom_pts": custom_pts.map(func(pt: Vector3) -> Array: return [pt.x, pt.y, pt.z]),
+		"custom2_active": custom2_active,
+		"custom2_pts": custom2_pts.map(func(pt: Vector3) -> Array: return [pt.x, pt.y, pt.z]),
 		"up_motor": up_motor, "up_auto_dispatch": up_auto_dispatch,
 		"up_auto_bar": up_auto_bar, "up_extra_car": up_extra_car,
 		"up_second_train": up_second_train, "up_attract_lv": up_attract_lv,
@@ -8910,6 +9266,22 @@ func _load_game() -> void:
 			custom_pts.append(Vector3(float(arr[0]), float(arr[1]), float(arr[2])))
 	if custom_pts.size() != 13:
 		custom_active = false
+	# batch 1 (absent in v1-v4 saves): per-coaster reputation starts as
+	# all park reputation on coaster 1; coaster 2 custom course absent.
+	# An existing prefab coaster 2 and an Lv5-era custom course keep
+	# operating as-is (grandfathered); new unlock rules apply from here.
+	var crep_data: Array = parsed.get("c_rep_pt", [])
+	if crep_data.size() >= 2:
+		c_rep_pt = [maxf(0.0, float(crep_data[0])), maxf(0.0, float(crep_data[1]))]
+	else:
+		c_rep_pt = [rep_pt, 0.0]
+	custom2_active = bool(parsed.get("custom2_active", false))
+	custom2_pts = []
+	for arr2 in parsed.get("custom2_pts", []):
+		if arr2 is Array and arr2.size() == 3:
+			custom2_pts.append(Vector3(float(arr2[0]), float(arr2[1]), float(arr2[2])))
+	if custom2_pts.size() != 13:
+		custom2_active = false
 	up_motor = bool(parsed.get("up_motor", false))
 	up_auto_dispatch = bool(parsed.get("up_auto_dispatch", false))
 	up_auto_bar = bool(parsed.get("up_auto_bar", false))
@@ -8936,6 +9308,16 @@ func _load_game() -> void:
 				"hired": bool(entry.get("hired", false))})
 	candidate_day = int(parsed.get("candidate_day", 0))
 	look_counter = int(parsed.get("look_counter", 0))
+	# older saves may contain duplicate staff appearances: reassign
+	var seen_looks := {}
+	for st in staff:
+		if seen_looks.has(_look_key(int(st["look"]))):
+			st["look"] = _next_unique_look()
+		seen_looks[_look_key(int(st["look"]))] = true
+	for c in candidates:
+		if seen_looks.has(_look_key(int(c["look"]))):
+			c["look"] = _next_unique_look()
+		seen_looks[_look_key(int(c["look"]))] = true
 	complaints_seen = int(parsed.get("complaints_seen", 0))
 	# stage 3 (absent in v1/v2 saves: defaults keep the old park as-is)
 	demo_mode = bool(parsed.get("demo_mode", demo_mode))
@@ -9076,12 +9458,18 @@ func _ride_satisfaction(riders_list: Array, stop_count: int, stop_seconds: float
 	sat += rng.randf_range(-4.0, 4.0)
 	return clampf(sat, 10.0, 100.0)
 
-func _add_rep(gain: float) -> bool:
-	var lv_before := _rep_lv()
-	rep_pt += gain
+func _add_rep(gain: float, slot := -1) -> bool:
+	# Park points move by `gain` (negative allowed, floored at 0). Ride
+	# gains/losses also move that coaster's own points; park-wide events
+	# (complaints, closing checks) pass slot=-1 and touch the park only.
+	# So park Pt = coaster1 Pt + coaster2 Pt + park-wide events, while
+	# the level and every unlock stay at the highest level ever reached.
+	rep_pt = maxf(0.0, rep_pt + gain)
 	day_rep_gain += gain
-	if _rep_lv() > lv_before:
-		unlocked_lv = maxi(unlocked_lv, _rep_lv())
+	if slot >= 0:
+		c_rep_pt[slot] = maxf(0.0, float(c_rep_pt[slot]) + gain)
+	if _rep_lv() > unlocked_lv:
+		unlocked_lv = _rep_lv()
 		_play_sfx("levelup", -4.0)
 		return true
 	return false
@@ -9095,7 +9483,7 @@ func _award_ride(riders_list: Array, sat: float, slot := 0) -> float:
 	if sat >= 75.0 and riders_list.size() >= 4 and cheer_cooldown <= 0.0:
 		cheer_cooldown = 7.0
 		_play_sfx("cheer", -6.0)
-	_add_rep(gain)
+	_add_rep(gain, slot)
 	return gain
 
 func _exit_waypoints(p: Dictionary) -> Array:
@@ -9194,6 +9582,23 @@ func _open_gate() -> void:
 		p["wp"] = wp
 	_update_wait_sign()
 
+func _do_signal() -> bool:
+	# independent step between the bar check and dispatch: buzzer +
+	# announcement. Automatic operation and staff operation pass through
+	# this same step; dispatch refuses until it has been done.
+	if state != State.READY or signal_done:
+		if state == State.READY:
+			_play_sfx("denied", -12.0)
+			_show_message(_t("合図は済んでいます。発車ボタンを押してください",
+				"Signal already given. Press Dispatch"))
+		return false
+	signal_done = true
+	_play_sfx("signal_buzzer", -6.0)
+	_play_sfx("announce", -7.0)
+	_show_message(_t("発車合図！ まもなく発車します。安全バーをお確かめください",
+		"Dispatch signal! Departing shortly - please check your safety bar"))
+	return true
+
 func _close_gate() -> void:
 	if state == State.WAIT_ALIGHT_CLOSE:
 		_play_sfx("gate_close", -5.0)
@@ -9206,44 +9611,105 @@ func _close_gate() -> void:
 		return
 	_play_sfx("gate_close", -5.0)
 	gate_target = 0.0
+	signal_done = false
+	_roll_unlatch(bars, riders)
 	_schedule_empty_bars(bars)
 	state = State.BAR_CHECK
 	if up_auto_bar:
 		auto_bar_timer = 0.55
 		_show_message(_t("ゲートを閉めました。お客さんが降ろしたバーを自動確認中…",
 			"Gate closed. Auto-checking the bars guests lowered..."))
+	elif _staff_stars("operator") > 0:
+		auto_bar_timer = 0.8
+		_show_message(_t("ゲートを閉めました。発車オペレーターが安全バーを確認中…",
+			"Gate closed. The dispatch operator is checking the bars..."))
 	else:
 		_show_message(_t("ゲートを閉めました。お客さんが降ろした安全バーを確認してください",
 			"Gate closed. Please pull-check the bars guests lowered"))
+func _after_bar_checked() -> void:
+	var done := _bars_done(bars)
+	if done >= _capacity():
+		_play_sfx("bar_all", -6.0)
+		state = State.READY
+		signal_done = false
+		# automatic operation still passes the signal step: the timer
+		# first fires the signal, then dispatch (see _process)
+		if up_auto_dispatch:
+			auto_dispatch_timer = 0.4 if _staff_stars("operator") > 0 else 1.1
+			_show_message(_t("全席確認OK。自動で合図→発車します",
+				"All bars OK. Auto signal, then dispatch"))
+		elif _staff_stars("operator") > 0:
+			auto_dispatch_timer = [3.5, 2.5, 1.5][_staff_stars("operator") - 1]
+			_show_message(_t("全席確認OK。オペレーターが合図→発車します",
+				"All bars OK. The operator will signal and dispatch"))
+		else:
+			auto_dispatch_timer = -1.0
+			_show_message(_t("全席確認OK。操作盤で合図ボタンを押してください",
+				"All bars OK. Press the Signal button on the panel"))
+
+func _fix_unlatched(b: Dictionary, by_staff: bool) -> void:
+	var kind: String = str(b.get("unlatched_kind", "loose"))
+	b["unlatched"] = false
+	b["unlatched_kind"] = ""
+	b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
+	b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
+	day_unlatch_found += 1
+	if not by_staff:
+		_add_rep(1.0, 0)
+		_play_sfx("bar_ratchet", -8.0, 0.8)
+		_show_message(_t("荷物が挟まっていた安全バーを直しました（評判 +1 pt）" if kind == "luggage"
+			else "降ろし切れていなかった安全バーを押し込んで施錠しました（評判 +1 pt）",
+			"Fixed a bar with luggage caught under it (rep +1 pt)" if kind == "luggage"
+			else "Pushed an unlatched safety bar fully home (rep +1 pt)"))
+
 func _check_bar(idx: int) -> bool:
+	# manual pull-test. An unlatched bar rattles, pops up and keeps an
+	# amber lamp: press again on it to push it home before dispatching.
+	# Dispatching anyway stops the train and costs reputation.
+	var b: Dictionary = bars[idx]
+	if not b["lowered"] or not _bar_active(b):
+		return false
+	if b["checked"]:
+		if b.get("unlatched", false) and state in [State.BAR_CHECK, State.READY]:
+			_fix_unlatched(b, false)
+			return true
+		return false
+	b["checked"] = true
+	b["tug"] = 0.22  # staff pull-test against the pawl
+	if b.get("unlatched", false):
+		b["lamp_mat"].albedo_color = Color(0.95, 0.62, 0.12)
+		b["lamp_mat"].emission = Color(0.95, 0.62, 0.12)
+		_play_sfx("bar_rattle", -7.0)
+	else:
+		b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
+		b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
+		var done := _bars_done(bars)
+		if done < _capacity():
+			_play_sfx("bar_check", -7.0, 0.9 + 0.4 * float(done) / float(maxi(1, _capacity())))
+	if _bars_done(bars) >= _capacity():
+		_after_bar_checked()
+	elif not up_auto_bar and _staff_stars("operator") == 0:
+		_show_message(_t("安全バー確認 %d / %d" % [_bars_done(bars), _capacity()],
+			"Bar check %d / %d" % [_bars_done(bars), _capacity()]))
+	return true
+
+func _staff_check_bar(idx: int) -> bool:
+	# automatic check / dispatch operator: finds and fixes unlatched bars
 	var b: Dictionary = bars[idx]
 	if b["checked"] or not b["lowered"] or not _bar_active(b):
 		return false
 	b["checked"] = true
-	b["tug"] = 0.22  # staff pull-test against the pawl
-	b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
-	b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
-	var done := _bars_done(bars)
-	if done >= _capacity():
-		_play_sfx("bar_all", -6.0)
+	b["tug"] = 0.22
+	if b.get("unlatched", false):
+		_fix_unlatched(b, true)
+		_show_message(_t("未施錠の安全バーを見つけて直しました",
+			"Found and fixed an unlatched safety bar"))
 	else:
-		_play_sfx("bar_check", -7.0, 0.9 + 0.4 * float(done) / float(maxi(1, _capacity())))
-	if done >= _capacity():
-		state = State.READY
-		# automatic dispatch: upgrade is quick, an operator is a slower assist
-		if up_auto_dispatch:
-			auto_dispatch_timer = 0.4 if _staff_stars("operator") > 0 else 1.1
-			_show_message(_t("全席確認OK。自動発車します", "All bars OK. Auto dispatching"))
-		elif _staff_stars("operator") > 0:
-			auto_dispatch_timer = [7.0, 5.0, 3.0][_staff_stars("operator") - 1]
-			_show_message(_t("全席確認OK。オペレーターが発車します",
-				"All bars OK. The operator will dispatch"))
-		else:
-			auto_dispatch_timer = -1.0
-			_show_message(_t("全席確認OK。発車できます", "All bars OK. Ready to dispatch"))
-	elif not up_auto_bar:
-		_show_message(_t("安全バー確認 %d / %d" % [done, _capacity()],
-			"Bar check %d / %d" % [done, _capacity()]))
+		b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
+		b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
+		_play_sfx("bar_check", -9.0, 0.9 + 0.4 * float(_bars_done(bars)) / float(maxi(1, _capacity())))
+	if _bars_done(bars) >= _capacity():
+		_after_bar_checked()
 	return true
 
 func _dispatch() -> void:
@@ -9277,6 +9743,17 @@ func _dispatch() -> void:
 		_play_sfx("denied", -12.0)
 		_show_message(_t("まだ発車できません", "Cannot dispatch yet"))
 		return
+	if not signal_done:
+		_play_sfx("denied", -10.0)
+		_show_message(_t("先に合図ボタンを押してください（ブザー＋アナウンス）",
+			"Press the Signal button first (buzzer + announcement)"))
+		return
+	signal_done = false
+	pending_bar_stop = false
+	bar_stop_timer = 0.0
+	for b in bars:
+		if _bar_active(b) and b.get("unlatched", false):
+			pending_bar_stop = true
 	state = State.RUNNING
 	ride_cam = false
 	travelled = 0.0
@@ -9315,12 +9792,12 @@ func _arrive() -> void:
 		# shrink this ride's gain, the total never goes down
 		var sat := _ride_satisfaction(riders, ride_stop_count, ride_stop_seconds,
 			ride_priority_count)
-		var lv_before := _rep_lv()
+		var lv_before := unlocked_lv
 		var gain := _award_ride(riders, sat)
 		day_stop_count += ride_stop_count
-		if _rep_lv() > lv_before:
-			_show_message(_t("到着！ 満足度%d 評判 +%d pt、評判 Lv%d に上がりました！" % [int(sat), int(round(gain)), _rep_lv()],
-				"Arrived! Satisfaction %d, rep +%d pt, reputation Lv%d!" % [int(sat), int(round(gain)), _rep_lv()]))
+		if unlocked_lv > lv_before:
+			_show_message(_t("到着！ 満足度%d 評判 +%d pt、評判 Lv%d に上がりました！" % [int(sat), int(round(gain)), _rep_lv_disp()],
+				"Arrived! Satisfaction %d, rep +%d pt, reputation Lv%d!" % [int(sat), int(round(gain)), _rep_lv_disp()]))
 		else:
 			_show_message(_t("到着！ 満足度%d 評判 +%d pt。ゲートを開けて降車案内" % [int(sat), int(round(gain))],
 				"Arrived! Satisfaction %d, rep +%d pt. Open the gate" % [int(sat), int(round(gain))]))
@@ -9438,24 +9915,28 @@ func _process(delta: float) -> void:
 	for b in bars + train2_bars + c2_bars:
 		var piv: Node3D = b["pivot"]
 		if b["checked"]:
+			var base_ang := BAR_CLOSED + (UNLATCH_ANGLE if b.get("unlatched", false) else 0.0)
 			if b["tug"] > 0.0:
 				b["tug"] = maxf(0.0, float(b["tug"]) - delta)
 				var tug_t: float = 1.0 - float(b["tug"]) / 0.22
-				piv.rotation.x = BAR_CLOSED - sin(tug_t * PI) * 0.045
+				var pop := 0.10 if b.get("unlatched", false) else 0.045
+				piv.rotation.x = base_ang - sin(tug_t * PI) * pop
 			else:
-				piv.rotation.x = BAR_CLOSED
+				piv.rotation.x = move_toward(piv.rotation.x, base_ang, delta * 2.6)
 		elif b["lowering"]:
-			piv.rotation.x = move_toward(piv.rotation.x, BAR_CLOSED, delta * 2.35)
+			var target := BAR_CLOSED + (UNLATCH_ANGLE if b.get("unlatched", false) else 0.0)
+			piv.rotation.x = move_toward(piv.rotation.x, target, delta * 2.35)
 			var tooth_now := int(floor((piv.rotation.x - BAR_OPEN) / BAR_TOOTH))
 			if tooth_now != int(b["tooth"]):
 				b["tooth"] = tooth_now
 				_play_sfx("bar_ratchet", -16.0, 1.0 + 0.05 * float(tooth_now))
-			if piv.rotation.x >= BAR_CLOSED - 0.001:
+			if piv.rotation.x >= target - 0.001:
 				b["lowering"] = false
 				b["lowered"] = true
 				_play_sfx("bar_ratchet", -10.0, 0.82)
 		elif b["lowered"]:
-			piv.rotation.x = BAR_CLOSED
+			piv.rotation.x = move_toward(piv.rotation.x,
+				BAR_CLOSED + (UNLATCH_ANGLE if b.get("unlatched", false) else 0.0), delta * 2.6)
 		elif float(b["lower_delay"]) >= 0.0:
 			b["lower_delay"] = float(b["lower_delay"]) - delta
 			if float(b["lower_delay"]) < 0.0:
@@ -9464,20 +9945,25 @@ func _process(delta: float) -> void:
 			b["tug"] = 0.0
 			b["tooth"] = 0
 			piv.rotation.x = move_toward(piv.rotation.x, BAR_OPEN, delta * 2.2)
-	# automatic bar check: one seat at a time so the lamps walk along the train
-	if state == State.BAR_CHECK and up_auto_bar and shot_mode == 0:
+	# bar check by automation or by the dispatch operator (who also does
+	# the signal and dispatch): one seat at a time, lamps walk the train
+	if state == State.BAR_CHECK and (up_auto_bar or _staff_stars("operator") > 0) and shot_mode == 0:
 		auto_bar_timer -= delta
 		if auto_bar_timer <= 0.0:
-			auto_bar_timer = 0.32
+			auto_bar_timer = 0.32 if up_auto_bar else [1.1, 0.85, 0.6][_staff_stars("operator") - 1]
 			for i in _active_bar_indices(bars):
 				if not bars[i]["checked"] and bars[i]["lowered"]:
-					_check_bar(i)
+					_staff_check_bar(i)
 					break
-	# automatic dispatch (upgrade, or an operator assisting)
+	# automatic signal then dispatch (upgrade, or an operator assisting)
 	if state == State.READY and auto_dispatch_timer >= 0.0 and shot_mode == 0:
 		auto_dispatch_timer -= delta
 		if auto_dispatch_timer < 0.0:
-			_dispatch()
+			if not signal_done:
+				_do_signal()
+				auto_dispatch_timer = 0.9
+			else:
+				_dispatch()
 	if state == State.RUNNING and shot_mode == 0:
 		_update_train(delta)
 	if shot_mode == 0:
@@ -9611,6 +10097,34 @@ func _update_train_step(delta: float) -> void:
 	elif pedal_active and travelled >= lift_b:
 		_dismount_bicycle()
 	var remaining := track_length - travelled
+	if pending_bar_stop and travelled > 5.0:
+		# an unlatched bar was dispatched: stop, fix it, lose reputation
+		if bar_stop_timer <= 0.0:
+			bar_stop_timer = 0.001
+			day_unlatch_missed += 1
+			day_sat_penalty += 5.0
+			_add_rep(-5.0, 0)
+			_play_sfx("signal_buzzer", -5.0)
+			_show_message(_t("安全バーの未施錠を検知！ 一時停止して施錠し直します（評判 -5 pt）",
+				"Unlatched safety bar detected! Stopping to fix it (rep -5 pt)"))
+		bar_stop_timer += delta
+		train_v = move_toward(train_v, 0.0, delta * 3.5)
+		if bar_stop_timer > 4.5:
+			pending_bar_stop = false
+			bar_stop_timer = 0.0
+			for b in bars:
+				if b.get("unlatched", false):
+					b["unlatched"] = false
+					b["unlatched_kind"] = ""
+					b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
+					b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
+			_show_message(_t("バーの施錠を確認しました。運行を再開します",
+				"Bar secured. Resuming operation"))
+		var step0 := train_v * delta
+		travelled += step0
+		train_s = fmod(train_s + step0, track_length)
+		_update_train_transform()
+		return
 	if up_motor and travelled >= lift_a and travelled < lift_b:
 		# motorised lift: smooth automatic climb, no side camera, no mashing
 		var target_v := 2.5 + 0.15 * float(_staff_stars("maintenance"))
@@ -9714,6 +10228,75 @@ func _set_shadow_recursive(node: Node, on: bool) -> void:
 	for ch in node.get_children():
 		_set_shadow_recursive(ch, on)
 
+func _ground_height(pos: Vector3) -> float:
+	# walkable floor height: platforms, ramps, otherwise the park ground.
+	# Both coaster areas share the same local layout (slot 1 offset east).
+	var h := 0.0
+	var offsets := [Vector3.ZERO]
+	if c_lv[1] > 0:
+		offsets.append(C2_OFFSET)
+	for off in offsets:
+		var q: Vector3 = pos - off
+		if absf(q.x) <= 12.0 and q.z >= 1.6 and q.z <= 9.2:
+			h = maxf(h, PLATFORM_Y)  # boarding platform
+		if absf(q.x) <= 12.8 and q.z >= -4.6 and q.z <= -1.6:
+			h = maxf(h, PLATFORM_Y)  # alighting platform
+		if q.x >= -12.15 and q.x <= -9.85 and q.z >= 8.3 and q.z <= 15.3:
+			h = maxf(h, PLATFORM_Y * clampf((15.3 - q.z) / 7.0, 0.0, 1.0))  # queue ramp
+		if q.x >= 11.6 and q.x <= 13.6 and q.z >= 6.35 and q.z <= 10.6:
+			h = maxf(h, PLATFORM_Y * clampf((10.6 - q.z) / 4.25, 0.0, 1.0))  # fast-pass ramp
+		if q.z >= 6.5 and q.z <= 8.7 and absf(q.x) >= 12.0 and absf(q.x) <= 19.3:
+			h = maxf(h, PLATFORM_Y * clampf((19.3 - absf(q.x)) / 7.3, 0.0, 1.0))  # end ramps
+		if q.x >= -19.9 and q.x <= -12.7 and q.z >= -4.2 and q.z <= -2.6:
+			h = maxf(h, PLATFORM_Y * clampf((q.x + 19.9) / 7.2, 0.0, 1.0))  # exit ramp
+	return h
+
+func _walk_blocked(pos: Vector3) -> bool:
+	# solid obstacles the player cannot clip through
+	var offsets := [Vector3.ZERO]
+	if c_lv[1] > 0:
+		offsets.append(C2_OFFSET)
+	for off in offsets:
+		var q: Vector3 = pos - off
+		# expedition shop building
+		if q.x >= -20.5 and q.x <= -13.8 and q.z >= 13.0 and q.z <= 18.6 and pos.y < 2.0:
+			return true
+		# station track bed: no crossing between the platforms
+		if absf(q.x) <= 13.2 and absf(q.z) <= 1.55 and pos.y > 1.0:
+			return true
+	# control panel and winch bicycle
+	if Vector2(pos.x - PANEL_POS.x, pos.z - PANEL_POS.z).length() < 0.85 \
+			and absf(pos.y - PLATFORM_Y) < 1.5:
+		return true
+	if Vector2(pos.x - BIKE_POS.x, pos.z - BIKE_POS.z).length() < 0.75 \
+			and absf(pos.y - PLATFORM_Y) < 1.5:
+		return true
+	# placed decorations at ground level
+	if pos.y < 1.2:
+		for it in decor_items:
+			var dp: Vector3 = it["pos"]
+			if Vector2(pos.x - dp.x, pos.z - dp.z).length() < 0.55:
+				return true
+	return false
+
+func _move_player_by(step: Vector3) -> void:
+	# axis-separated move: walls (floor rising >0.65m) and obstacles block
+	# one axis at a time so the player slides along them; drops are allowed
+	# and the height then settles smoothly (no falling through the floor).
+	for axis in 2:
+		var cand := player_pos
+		if axis == 0:
+			cand.x += step.x
+		else:
+			cand.z += step.z
+		cand.x = clampf(cand.x, -25.0, 76.0 if c_lv[1] > 0 else 27.0)
+		cand.z = clampf(cand.z, -41.0, 27.0)
+		if _ground_height(cand) - player_pos.y > 0.65:
+			continue
+		if _walk_blocked(cand):
+			continue
+		player_pos = cand
+
 func _update_player(delta: float) -> void:
 	var speed := 4.6 if Input.is_key_pressed(KEY_SHIFT) else 2.9
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
@@ -9724,13 +10307,13 @@ func _update_player(delta: float) -> void:
 	if Input.is_key_pressed(KEY_D): move += right
 	if Input.is_key_pressed(KEY_A): move -= right
 	if move.length() > 0.0:
-		player_pos += move.normalized() * speed * delta
+		_move_player_by(move.normalized() * speed * delta)
 	elif touch_mode and stick_vec.length() > 0.12:
 		var dir := right * stick_vec.x - fwd * stick_vec.y
-		player_pos += dir.normalized() * _stick_speed(stick_vec.length()) * delta
-	player_pos.x = clampf(player_pos.x, -11.2, 11.2)
-	player_pos.z = clampf(player_pos.z, 1.95, 8.7)
-	player_pos.y = PLATFORM_Y
+		_move_player_by(dir.normalized() * _stick_speed(stick_vec.length()) * delta)
+	var gh := _ground_height(player_pos)
+	var rate := 4.5 if gh > player_pos.y else 7.0
+	player_pos.y = move_toward(player_pos.y, gh, rate * delta)
 	camera.global_position = player_pos + Vector3(0, 1.62, 0)
 	if cam_shake > 0.0:
 		cam_shake = maxf(0.0, cam_shake - delta * 2.4)
@@ -9780,6 +10363,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_do_interact()
 		if event.keycode == KEY_C:
 			_toggle_ride_cam()
+		if event.keycode == KEY_TAB or event.keycode == KEY_I:
+			_toggle_info()
 		if not complaint.is_empty():
 			if event.keycode == KEY_1:
 				_resolve_complaint(0)
@@ -9798,11 +10383,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				_to_management()
 			elif phase == Phase.MANAGEMENT:
 				_next_day()
-		if phase == Phase.PREOPEN or phase == Phase.MANAGEMENT:
-			if event.keycode == KEY_Z:
-				_set_price(ticket_price - 5)
-			if event.keycode == KEY_X:
-				_set_price(ticket_price + 5)
+		if event.keycode == KEY_Z or event.keycode == KEY_X:
+			# _set_price itself refuses during opening hours
+			_set_price(ticket_price + (5 if event.keycode == KEY_X else -5))
 
 func _update_interact() -> void:
 	interact_kind = ""
@@ -9825,12 +10408,15 @@ func _update_interact() -> void:
 				interact_kind = kind
 		if interact_kind != "":
 			return
-	if state == State.BAR_CHECK and not up_auto_bar:
+	if state in [State.BAR_CHECK, State.READY]:
+		# the player can always help, even while staff/automation checks
 		var cam2 := pp + Vector3(0, 1.62, 0)
 		var fwd2 := Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
 		var best := 0.55  # aim cone for the crosshair
 		for i in bars.size():
-			if bars[i]["checked"] or not bars[i]["lowered"] or not _bar_active(bars[i]):
+			if not bars[i]["lowered"] or not _bar_active(bars[i]):
+				continue
+			if bars[i]["checked"] and not bars[i].get("unlatched", false):
 				continue
 			var ci: int = bars[i]["car"]
 			var seat_pos := Vector3(CAR_OFFSETS[ci] + SEAT_X[bars[i]["seat"]],
@@ -9880,7 +10466,14 @@ func _do_interact() -> void:
 		"gate_open": _open_gate()
 		"gate_close": _close_gate()
 		"bar": _check_bar(interact_index)
+		"signal": _do_signal()
 		"dispatch": _dispatch()
+
+func _toggle_info() -> void:
+	info_open = not info_open
+	if info_panel:
+		info_panel.visible = info_open
+	_play_sfx("click", -12.0)
 
 func _clock_text() -> String:
 	var mins := 8 * 60 + 30
@@ -9898,20 +10491,26 @@ func _update_hud() -> void:
 		Phase.OPEN: phase_txt = _t("営業中", "Open") if not closing else _t("閉園間近", "Closing soon")
 		Phase.SUMMARY: phase_txt = _t("閉園", "Closed")
 		Phase.MANAGEMENT: phase_txt = _t("管理", "Manage")
-	var suffix := ""
-	if not staff.is_empty():
-		suffix += _t("｜スタッフ %d人" % staff.size(), " | Staff %d" % staff.size())
-	if c_lv[1] > 0:
-		suffix += _t("｜%s 料金 %d 待ち %d人" % [c_name[1], c_price[1], queue2.size()],
-			" | %s fare %d queue %d" % [c_name[1], c_price[1], queue2.size()])
-	if muted:
-		suffix += _t("｜ミュート中", " | Muted")
-	hud_status.text = _t("%d日目 %d月%d日 %s %s｜コイン %d｜評判 Lv%d %dpt｜%s（%s）｜料金 %d %s%s" % [
-			day, d[0], d[1], _clock_text(), phase_txt, coins, _rep_lv(), int(rep_pt),
-			_weather_name(), _season_name(), ticket_price, _price_label_disp(), suffix],
-		"Day %d %d/%d %s %s | Coins %d | Rep Lv%d %dpt | %s (%s) | Fare %d %s%s" % [
-			day, d[0], d[1], _clock_text(), phase_txt, coins, _rep_lv(), int(rep_pt),
-			_weather_name(), _season_name(), ticket_price, _price_label_disp(), suffix])
+	if info_open and info_label:
+		var lines := _t("%d日目 %d月%d日 %s %s\nコイン %d　評判 Lv%d（%d pt）\n%s（%s）　スタッフ %d人%s\n%s：料金 %d（%s）待ち %d人　台の評判 %d pt" % [
+				day, d[0], d[1], _clock_text(), phase_txt, coins, _rep_lv_disp(), int(rep_pt),
+				_weather_name(), _season_name(), staff.size(),
+				_t("　ミュート中", " muted") if muted else "",
+				c_name[0], ticket_price, _price_label_disp(), queue.size(), int(c_rep_pt[0])],
+			"Day %d %d/%d %s %s\nCoins %d  Reputation Lv%d (%d pt)\n%s (%s)  Staff %d%s\n%s: fare %d (%s), queue %d, coaster rep %d pt" % [
+				day, d[0], d[1], _clock_text(), phase_txt, coins, _rep_lv_disp(), int(rep_pt),
+				_weather_name(), _season_name(), staff.size(),
+				" muted" if muted else "",
+				c_name[0], ticket_price, _price_label_disp(), queue.size(), int(c_rep_pt[0])])
+		if c_lv[1] > 0:
+			lines += _t("\n%s：料金 %d（%s）待ち %d人　台の評判 %d pt" % [
+					c_name[1], c_price[1], _price_label_disp(1), queue2.size(), int(c_rep_pt[1])],
+				"\n%s: fare %d (%s), queue %d, coaster rep %d pt" % [
+					c_name[1], c_price[1], _price_label_disp(1), queue2.size(), int(c_rep_pt[1])])
+		lines += _t("\n（Tab / I で閉じる。園内は歩いて回れます）",
+			"\n(Tab / I to close. You can walk around the park.)")
+		if info_label.text != lines:
+			info_label.text = lines
 	var obj := ""
 	if phase == Phase.PREOPEN:
 		if touch_mode:
@@ -9947,12 +10546,19 @@ func _update_hud() -> void:
 			State.WAIT_CLOSE: obj = _t("操作盤でゲートを閉める", "Close the gate at the panel")
 			State.BAR_CHECK:
 				var done := _bars_done(bars)
-				obj = _t("降ろされたバーを自動確認中 %d / %d" % [done, _capacity()],
-					"Auto-checking lowered bars %d / %d" % [done, _capacity()]) if up_auto_bar \
-					else _t("お客さんが降ろしたバーを引っ張って確認 %d / %d" % [done, _capacity()],
-					"Pull-check the bars guests lowered %d / %d" % [done, _capacity()])
+				if up_auto_bar or _staff_stars("operator") > 0:
+					obj = _t("安全バーを確認中 %d / %d" % [done, _capacity()],
+						"Checking safety bars %d / %d" % [done, _capacity()])
+				else:
+					obj = _t("お客さんが降ろしたバーを引っ張って確認 %d / %d（浮いたバー・橙ランプはもう一度押して施錠）" % [done, _capacity()],
+						"Pull-check the bars guests lowered %d / %d (a raised bar / amber lamp: press again to latch it)" % [done, _capacity()])
 			State.READY:
-				obj = _t("自動発車します", "Auto dispatching") if up_auto_dispatch or auto_dispatch_timer >= 0.0 else _t("操作盤で発車ボタン", "Press Dispatch at the panel")
+				if signal_done:
+					obj = _t("合図済み。操作盤で発車ボタン", "Signal given. Press Dispatch at the panel")
+				elif up_auto_dispatch or auto_dispatch_timer >= 0.0:
+					obj = _t("自動で合図→発車します", "Auto signal, then dispatch")
+				else:
+					obj = _t("操作盤で合図ボタン → 発車ボタン", "Signal button, then Dispatch, at the panel")
 			State.RUNNING:
 				if up_second_train and train2_dwell != "" \
 						and _dist_ahead(train_s, train2_s) < _gap_min() + 2.5:
@@ -9979,15 +10585,21 @@ func _update_hud() -> void:
 		"gate_open": prompt = key + _t("ゲートを開ける", "Open gate") + ("" if _panel_button_enabled("gate_open") else _t("（今は押せません）", " (not now)"))
 		"gate_close": prompt = key + _t("ゲートを閉める", "Close gate") + ("" if _panel_button_enabled("gate_close") else _t("（今は押せません）", " (not now)"))
 		"bar": prompt = (_t("タップ：", "Tap: ") if touch_mode else "[E] ") \
-			+ _t("安全バーを確認する", "Check safety bar")
+			+ (_t("未施錠のバーを押し込んで施錠する", "Push the unlatched bar home")
+				if bars[interact_index].get("unlatched", false) and bars[interact_index]["checked"]
+				else _t("安全バーを確認する", "Check safety bar"))
 		"guide":
 			var gm := _guide_members(0, interact_index)
 			prompt = (_t("タップ：", "Tap: ") if touch_mode else "[E] ") \
 				+ _t("グループを案内する（%d人）" % gm.size(),
 					"Guide this group (%d guests)" % gm.size())
+		"signal": prompt = key + _t("発車合図（ブザー＋アナウンス）", "Dispatch signal (buzzer + announcement)") \
+			+ ("" if _panel_button_enabled("signal") else _t("（今は押せません）", " (not now)"))
 		"dispatch":
 			if phase == Phase.PREOPEN:
 				prompt = key + _t("テスト走行する", "Test run")
+			elif state == State.READY and not signal_done:
+				prompt = key + _t("発車する（先に合図ボタン）", "Dispatch (Signal button first)")
 			else:
 				prompt = key + _t("発車する", "Dispatch") + ("" if _panel_button_enabled("dispatch") else _t("（今は押せません）", " (not now)"))
 	if pedal_active:
@@ -10007,8 +10619,7 @@ func _update_hud() -> void:
 			else Color(1, 1, 1, 1)
 	_update_touch_ui()
 func _debug_add_staff(name: String, stars: int, post: String) -> void:
-	staff.append({"name": name, "stars": stars, "post": post, "look": look_counter})
-	look_counter += 1
+	staff.append({"name": name, "stars": stars, "post": post, "look": _next_unique_look()})
 
 # ---------- screenshot / autotest ----------
 func _setup_seated(bars_closed: bool) -> void:
@@ -10038,6 +10649,10 @@ func _setup_shot(n: int) -> void:
 	day = 3
 	coins = 2450
 	rep_pt = 96.0
+	c_rep_pt = [96.0, 0.0]
+	custom_active = false
+	custom2_active = false
+	signal_done = false
 	unlocked_lv = 2
 	phase = Phase.OPEN
 	day_elapsed = day_length * 0.35
@@ -10411,7 +11026,7 @@ func _setup_shot(n: int) -> void:
 			up_auto_dispatch = true
 			up_auto_bar = true
 			_buy_prefab(0, 3)
-			_buy_prefab(1, 2)
+			_buy_prefab(1, 2, true)  # shot staging only: real play starts custom
 			_place_decor("fountain", Vector3(5.0, 0, -9.5), 0.0, true)
 			_place_decor("statue", Vector3(50.0, 0, -28.0), 0.5, true)
 			_spawn_burst(26, true)
@@ -10515,7 +11130,7 @@ func _setup_shot(n: int) -> void:
 			up_auto_dispatch = true
 			up_auto_bar = true
 			_buy_prefab(0, 2)
-			_buy_prefab(1, 1)
+			_buy_prefab(1, 1, true)  # shot staging only
 			_place_decor("fountain", Vector3(5.0, 0, -9.5), 0.0, true)
 			_place_decor("statue", Vector3(-6.0, 0, -8.0), 0.4, true)
 			_place_decor("lantern", Vector3(11.0, 0, -10.0), 0.0, true)
@@ -10728,6 +11343,63 @@ func _setup_shot(n: int) -> void:
 			_update_wait_sign()
 			camera.global_position = Vector3(8.0, 5.0, 22.0)
 			camera.look_at(Vector3(-4.0, 1.0, 10.0))
+		60:
+			# control panel with the signal button, waiting for the signal
+			_setup_seated(true)
+			state = State.READY
+			signal_done = false
+			player_pos = PANEL_POS + Vector3(-0.1, 0, 1.35)
+			var cam60 := player_pos + Vector3(0, 1.78, 0)
+			var dir60: Vector3 = panel_buttons["signal"]["pos"] - cam60
+			yaw = atan2(-dir60.x, -dir60.z)
+			pitch = asin(dir60.y / dir60.length())
+			camera.global_position = cam60
+			camera.rotation = Vector3(pitch, yaw, 0)
+			_update_interact()
+			_show_message("全席確認OK。操作盤で合図ボタンを押してください")
+			message_timer = 99.0
+		61:
+			# unlatched safety bar: raised bar, amber lamp, neighbours green
+			_setup_seated(true)
+			state = State.READY
+			signal_done = false
+			for b in bars:
+				if _bar_active(b):
+					b["checked"] = true
+			var ub: Dictionary = bars[_active_bar_indices(bars)[3]]
+			ub["unlatched"] = true
+			ub["unlatched_kind"] = "luggage"
+			ub["pivot"].rotation.x = BAR_CLOSED + UNLATCH_ANGLE
+			ub["lamp_mat"].albedo_color = Color(0.95, 0.62, 0.12)
+			ub["lamp_mat"].emission = Color(0.95, 0.62, 0.12)
+			camera.global_position = Vector3(2.9, PLATFORM_Y + 1.9, 3.1)
+			camera.look_at(Vector3(1.15, PLATFORM_Y + 0.78, 0.0))
+			_show_message("未施錠のバー（浮いて橙ランプ）はもう一度押して施錠")
+			message_timer = 99.0
+		62:
+			# walking the park: first-person from the queue yard
+			_spawn_burst(14, true)
+			spawned_visitors = 20
+			_update_wait_sign()
+			state = State.WAIT_GATE
+			player_pos = Vector3(6.5, 0, 19.5)
+			yaw = 0.35
+			pitch = -0.05
+			camera.global_position = player_pos + Vector3(0, 1.62, 0)
+			camera.rotation = Vector3(pitch, yaw, 0)
+			_show_message("園内を歩いて回れます（待ち列・出口店舗・2台目エリア）")
+			message_timer = 99.0
+		63:
+			# opening hours with no always-on status bar (objective only)
+			_spawn_burst(18, true)
+			spawned_visitors = 24
+			_update_wait_sign()
+			state = State.WAIT_GATE
+			player_pos = Vector3(16.5, 0, 20.5)
+			yaw = 0.55
+			pitch = -0.04
+			camera.global_position = player_pos + Vector3(0, 1.62, 0)
+			camera.rotation = Vector3(pitch, yaw, 0)
 		59:
 			# track continuity numeric check for prefab Lv1-5
 			for lv in range(1, 6):
@@ -10808,7 +11480,7 @@ func _setup_shot(n: int) -> void:
 		44:
 			# custom course editor with markers
 			phase = Phase.MANAGEMENT
-			unlocked_lv = 5
+			unlocked_lv = 6
 			_editor_open()
 			_editor_preset("hill")
 			editor_sel = 3
@@ -10867,6 +11539,9 @@ var autotest_pedal_phase := 0
 var autotest_pedal_frames := 0   # frames since mounting; low-fps runs jump the distance check in one frame
 var autotest_pause_timer := 0.0
 var autotest_saw_pedal := false
+var autotest_manual_started := false
+var autotest_found_before := 0
+var autotest_op_cycle_done := false
 var autotest_saw_smooth := false
 var autotest_debug_timer := 0.0
 
@@ -10993,6 +11668,46 @@ func _run_autotest(delta: float) -> void:
 					_autotest_fail("touch controls self-test failed")
 					return
 				print("[autotest] touch controls ok (stick / drag look / pedal button)")
+				# mandatory test run: opening before it must be refused
+				_open_park()
+				if phase != Phase.PREOPEN:
+					_autotest_fail("park opened without the test run")
+					return
+				# park walking: floor heights, walls, obstacles, bounds, ramp
+				if _ground_height(Vector3(0, 0, 5)) != PLATFORM_Y \
+						or _ground_height(Vector3(0, 0, 14)) != 0.0 \
+						or absf(_ground_height(Vector3(-11, 0, 11.6)) - 1.69) > 0.2:
+					_autotest_fail("ground heights wrong")
+					return
+				player_pos = Vector3(0, 0, 10.5)
+				_move_player_by(Vector3(0, 0, -2.0))
+				if player_pos.z <= 9.2:
+					_autotest_fail("walked through the platform wall z=%f" % player_pos.z)
+					return
+				player_pos = Vector3(-11.0, 0, 15.0)
+				for k in 14:
+					_move_player_by(Vector3(0, 0, -0.5))
+					player_pos.y = _ground_height(player_pos)
+				if player_pos.z > 8.6 or player_pos.y < 2.8:
+					_autotest_fail("queue ramp not walkable pos=%s" % str(player_pos))
+					return
+				player_pos = Vector3(-13.0, 0, 15.8)
+				_move_player_by(Vector3(-2.0, 0, 0))
+				if player_pos.x < -13.8:
+					_autotest_fail("walked into the shop x=%f" % player_pos.x)
+					return
+				player_pos = Vector3(0, PLATFORM_Y, 3.0)
+				_move_player_by(Vector3(0, 0, -2.0))
+				if player_pos.z <= 1.55:
+					_autotest_fail("crossed the station track z=%f" % player_pos.z)
+					return
+				player_pos = Vector3(26.0, 0, 20.0)
+				_move_player_by(Vector3(5.0, 0, 0))
+				if player_pos.x > 27.0:
+					_autotest_fail("escaped the park x=%f" % player_pos.x)
+					return
+				player_pos = Vector3(-8.0, PLATFORM_Y, 5.6)
+				print("[autotest] mandatory test run + park walking ok")
 				_press_panel_button("gate_open")
 				if state != State.WAIT_GATE:
 					_autotest_fail("gate opened before opening hours")
@@ -11023,6 +11738,39 @@ func _run_autotest(delta: float) -> void:
 			if tutorial_step < 2:
 				_autotest_fail("tutorial did not advance to gate step=%d" % tutorial_step)
 				return
+			# fares cannot change during opening hours
+			var price_before := ticket_price
+			if _set_price(price_before + 5) or ticket_price != price_before \
+					or _set_goods_price(goods_price + 5):
+				_autotest_fail("price changed during opening hours")
+				return
+			# giving up is per group: expire one group, everyone leaves together
+			var gid := -1
+			var gsize := 0
+			for g in queue:
+				var cnt := 0
+				for g2 in queue:
+					if int(g2["group"]) == int(g["group"]) and g2["phase"] == "queue":
+						cnt += 1
+				if cnt >= 2:
+					gid = int(g["group"])
+					gsize = cnt
+					break
+			if gid >= 0:
+				var gave_before := day_gave_up
+				for g3 in queue:
+					if int(g3["group"]) == gid:
+						g3["wait_time"] = 99999.0
+				_update_queue(0.016, 0)
+				var left_in_queue := 0
+				for g4 in queue:
+					if int(g4["group"]) == gid:
+						left_in_queue += 1
+				if left_in_queue != 0 or day_gave_up != gave_before + gsize:
+					_autotest_fail("group give-up split the group left=%d gave=%d" % [left_in_queue, day_gave_up])
+					return
+				print("[autotest] group of %d gave up together, fare lock ok" % gsize)
+				_spawn_burst(6, true)
 			_auto_guide_batch(0)
 			_press_panel_button("gate_open")
 			if state != State.BOARDING or riders.is_empty():
@@ -11031,6 +11779,7 @@ func _run_autotest(delta: float) -> void:
 			autotest_step = 5
 		5:
 			if state == State.WAIT_CLOSE:
+				autotest_force_unlatch = true
 				_press_panel_button("gate_close")
 				autotest_step = 6
 		6:  # guests lower bars, then staff check: dispatch refuses until done
@@ -11044,9 +11793,30 @@ func _run_autotest(delta: float) -> void:
 					return
 				for k in _active_bar_indices(bars):
 					_check_bar(k)
+				# the forced unlatched bar shows amber; press again to fix it
+				var unlatch_idx := -1
+				for k in _active_bar_indices(bars):
+					if bars[k].get("unlatched", false):
+						unlatch_idx = k
+				if unlatch_idx < 0:
+					_autotest_fail("forced unlatched bar did not occur")
+					return
+				_check_bar(unlatch_idx)
+				if bars[unlatch_idx].get("unlatched", false) or day_unlatch_found < 1:
+					_autotest_fail("unlatched bar not fixed by re-press")
+					return
+				print("[autotest] unlatched bar found and fixed")
 				autotest_step = 7
 		7:
 			if state == State.READY:
+				_press_panel_button("dispatch")
+				if state != State.READY:
+					_autotest_fail("dispatch without signal succeeded")
+					return
+				_press_panel_button("signal")
+				if not signal_done:
+					_autotest_fail("signal button did not register")
+					return
 				_press_panel_button("dispatch")
 				if state != State.RUNNING:
 					_autotest_fail("dispatch failed")
@@ -11081,7 +11851,7 @@ func _run_autotest(delta: float) -> void:
 						if ride_stop_count < 1:
 							_autotest_fail("slope stop not counted")
 							return
-						if rep_pt != 0.0:
+						if absf(rep_pt - 1.0) > 0.01:  # 1.0 = unlatched-bar fix bonus
 							_autotest_fail("reputation changed during ride rep=%f" % rep_pt)
 							return
 						print("[autotest] pedal: stopped (gain will shrink), resume mashing")
@@ -11102,15 +11872,16 @@ func _run_autotest(delta: float) -> void:
 				if not autotest_saw_pedal or not autotest_saw_smooth or autotest_pedal_phase != 3:
 					_autotest_fail("pedal flow incomplete phase=%d" % autotest_pedal_phase)
 					return
-				if rep_pt <= 0.0 or day_rep_gain <= 0.0:
-					_autotest_fail("reputation did not accumulate rep=%f" % rep_pt)
+				if rep_pt <= 0.0 or float(c_rep_pt[0]) <= 0.0:
+					_autotest_fail("reputation did not accumulate rep=%f coaster=%f" % [rep_pt, float(c_rep_pt[0])])
 					return
-				print("[autotest] arrived: rep +%.1f pt (total %.1f, Lv%d)" % [day_rep_gain, rep_pt, _rep_lv()])
+				print("[autotest] arrived: rep net %.1f pt (total %.1f, coaster1 %.1f, Lv%d)" % [day_rep_gain, rep_pt, float(c_rep_pt[0]), _rep_lv_disp()])
 				_press_panel_button("gate_open")
 				autotest_step = 9
 		9:
 			if state == State.WAIT_ALIGHT_CLOSE:
 				_press_panel_button("gate_close")
+				autotest_force_unlatch = true  # next cycle: rush past it
 				autotest_step = 10
 		10:  # shortened day ends -> serve remaining guests, then summary
 			if phase == Phase.OPEN and state == State.WAIT_GATE and not queue.is_empty():
@@ -11126,12 +11897,17 @@ func _run_autotest(delta: float) -> void:
 					if bars[k]["lowered"] and not bars[k]["checked"]:
 						_check_bar(k)
 			elif phase == Phase.OPEN and state == State.READY:
+				_press_panel_button("signal")
 				_press_panel_button("dispatch")
 			elif phase == Phase.OPEN and state == State.WAIT_ALIGHT_OPEN:
 				_press_panel_button("gate_open")
 			elif phase == Phase.OPEN and state == State.WAIT_ALIGHT_CLOSE:
 				_press_panel_button("gate_close")
 			if phase == Phase.SUMMARY:
+				if day_unlatch_missed < 1:
+					_autotest_fail("missed unlatched bar never stopped the train")
+					return
+				print("[autotest] missed unlatched bar stopped train, rep penalty applied")
 				if last_reviews.is_empty():
 					_autotest_fail("no guest reviews in summary")
 					return
@@ -11185,6 +11961,18 @@ func _run_autotest(delta: float) -> void:
 				staff[1]["post"] = "guide"
 				staff[2]["post"] = "shop"
 				_rebuild_staff_visuals()
+				_set_post(0, "maintenance")
+				if staff[0]["post"] != "maintenance":
+					_autotest_fail("direct post assignment failed")
+					return
+				_set_post(0, "operator")
+				var look_keys := {}
+				for st in staff:
+					if look_keys.has(_look_key(int(st["look"]))):
+						_autotest_fail("duplicate staff appearance")
+						return
+					look_keys[_look_key(int(st["look"]))] = true
+				print("[autotest] direct post assignment + unique staff looks ok")
 				_set_goods_price(25)
 				_set_photo_price(30)
 				_set_price(ticket_price + 5)
@@ -11293,8 +12081,17 @@ func _run_autotest(delta: float) -> void:
 				_autotest_fail("second train never carried riders day_riders=%d dwell=%s" % [
 					day_riders, train2_dwell])
 				return
-		21:  # closing summary: wages charged exactly once
-			if state == State.WAIT_ALIGHT_OPEN:
+		21:  # closing: serve remaining guests on the main train too,
+			# then summary: wages charged exactly once
+			if phase == Phase.OPEN and state == State.WAIT_GATE and not queue.is_empty():
+				_auto_guide_batch(0)
+				_press_panel_button("gate_open")
+			elif phase == Phase.OPEN and state == State.WAIT_CLOSE:
+				_press_panel_button("gate_close")
+			elif phase == Phase.OPEN and state == State.READY:
+				_press_panel_button("signal")
+				_press_panel_button("dispatch")
+			elif state == State.WAIT_ALIGHT_OPEN:
 				_press_panel_button("gate_open")
 			elif state == State.WAIT_ALIGHT_CLOSE:
 				_press_panel_button("gate_close")
@@ -11311,6 +12108,7 @@ func _run_autotest(delta: float) -> void:
 			if phase == Phase.MANAGEMENT:
 				var expect_coins := coins
 				var expect_rep := rep_pt
+				var expect_crep := float(c_rep_pt[0])
 				var expect_price := ticket_price
 				var expect_staff := staff.size()
 				var expect_hist := stats_history.size()
@@ -11332,6 +12130,7 @@ func _run_autotest(delta: float) -> void:
 				tutorial_done = false
 				_load_game()
 				if coins != expect_coins or absf(rep_pt - expect_rep) > 0.01 \
+						or absf(float(c_rep_pt[0]) - expect_crep) > 0.01 \
 						or ticket_price != expect_price or not up_motor \
 						or not up_second_train or staff.size() != expect_staff \
 						or goods_price != 25 or photo_price != 30:
@@ -11393,6 +12192,26 @@ func _run_autotest(delta: float) -> void:
 					_autotest_fail("demo mode allowed prefab Lv3")
 					return
 				demo_mode = false
+				# prefab unlock needs reputation as well as money
+				var lv_keep := unlocked_lv
+				unlocked_lv = 2
+				if _buy_prefab(0, 3):
+					_autotest_fail("prefab Lv3 bought on money alone at rep Lv2")
+					return
+				unlocked_lv = lv_keep
+				# custom editor unlocks at Lv6, not Lv5
+				if unlocked_lv != 5 or _editor_open(0):
+					_autotest_fail("editor opened before Lv6 (unlocked=%d)" % unlocked_lv)
+					return
+				unlocked_lv = 6
+				if not _editor_open(0):
+					_autotest_fail("editor did not open at Lv6")
+					return
+				_editor_close(false)
+				if editor_active or custom_active:
+					_autotest_fail("editor cancel did not restore")
+					return
+				print("[autotest] prefab reputation gate + editor Lv6 gate ok")
 				var std_before := _standard_price_of(0)
 				var coins_before2 := coins
 				if not _buy_prefab(0, 3) or c_lv[0] != 3:
@@ -11406,33 +12225,53 @@ func _run_autotest(delta: float) -> void:
 					return
 				print("[autotest] prefab Lv3 ok (len=%.0f standard=%d)" % [track_length, _standard_price_of(0)])
 				autotest_step = 25
-		25:  # second coaster: automation gate, build, guest choice split
+		25:  # second coaster: automation + Lv6 gates, starts as a custom course
 			if phase == Phase.MANAGEMENT:
 				up_auto_bar = false
-				if _buy_prefab(1, 2):
+				if _editor_open(1):
 					_autotest_fail("second coaster built before full automation")
 					return
 				up_auto_bar = true
-				if not _buy_prefab(1, 2) or c_lv[1] != 2 or not c2_cars[0].visible:
-					_autotest_fail("second coaster build failed")
+				unlocked_lv = 5
+				if _editor_open(1):
+					_autotest_fail("second coaster built before custom unlock Lv6")
+					return
+				unlocked_lv = 6
+				if _buy_prefab(1, 1):
+					_autotest_fail("second coaster bought as prefab instead of custom")
+					return
+				var coins_before_c2 := coins
+				if not _editor_open(1):
+					_autotest_fail("second coaster editor did not open")
+					return
+				_editor_close(true)
+				if c_lv[1] != 1 or not custom2_active or not c2_cars[0].visible \
+						or coins != coins_before_c2 - SECOND_COASTER_COST:
+					_autotest_fail("second coaster custom build failed lv=%d custom=%s coins=%d" % [c_lv[1], str(custom2_active), coins])
 					return
 				_set_coaster_name(1, "神殿急行")
 				_set_car_color(1, 3)
-				_set_price_of(1, 30)
+				_set_price_of(1, 20)
 				var picks := [0, 0]
 				for i in 200:
 					picks[_choose_coaster()] += 1
 				if picks[0] < 10 or picks[1] < 10:
 					_autotest_fail("guest choice not split picks=%s" % str(picks))
 					return
-				print("[autotest] second coaster built, guest picks=%s" % str(picks))
+				print("[autotest] second coaster built custom, guest picks=%s" % str(picks))
 				_next_day()
 				if phase != Phase.PREOPEN:
 					_autotest_fail("day3 start failed day=%d phase=%d" % [day, phase])
 					return
 				autotest_step = 26
-		26:  # day 3 pre-open: second coaster empty check run, then open
-			if c2_test_done and state == State.WAIT_GATE:
+		26:  # day 3 pre-open: mandatory test runs (both coasters), then open
+			if not test_done and state == State.WAIT_GATE:
+				_press_panel_button("dispatch")  # main coaster test run
+			elif state == State.WAIT_ALIGHT_OPEN:
+				_press_panel_button("gate_open")
+			elif state == State.WAIT_ALIGHT_CLOSE:
+				_press_panel_button("gate_close")
+			elif test_done and c2_test_done and state == State.WAIT_GATE:
 				day_length = 240.0
 				_open_park()
 				if queue.is_empty() or queue2.is_empty():
@@ -11440,7 +12279,13 @@ func _run_autotest(delta: float) -> void:
 					return
 				print("[autotest] two-coaster day open: queue1=%d queue2=%d planned=%d" % [queue.size(), queue2.size(), planned_visitors])
 				autotest_step = 27
-		27:  # second coaster carries its own riders, then close the day
+		27:  # both coasters carry riders; operator does bar check + signal
+			if not autotest_manual_started:
+				autotest_manual_started = true
+				up_auto_bar = false
+				up_auto_dispatch = false
+				autotest_force_unlatch = true
+				autotest_found_before = day_unlatch_found
 			if state == State.WAIT_GATE and not queue.is_empty() and not closing:
 				_auto_guide_batch(0)
 				_press_panel_button("gate_open")
@@ -11450,12 +12295,17 @@ func _run_autotest(delta: float) -> void:
 				_press_panel_button("gate_open")
 			elif state == State.WAIT_ALIGHT_CLOSE:
 				_press_panel_button("gate_close")
-			if c2_day_riders > 0 and day_riders > c2_day_riders:
-				print("[autotest] both coasters carried riders (total=%d second=%d)" % [day_riders, c2_day_riders])
+			# BAR_CHECK / READY are left to the dispatch operator on purpose
+			if day_unlatch_found > autotest_found_before and state == State.RUNNING:
+				autotest_op_cycle_done = true
+			if autotest_op_cycle_done and c2_day_riders > 0 and day_riders > c2_day_riders:
+				print("[autotest] operator bar check + signal + dispatch ok; both coasters carried riders (total=%d second=%d)" % [day_riders, c2_day_riders])
+				up_auto_bar = true
+				up_auto_dispatch = true
 				day_elapsed = day_length
 				autotest_step = 28
 			elif day_elapsed > 220.0:
-				_autotest_fail("coasters did not both carry riders total=%d second=%d dwell=%s" % [day_riders, c2_day_riders, c2_dwell])
+				_autotest_fail("operator cycle / coasters did not carry riders total=%d second=%d dwell=%s found=%d state=%d" % [day_riders, c2_day_riders, c2_dwell, day_unlatch_found, state])
 				return
 		28:  # closing -> serve remaining guests -> management
 			if phase == Phase.OPEN and state == State.WAIT_GATE and not queue.is_empty():
@@ -11466,6 +12316,7 @@ func _run_autotest(delta: float) -> void:
 					if bars[k]["lowered"] and not bars[k]["checked"]:
 						_check_bar(k)
 			elif phase == Phase.OPEN and state == State.READY:
+				_press_panel_button("signal")
 				_press_panel_button("dispatch")
 			if state == State.WAIT_CLOSE:
 				_press_panel_button("gate_close")
@@ -11484,13 +12335,13 @@ func _run_autotest(delta: float) -> void:
 				decor_items = []
 				_load_game()
 				_apply_stage3()
-				if coins != expect_coins or c_lv != [3, 2] or c_name[0] != "黄金遺跡号" \
+				if coins != expect_coins or c_lv != [3, 1] or not custom2_active or c_name[0] != "黄金遺跡号" \
 						or c_name[1] != "神殿急行" or decor_items.size() != 2 \
 						or c_decor_lv[0] != 1 or c_color[0] != 1 or c_color[1] != 3:
 					_autotest_fail("stage3 save mismatch coins=%d lv=%s names=%s decor=%d" % [coins, str(c_lv), str(c_name), decor_items.size()])
 					return
 				var coins_before3 := coins
-				if not _remove_coaster(1) or c_lv[1] != 0 or coins != coins_before3 + 3250:
+				if not _remove_coaster(1) or c_lv[1] != 0 or custom2_active or coins != coins_before3 + SECOND_COASTER_COST / 2:
 					_autotest_fail("coaster removal refund wrong coins=%d" % coins)
 					return
 				if stats_history.size() != 3 or total_days != 3 or total_income <= 0 \
@@ -11518,9 +12369,10 @@ func _run_autotest(delta: float) -> void:
 					"up_motor": true, "c_lv": [2, 0], "demo_mode": false}))
 				f3.close()
 				_load_game()
-				if day != 9 or coins != 7777 or not up_motor or c_lv[0] != 2 or not tutorial_done:
-					_autotest_fail("v3 save compat failed day=%d coins=%d motor=%s lv=%s" % [
-						day, coins, str(up_motor), str(c_lv)])
+				if day != 9 or coins != 7777 or not up_motor or c_lv[0] != 2 or not tutorial_done \
+						or float(c_rep_pt[0]) != 500.0 or float(c_rep_pt[1]) != 0.0:
+					_autotest_fail("v3 save compat failed day=%d coins=%d motor=%s lv=%s crep=%s" % [
+						day, coins, str(up_motor), str(c_lv), str(c_rep_pt)])
 					return
 				print("[autotest] v1/v3 save compatibility ok")
 				print("[autotest] PASS stage1+2+3+4 in %.1f game-sec (day=%d coins=%d rep=%.1f staff=%d decor=%d audio_init=%dms)" % [
@@ -11617,13 +12469,15 @@ func _run_movie() -> void:
 				_movie_next_phase(4)
 			elif state == State.READY and movie_phase_frame > 30:
 				_movie_next_phase(3)
-		3:  # dispatch from the control panel, watch the train leave
+		3:  # signal, then dispatch from the control panel
 			Engine.time_scale = 1.0
 			var btn: Vector3 = panel_buttons["dispatch"]["pos"]
 			_movie_cam(Vector3(7.7, 2.45, 5.1), btn + Vector3(-0.5, 0.25, -0.4))
-			if movie_phase_frame == 24:
+			if movie_phase_frame == 14:
+				_press_panel_button("signal")
+			if movie_phase_frame == 38:
 				_press_panel_button("dispatch")
-			if movie_phase_frame >= 72 or state == State.RUNNING and movie_phase_frame > 30:
+			if movie_phase_frame >= 86 or state == State.RUNNING and movie_phase_frame > 44:
 				_movie_next_phase(4)
 		4:  # ride: wide shot for the lift, tracking shot for the drop
 			Engine.time_scale = 1.0 if movie_cycle == 0 else 1.35
