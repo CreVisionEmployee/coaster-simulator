@@ -185,8 +185,32 @@ var up_extra_car := false
 var up_second_train := false
 var up_attract_lv := 0          # 0..3, visitors +10/+20/+35%
 var up_shop_lv := 0             # 0..3, merch income +15/+30/+50%
-var goods_price := 20
-var photo_price := 25
+var up_speed_lv := 0            # 0..3, ride speed +10/+20/+35% (batch 2)
+var up_training_lv := 0         # 0..3, staff effectiveness +25/+50/+80% (batch 2)
+var goods_price := 20           # mirror of c_goods_price[0] (save compat)
+var photo_price := 25           # mirror of c_photo_price[0] (save compat)
+# per-coaster merchandise (batch 2): each exit shop picks its own goods
+# item and prices. Catalog: base price / popularity at that price.
+const GOODS_CATALOG := [
+	{"id": "keyholder", "name": "遺跡キーホルダー", "en": "Ruins keyholder", "base": 20, "pop": 1.00},
+	{"id": "hat", "name": "探検帽子", "en": "Explorer hat", "base": 35, "pop": 0.80},
+	{"id": "model", "name": "トロッコ模型", "en": "Trolley model", "base": 60, "pop": 0.55},
+	{"id": "plush", "name": "石像ぬいぐるみ", "en": "Statue plush", "base": 45, "pop": 0.70},
+	{"id": "map", "name": "探検マップ", "en": "Expedition map", "base": 15, "pop": 1.15},
+	{"id": "coin", "name": "黄金コインチョコ", "en": "Gold coin chocolate", "base": 10, "pop": 1.30},
+]
+var c_goods_item := [0, 3]      # index into GOODS_CATALOG per coaster slot
+var c_goods_price := [20, 45]
+var c_photo_price := [25, 25]
+# ride photo (batch 2): captured at the flash, shown at the exit shop,
+# saved to user://photos/ when a guest buys it (latest 20 kept)
+var last_photo_tex: Texture2D
+var last_photo_slot := 0
+var photo_panel: PanelContainer
+var photo_rect: TextureRect
+var photo_label: Label
+var photo_panel_timer := 0.0
+var photos_saved := 0
 var priority_enabled := true
 var mgmt_tab := 0               # 0 prices / 1 upgrades / 2 staff / 3 decor / 4 coasters
 var day_fare_income := 0
@@ -243,7 +267,7 @@ var c_name := ["遺跡探検トロッコ", "神殿トロッコ"]
 var c_color := [0, 2]           # index into CAR_COLORS
 var c_price := [30, 35]         # c_price[0] mirrors ticket_price
 var c_decor_lv := [0, 0]
-var c_cost := [4500, 0]         # build cost basis for the 50% refund
+var c_cost := [76500, 0]         # build cost basis for the 50% refund
 var decor_items: Array = []     # {type, pos:Vector3, rot, node}
 var decor_root: Node3D
 var decor_selected := "statue"
@@ -402,6 +426,27 @@ var sky_mat: ProceduralSkyMaterial
 var rain_mm: MultiMesh
 var rain_node: MultiMeshInstance3D
 const REP_THRESHOLDS := [0, 80, 220, 420, 700, 1100, 1650, 2300, 3100, 4000]
+# --- batch 2 pace design (2026-12-16 decisions) ---
+# One game day = 6 real minutes; progression targets are in REAL days at
+# 1 hour of play per day, i.e. about 10 game days per real day:
+# motorisation on real day 4 (~game day 40), full automation on real
+# day 10 (~game day 100). At the draft income formulas the park earns
+# roughly 1,400 coins on day 1 growing with reputation, so the base
+# implementation prices (motor 4,000 etc.) would be reached in a few
+# game days. Major purchase prices therefore keep the implementation
+# values as their base and multiply by PACE_PRICE_MULT; reputation
+# gain keeps the draft formula shape scaled by REP_PACE. See
+# files/pace-simulation-2026-12-16.md for the measured simulation.
+const PACE_PRICE_MULT := 17
+const REP_PACE := 0.15
+func _pace_price(base: int) -> int:
+	return base * PACE_PRICE_MULT
+func _prefab_price(lv: int) -> int:
+	return _pace_price(PREFAB_PRICES[clampi(lv, 0, 5)])
+func _decor_lv_price(slot: int) -> int:
+	return _pace_price(DECOR_LV_PRICES[clampi(c_decor_lv[slot], 0, 2)])
+func _second_coaster_cost() -> int:
+	return _pace_price(_second_coaster_cost())
 var avatar: Dictionary = {}
 var crank_node: Node3D
 var pedal_nodes: Array[Node3D] = []
@@ -3564,28 +3609,34 @@ func _apply_upgrades_visual() -> void:
 	for cover in gate_covers:
 		cover.visible = not up_extra_car
 	if shop_price_label:
-		shop_price_label.text = "グッズ %d / 写真 %d" % [goods_price, photo_price]
+		shop_price_label.text = "%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]]
 	if shop2_price_label and is_instance_valid(shop2_price_label):
-		shop2_price_label.text = "グッズ %d / 写真 %d" % [goods_price, photo_price]
+		shop2_price_label.text = "%s %d / 写真 %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]]
 	_update_train_transform()
 
 func _upgrade_defs() -> Array:
 	return [
-		{"id": "motor", "name": _t("モーター化", "Motorised lift"), "price": 4000, "owned": up_motor,
+		{"id": "motor", "name": _t("モーター化", "Motorised lift"), "price": _pace_price(4000), "owned": up_motor,
 			"desc": _t("坂は自動で登る。自転車漕ぎが不要になる", "The lift climbs automatically; no more pedalling")},
-		{"id": "auto_dispatch", "name": _t("自動発車", "Auto dispatch"), "price": 4500, "owned": up_auto_dispatch,
+		{"id": "auto_dispatch", "name": _t("自動発車", "Auto dispatch"), "price": _pace_price(4500), "owned": up_auto_dispatch,
 			"desc": _t("安全バー確認後に自動で合図→発車する", "Signals and dispatches automatically after the bar check")},
-		{"id": "auto_bar", "name": _t("自動バー確認", "Auto bar check"), "price": 6000, "owned": up_auto_bar,
+		{"id": "auto_bar", "name": _t("自動バー確認", "Auto bar check"), "price": _pace_price(6000), "owned": up_auto_bar,
 			"desc": _t("ゲートを閉めると全席を自動確認（完全自動化）", "Checks every bar when the gate closes (full automation)")},
-		{"id": "extra_car", "name": _t("車両増結", "Extra cars"), "price": 4000, "owned": up_extra_car,
+		{"id": "extra_car", "name": _t("車両増結", "Extra cars"), "price": _pace_price(4000), "owned": up_extra_car,
 			"desc": _t("8席→12席。1回で乗れる人数が増える", "8 to 12 seats per dispatch")},
-		{"id": "second_train", "name": _t("2編成化", "Second train"), "price": 8000, "owned": up_second_train,
+		{"id": "second_train", "name": _t("2編成化", "Second train"), "price": _pace_price(8000), "owned": up_second_train,
 			"desc": _t("2編成目が自動運行し、輸送力が大きく上がる", "A second train runs automatically, boosting capacity")},
 		{"id": "attract", "name": _t("集客アップ Lv%d", "Attraction Lv%d") % mini(3, up_attract_lv + 1),
-			"price": [2000, 5000, 10000][mini(2, up_attract_lv)], "owned": up_attract_lv >= 3,
+			"price": _pace_price([2000, 5000, 10000][mini(2, up_attract_lv)]), "owned": up_attract_lv >= 3,
 			"desc": _t("来客数 +10/+20/+35 パーセント（現在 Lv%d）", "Guests +10/+20/+35 percent (now Lv%d)") % up_attract_lv},
+		{"id": "speed", "name": _t("速度アップ Lv%d", "Speed up Lv%d") % mini(3, up_speed_lv + 1),
+			"price": _pace_price([3000, 6000, 12000][mini(2, up_speed_lv)]), "owned": up_speed_lv >= 3,
+			"desc": _t("走行速度 +10/+20/+35 パーセント、満足度も上がる（現在 Lv%d）", "Ride speed +10/+20/+35 percent, happier guests (now Lv%d)") % up_speed_lv},
+		{"id": "training", "name": _t("スタッフ研修 Lv%d", "Staff training Lv%d") % mini(3, up_training_lv + 1),
+			"price": _pace_price([2500, 5000, 10000][mini(2, up_training_lv)]), "owned": up_training_lv >= 3,
+			"desc": _t("全スタッフの対応力 +25/+50/+80 パーセント（現在 Lv%d）", "All staff effectiveness +25/+50/+80 percent (now Lv%d)") % up_training_lv},
 		{"id": "shop_up", "name": _t("物販効率アップ Lv%d", "Shop efficiency Lv%d") % mini(3, up_shop_lv + 1),
-			"price": [1500, 3000, 6000][mini(2, up_shop_lv)], "owned": up_shop_lv >= 3,
+			"price": _pace_price([1500, 3000, 6000][mini(2, up_shop_lv)]), "owned": up_shop_lv >= 3,
 			"desc": _t("物販収入 +15/+30/+50 パーセント（現在 Lv%d）", "Shop income +15/+30/+50 percent (now Lv%d)") % up_shop_lv},
 	]
 func _buy_upgrade(id: String) -> bool:
@@ -3612,6 +3663,8 @@ func _buy_upgrade(id: String) -> bool:
 				_reset_train2()
 			"attract": up_attract_lv = mini(3, up_attract_lv + 1)
 			"shop_up": up_shop_lv = mini(3, up_shop_lv + 1)
+			"speed": up_speed_lv = mini(3, up_speed_lv + 1)
+			"training": up_training_lv = mini(3, up_training_lv + 1)
 		_apply_upgrades_visual()
 		_play_sfx("purchase", -4.0)
 		_show_message(_t("%s を購入しました（-%d コイン）" % [d["name"], int(d["price"])],
@@ -3627,6 +3680,20 @@ func _attract_factor() -> float:
 
 func _shop_factor() -> float:
 	return [1.0, 1.15, 1.30, 1.50][up_shop_lv]
+
+func _speed_factor() -> float:
+	return [1.0, 1.10, 1.20, 1.35][up_speed_lv]
+
+func _training_factor() -> float:
+	return [1.0, 1.25, 1.50, 1.80][up_training_lv]
+
+func _staff_power(post: String) -> float:
+	# effective staff strength at a post, training included (batch 2)
+	return float(_staff_stars(post)) * _training_factor()
+
+func _goods_name(slot: int) -> String:
+	var g: Dictionary = GOODS_CATALOG[clampi(c_goods_item[slot], 0, GOODS_CATALOG.size() - 1)]
+	return _t(str(g["name"]), str(g["en"]))
 
 func _staff_at(post: String) -> Dictionary:
 	var best: Dictionary = {}
@@ -3840,11 +3907,70 @@ func _daily_wages() -> int:
 	return total
 
 # ---------- stage 2: complaints ----------
-func _fire_photo_flash() -> void:
+func _fire_photo_flash(slot := 0) -> void:
 	_play_sfx("photo", -7.0)
 	if photo_flash:
 		photo_flash.light_energy = 2.6
 		photo_flash_timer = 0.14
+	_capture_ride_photo(slot)
+
+func _capture_ride_photo(slot: int) -> void:
+	# Batch 2: keep the actual frame as the ride photo. Captured from
+	# the current view at the flash moment, downscaled to 640px wide.
+	if shot_mode > 0 or movie_mode:
+		return
+	var img := get_viewport().get_texture().get_image()
+	if img == null or img.is_empty():
+		return
+	if img.get_width() > 640:
+		img.resize(640, int(640.0 * float(img.get_height()) / float(img.get_width())))
+	last_photo_tex = ImageTexture.create_from_image(img)
+	last_photo_slot = slot
+
+func _on_photo_sold(slot: int, buyers: int) -> void:
+	# a guest bought the photo at the exit shop: show it and save a copy
+	if last_photo_tex == null or last_photo_slot != slot:
+		return
+	_save_ride_photo()
+	if photo_panel and not movie_mode:
+		photo_rect.texture = last_photo_tex
+		photo_label.text = _t("ライド写真（%s）%d人が購入・保存しました" % [c_name[slot], buyers],
+			"Ride photo (%s): bought by %d, saved" % [c_name[slot], buyers])
+		photo_panel.visible = true
+		photo_panel_timer = 12.0
+
+func _save_ride_photo() -> String:
+	# user://photos/ride-<day>-<n>.png, latest 20 kept (capacity guard)
+	if last_photo_tex == null:
+		return ""
+	DirAccess.make_dir_recursive_absolute("user://photos")
+	var stamp := "%d" % int(Time.get_unix_time_from_system())
+	var path := "user://photos/ride-day%d-%s.png" % [day, stamp]
+	var img := last_photo_tex.get_image()
+	if img == null or img.save_png(path) != OK:
+		return ""
+	photos_saved += 1
+	var dir := DirAccess.open("user://photos")
+	if dir:
+		var files: Array = []
+		for f in dir.get_files():
+			if f.ends_with(".png"):
+				files.append(f)
+		files.sort()
+		while files.size() > 20:
+			DirAccess.remove_absolute("user://photos/" + str(files[0]))
+			files.remove_at(0)
+	return path
+
+func _saved_photo_count() -> int:
+	var dir := DirAccess.open("user://photos")
+	if dir == null:
+		return 0
+	var n := 0
+	for f in dir.get_files():
+		if f.ends_with(".png"):
+			n += 1
+	return n
 
 func _complaint_kinds() -> Array:
 	var kinds: Array = []
@@ -3868,25 +3994,31 @@ func _trigger_complaint() -> bool:
 	var pick: Array = kinds[rng.randi_range(0, kinds.size() - 1)]
 	day_complaints += 1
 	complaints_seen += 1
-	# complaint staff handle it on the spot (the very first one is guided
-	# manually so the player learns the ropes)
+	# Batch 2 guided introduction: the first three complaints are always
+	# handled by the player with on-screen guidance (semi-forced tutorial);
+	# complaint staff only auto-handle from the fourth one on.
 	var stars := _staff_stars("complaint")
-	if stars > 0 and complaints_seen > 1 and rng.randf() < 0.30 + 0.20 * float(stars):
+	if stars > 0 and complaints_seen > 3 and rng.randf() < clampf(0.30 + 0.20 * _staff_power("complaint"), 0.0, 0.95):
 		day_complaints_resolved += 1
 		_add_rep(2.0)
 		_play_sfx("bar_all", -10.0)
 		_show_message(_t("クレーム対応スタッフが解決しました %s（評判 +2 pt）" % pick[1],
 			"Complaint staff resolved it %s (rep +2 pt)" % pick[1]))
 		return true
-	complaint = {"kind": pick[0], "text": pick[1], "timer": 45.0,
-		"first": complaints_seen == 1}
+	# guided ones get more time; the very first never expires unanswered
+	var guided := complaints_seen <= 3
+	complaint = {"kind": pick[0], "text": pick[1],
+		"timer": 9999.0 if complaints_seen == 1 else (90.0 if guided else 45.0),
+		"first": complaints_seen == 1, "guided": guided, "seen": complaints_seen}
 	if mouse_captured and shot_mode == 0 and not autotest:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		mouse_captured = false
 	_refresh_complaint_panel()
 	_play_sfx("complaint", -6.0)
-	_show_message(_t("クレームが発生しました。対応を選んでください（1/2/3キー）",
-		"A complaint came in. Choose a response (keys 1/2/3)"))
+	_show_message(_t("クレームが発生しました。対応を選んでください（1/2/3キー）" if not guided
+		else "クレーム対応の練習です。右のカードで対応を選んでください（1/2/3キー）",
+		"A complaint came in. Choose a response (keys 1/2/3)" if not guided
+		else "Complaint practice: choose a response on the card (keys 1/2/3)"))
 	return true
 
 func _resolve_complaint(choice: int) -> bool:
@@ -3907,7 +4039,7 @@ func _resolve_complaint(choice: int) -> bool:
 			_show_message(_t("返金して謝罪しました（-%d コイン、評判 +5 pt）" % refund,
 				"Refunded and apologised (-%d coins, rep +5 pt)" % refund))
 		2:
-			var ok := rng.randf() < 0.55 + 0.10 * float(_staff_stars("complaint"))
+			var ok := rng.randf() < clampf(0.55 + 0.10 * _staff_power("complaint"), 0.0, 0.95)
 			if ok:
 				day_complaints_resolved += 1
 				_add_rep(4.0)
@@ -4095,7 +4227,7 @@ func _update_train2(delta: float) -> void:
 		target_v = 3.2
 	else:
 		var h := _sample(train2_s).y
-		target_v = sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(0) + 0.2 - h) + 9.0))
+		target_v = sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(0) + 0.2 - h) + 9.0)) * _speed_factor()
 	var dist_station := _dist_ahead(train2_s, station_s)
 	var want_stop := phase == Phase.OPEN and (not train2_riders.is_empty()
 		or not closing)
@@ -4120,7 +4252,7 @@ func _update_train2(delta: float) -> void:
 	if not train2_photo_taken and not train2_riders.is_empty() \
 			and travelled2 > track_length * 0.52 and travelled2 < track_length * 0.62:
 		train2_photo_taken = true
-		_fire_photo_flash()
+		_fire_photo_flash(0)
 	train2_s = fmod(train2_s + train2_v * delta, track_length)
 	_place_train(train2_cars, train2_s)
 
@@ -4777,7 +4909,7 @@ func _spawn_guest(at_slot: bool, group_id: int, force_slot := -1,
 	# so a group waits, boards and gives up together
 	var q := _queue_of(slot)
 	g["patience"] = group_patience if group_patience > 0.0 else \
-		rng.randf_range(150.0, 280.0) * (1.0 + 0.28 * float(_staff_stars("guide")))
+		rng.randf_range(150.0, 280.0) * (1.0 + 0.28 * _staff_power("guide"))
 	g["group"] = group_id
 	if group_priority >= 0:
 		g["priority"] = group_priority == 1
@@ -4819,7 +4951,7 @@ func _spawn_burst(n: int, at_slot: bool) -> void:
 		var gsize := mini(left, rng.randi_range(1, 4))
 		var gid := rng.randi_range(0, 100000)
 		var patience := rng.randf_range(150.0, 280.0) \
-			* (1.0 + 0.28 * float(_staff_stars("guide")))
+			* (1.0 + 0.28 * _staff_power("guide"))
 		var qlen := queue.size() + queue2.size()
 		var prio_rate := 0.12 + minf(0.10, float(qlen) * 0.004)
 		var prio := 1 if priority_enabled and (force_priority_next or rng.randf() < prio_rate) else 0
@@ -5474,7 +5606,7 @@ func _buy_decor_lv(slot: int) -> bool:
 		_play_sfx("denied", -12.0)
 		_show_message(_t("装飾レベルは最大です", "Decoration level is already max"))
 		return false
-	var price: int = DECOR_LV_PRICES[c_decor_lv[slot]]
+	var price: int = _decor_lv_price(slot)
 	if coins < price:
 		_play_sfx("denied", -12.0)
 		_show_message(_t("コインが足りません（必要 %d）" % price,
@@ -5494,7 +5626,7 @@ func _buy_decor_lv(slot: int) -> bool:
 func _prefab_net_price(slot: int, lv: int) -> int:
 	# trade-in: the old coaster is sold back at 50% of its build cost
 	var refund: int = c_cost[slot] / 2 if c_lv[slot] > 0 else 0
-	return PREFAB_PRICES[lv] - refund
+	return _prefab_price(lv) - refund
 
 func _prefab_rep_required(lv: int) -> int:
 	# prefab LvN (and its gimmicks, which are built in) needs reputation
@@ -5533,7 +5665,7 @@ func _buy_prefab(slot: int, lv: int, force := false) -> bool:
 	coins -= net
 	var was_built: bool = c_lv[slot] > 0
 	c_lv[slot] = lv
-	c_cost[slot] = PREFAB_PRICES[lv]
+	c_cost[slot] = _prefab_price(lv)
 	if slot == 0:
 		custom_active = false
 	else:
@@ -5718,7 +5850,7 @@ func _apply_stage3() -> void:
 	_refresh_name_signs()
 	_apply_car_colors()
 	if shop2_price_label and is_instance_valid(shop2_price_label):
-		shop2_price_label.text = "グッズ %d / 写真 %d" % [goods_price, photo_price]
+		shop2_price_label.text = "%s %d / 写真 %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]]
 
 func _c2_gate_leaf(hinge: Vector3, dir_sign: float, side: float) -> void:
 	var pivot := Node3D.new()
@@ -5883,7 +6015,7 @@ func _build_c2() -> void:
 	_sign_board(c2_root, sp + Vector3(3.42, 3.32, 0), 4.3, 0.92, PI / 2)
 	_carved_text(c2_root, sp + Vector3(3.53, 3.32, 0), "探検用品店", 0.66, PI / 2)
 	shop2_price_label = label3d(c2_root, Vector3(-13.75, 2.25, 15.8) + off,
-		"グッズ %d / 写真 %d" % [goods_price, photo_price], 56, Color(0.99, 0.93, 0.72), PI / 2)
+		"%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]], 56, Color(0.99, 0.93, 0.72), PI / 2)
 	_lantern_post(Vector3(-13.1, 0, 15.8) + off, 2.6, c2_root)
 	# a few ruins inside the new loop so it reads as the same park
 	_statue(Vector3(7.0, 0, -6.2) + off, -0.15, 1.05, c2_root)
@@ -5962,7 +6094,7 @@ func _c2_start_alight() -> void:
 		_reset_bar(b)
 	var sat := _ride_satisfaction(c2_riders, 0, 0.0, c2_priority_count, 1)
 	_award_ride(c2_riders, sat, 1)
-	_merch_roll(c2_riders, c2_photo_taken)
+	_merch_roll(c2_riders, c2_photo_taken, 1)
 	c2_gate_target_alight = 1.0
 	c2_dwell = "alight"
 	c2_timer = 0.0
@@ -6055,7 +6187,7 @@ func _update_c2(delta: float) -> void:
 		target_v = 3.2
 	else:
 		var h := _sample_c(curve2, track2_length, c2_s).y
-		target_v = sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(1) + 0.2 - h) + 9.0))
+		target_v = sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(1) + 0.2 - h) + 9.0)) * _speed_factor()
 	var dist_station := fmod(station2_s - c2_s + track2_length, track2_length)
 	if dist_station < 20.0 and travelled2 > lift_b:
 		target_v = minf(target_v, maxf(0.0, (dist_station - 0.15) * 0.38))
@@ -6080,12 +6212,12 @@ func _update_c2(delta: float) -> void:
 	if not c2_photo_taken and not c2_riders.is_empty() \
 			and travelled2 > track2_length * 0.52 and travelled2 < track2_length * 0.62:
 		c2_photo_taken = true
-		_fire_photo_flash()
+		_fire_photo_flash(1)
 	c2_s = fmod(c2_s + c2_v * delta, track2_length)
 	_place_c2_train()
 
 # ----- custom course editor -----
-const SECOND_COASTER_COST := 4500  # initial custom build (= prefab Lv1 price)
+const SECOND_COASTER_COST := 4500  # base price; charged x PACE_PRICE_MULT
 
 func _editor_pts() -> Array:
 	return custom2_pts if editor_slot == 1 else custom_pts
@@ -6108,10 +6240,10 @@ func _editor_open(slot := 0) -> bool:
 			_show_message(_t("2台目は1台目の完全自動化（モーター＋自動発車＋自動バー確認）後に建設できます",
 				"Coaster 2 needs coaster 1 fully automated first"))
 			return false
-		if coins < SECOND_COASTER_COST:
+		if coins < _second_coaster_cost():
 			_play_sfx("denied", -12.0)
-			_show_message(_t("2台目の建設には %d コイン必要です" % SECOND_COASTER_COST,
-				"Building coaster 2 needs %d coins" % SECOND_COASTER_COST))
+			_show_message(_t("2台目の建設には %d コイン必要です" % _second_coaster_cost(),
+				"Building coaster 2 needs %d coins" % _second_coaster_cost()))
 			return false
 	editor_slot = slot
 	editor_backup_pts = _editor_pts().duplicate()
@@ -6137,15 +6269,15 @@ func _editor_close(apply: bool) -> void:
 		build_ghost.visible = false
 	if apply:
 		if slot == 1 and c_lv[1] <= 0:
-			coins -= SECOND_COASTER_COST
+			coins -= _second_coaster_cost()
 			c_lv[1] = 1
-			c_cost[1] = SECOND_COASTER_COST
+			c_cost[1] = _second_coaster_cost()
 			custom2_active = true
 			_build_c2()
 			_reset_c2()
 			_play_sfx("purchase", -3.0)
-			_show_message(_t("2台目を自作コースで建設しました（-%d コイン）。次の日から営業できます" % SECOND_COASTER_COST,
-				"Coaster 2 built as a custom course (-%d coins); it runs from tomorrow" % SECOND_COASTER_COST))
+			_show_message(_t("2台目を自作コースで建設しました（-%d コイン）。次の日から営業できます" % _second_coaster_cost(),
+				"Coaster 2 built as a custom course (-%d coins); it runs from tomorrow" % _second_coaster_cost()))
 		elif slot == 1:
 			custom2_active = true
 			_build_c2()
@@ -6298,8 +6430,8 @@ func _ov_editor() -> void:
 	_ov_label(_t("自作コースエディタ（%d台目）" % (editor_slot + 1),
 		"Custom course editor (coaster %d)" % (editor_slot + 1)), 19)
 	if editor_slot == 1 and c_lv[1] <= 0:
-		_ov_label(_t("2台目は自作コースから始まります。適用すると建設費 %d コインで建設されます。" % SECOND_COASTER_COST,
-			"Coaster 2 starts custom. Applying builds it for %d coins." % SECOND_COASTER_COST),
+		_ov_label(_t("2台目は自作コースから始まります。適用すると建設費 %d コインで建設されます。" % _second_coaster_cost(),
+			"Coaster 2 starts custom. Applying builds it for %d coins." % _second_coaster_cost()),
 			13, Color(0.42, 0.38, 0.32))
 	_ov_label(_t("左の画面をクリック／タップすると選択中の制御点がそこへ移動します。"
 		+ "WASDでカメラ移動、ホイール／ピンチで拡大。駅の直線は固定です。"
@@ -7678,6 +7810,44 @@ func _build_hud() -> void:
 	guide_box = VBoxContainer.new()
 	guide_box.add_theme_constant_override("separation", 8)
 	guide_panel.add_child(guide_box)
+	# ride-photo card (batch 2): the actual captured photo, shown at the
+	# exit shop when a guest buys it; bottom-right, auto-hides
+	photo_panel = PanelContainer.new()
+	photo_panel.anchor_left = 1.0
+	photo_panel.anchor_right = 1.0
+	photo_panel.anchor_top = 1.0
+	photo_panel.anchor_bottom = 1.0
+	photo_panel.offset_left = -372
+	photo_panel.offset_right = -18
+	photo_panel.offset_top = -292
+	photo_panel.offset_bottom = -18
+	photo_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var psb := StyleBoxFlat.new()
+	psb.bg_color = Color(0.99, 0.97, 0.92, 0.97)
+	psb.border_color = Color(0.45, 0.34, 0.20)
+	psb.set_border_width_all(2)
+	psb.set_corner_radius_all(10)
+	psb.content_margin_left = 12
+	psb.content_margin_right = 12
+	psb.content_margin_top = 10
+	psb.content_margin_bottom = 10
+	photo_panel.add_theme_stylebox_override("panel", psb)
+	photo_panel.visible = false
+	layer.add_child(photo_panel)
+	var photo_box := VBoxContainer.new()
+	photo_box.add_theme_constant_override("separation", 6)
+	photo_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	photo_panel.add_child(photo_box)
+	photo_rect = TextureRect.new()
+	photo_rect.custom_minimum_size = Vector2(330, 186)
+	photo_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	photo_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	photo_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	photo_box.add_child(photo_rect)
+	photo_label = _hud_label(photo_box, "", 14)
+	photo_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	photo_label.add_theme_color_override("font_color", Color(0.16, 0.13, 0.10))
+	photo_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	# first-day tutorial guide card (top-left)
 	tutorial_panel = PanelContainer.new()
 	tutorial_panel.offset_left = 14
@@ -8140,8 +8310,19 @@ func _refresh_complaint_panel() -> void:
 	complaint_panel.visible = not complaint.is_empty() and not movie_mode
 	if complaint.is_empty():
 		return
-	_ov_label(_t("クレーム対応", "Guest complaint"), 21, Color(0.55, 0.22, 0.14), complaint_box)
+	var guided: bool = bool(complaint.get("guided", false))
+	_ov_label(_t("クレーム対応（練習 %d/3）" % int(complaint.get("seen", 1)) if guided else "クレーム対応",
+		"Guest complaint (practice %d/3)" % int(complaint.get("seen", 1)) if guided else "Guest complaint"),
+		21, Color(0.55, 0.22, 0.14), complaint_box)
 	_ov_label(str(complaint["text"]), 16, Color(0.16, 0.13, 0.10), complaint_box)
+	if guided:
+		_ov_label(_t("お客さんが困っています。下の3つから対応を選んでください。"
+			+ "うまく対応すると評判の星（pt）が上がり、放置すると下がります。"
+			+ ("この1件目は時間切れになりません。" if bool(complaint.get("first", false)) else "制限時間は90秒です。"),
+			"A guest needs help. Pick one of the three responses below. "
+			+ "Good handling raises your reputation stars (pt); ignoring it lowers them. "
+			+ ("This first one never expires." if bool(complaint.get("first", false)) else "You have 90 seconds.")),
+			13, Color(0.42, 0.34, 0.24), complaint_box)
 	if bool(complaint.get("first", false)):
 		_ov_label(_t("対応のしかた：下のボタンか 1 / 2 / 3 キーで選んでください。"
 			+ "返金はコインがかかりますが、評判の上がり方は一番大きいです。"
@@ -8151,8 +8332,10 @@ func _refresh_complaint_panel() -> void:
 			+ "Ignoring it lowers satisfaction."), 13, Color(0.42, 0.34, 0.24), complaint_box)
 	_make_button(complaint_box, _t("1. 丁寧に謝罪する（評判 +2）", "1. Apologise politely (rep +2)"),
 		func() -> void: _resolve_complaint(0), false, 40, 16)
-	_make_button(complaint_box, _t("2. 返金して謝罪する（-%d コイン、評判 +5）" % (ticket_price * 2),
-		"2. Refund and apologise (-%d coins, rep +5)" % (ticket_price * 2)),
+	_make_button(complaint_box, _t("2. 返金して謝罪する（-%d コイン、評判 +5）%s" % [ticket_price * 2,
+			"★おすすめ" if guided else ""],
+		"2. Refund and apologise (-%d coins, rep +5)%s" % [ticket_price * 2,
+			" *recommended" if guided else ""]),
 		func() -> void: _resolve_complaint(1), false, 40, 16)
 	_make_button(complaint_box, _t("3. 理由を説明する（納得すれば評判 +4）",
 		"3. Explain the reason (rep +4 if convinced)"),
@@ -8349,16 +8532,38 @@ func _ov_mgmt_prices() -> void:
 			priority_enabled = not priority_enabled
 			_save_game()
 			_refresh_overlay())
-	_ov_price_stepper(_t("グッズ価格（探検用品店）", "Goods price (expedition shop)"), goods_price,
-		func(v: int) -> void: _set_goods_price(v))
+	# per-coaster merchandise (batch 2): each exit shop has its own
+	# goods item and prices
+	for slot in 2:
+		if c_lv[slot] <= 0:
+			continue
+		var captured := slot
+		_ov_label(_t("物販（%s の出口店）" % c_name[slot], "Shop (%s exit)" % c_name[slot]), 16)
+		_ov_button(_t("グッズ商品：%s（押すと次の商品）" % _goods_name(slot),
+			"Goods item: %s (press for next)" % _goods_name(slot)),
+			func() -> void: _set_goods_item(captured, (c_goods_item[captured] + 1) % GOODS_CATALOG.size()))
+		_ov_price_stepper(_t("グッズ価格（%s）" % _goods_name(slot),
+			"Goods price (%s)" % _goods_name(slot)), c_goods_price[slot],
+			func(v: int) -> void: _set_goods_price_of(captured, v))
+		_ov_price_stepper(_t("ライド写真価格（%s）" % c_name[slot],
+			"Ride photo price (%s)" % c_name[slot]), c_photo_price[slot],
+			func(v: int) -> void: _set_photo_price_of(captured, v))
 	_ov_label(_t("安いほど買う人が増えます。物販効率 Lv%d で収入 +%d パーセント。" % [
-			up_shop_lv, int(round((_shop_factor() - 1.0) * 100.0))],
+		up_shop_lv, int(round((_shop_factor() - 1.0) * 100.0))],
 		"Cheaper means more buyers. Shop efficiency Lv%d gives +%d percent income." % [
-			up_shop_lv, int(round((_shop_factor() - 1.0) * 100.0))]), 13, Color(0.42, 0.38, 0.32))
-	_ov_price_stepper(_t("ライド写真価格", "Ride photo price"), photo_price,
-		func(v: int) -> void: _set_photo_price(v))
-	_ov_label(_t("走行中に撮影し、出口の探検用品店で販売します。",
-		"Taken during the ride and sold at the exit shop."), 13, Color(0.42, 0.38, 0.32))
+		up_shop_lv, int(round((_shop_factor() - 1.0) * 100.0))]), 13, Color(0.42, 0.38, 0.32))
+	_ov_label(_t("ライド写真は走行中に撮影し、出口店で表示・販売します。購入された写真は保存されます（保存済み %d 枚、最新20枚まで）。" % _saved_photo_count(),
+		"Ride photos are taken during the ride, shown and sold at the exit shop. Bought photos are saved (%d saved, latest 20 kept)." % _saved_photo_count()),
+		13, Color(0.42, 0.38, 0.32))
+	if last_photo_tex:
+		var thumb := TextureRect.new()
+		thumb.texture = last_photo_tex
+		thumb.custom_minimum_size = Vector2(320, 180)
+		thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		overlay_box.add_child(thumb)
+		_ov_label(_t("最新のライド写真（%s）" % c_name[last_photo_slot],
+			"Latest ride photo (%s)" % c_name[last_photo_slot]), 13, Color(0.42, 0.38, 0.32))
 	_ov_settings()
 	_ov_closing_checks()
 
@@ -8523,7 +8728,7 @@ func _ov_mgmt_decor() -> void:
 			_ov_button(_t("%d台目 装飾 Lv3（最大）" % (slot + 1), "Coaster %d decor Lv3 (max)" % (slot + 1)),
 				func() -> void: pass, true)
 		else:
-			var price: int = DECOR_LV_PRICES[c_decor_lv[slot]]
+			var price: int = _decor_lv_price(slot)
 			_ov_button(_t("%d台目 装飾 Lv%d へ（%d コイン）" % [slot + 1, c_decor_lv[slot] + 1, price],
 				"Coaster %d decor to Lv%d (%d coins)" % [slot + 1, c_decor_lv[slot] + 1, price]),
 				func() -> void: _buy_decor_lv(captured), coins < price)
@@ -8554,9 +8759,9 @@ func _ov_coaster_slot(slot: int) -> void:
 				"Coaster 1 is fully automated. Coaster 2 starts custom, so it can be built once custom courses unlock at reputation Lv6 (now Lv%d)." % unlocked_lv),
 				13, Color(0.42, 0.38, 0.32))
 		else:
-			_ov_button(_t("2台目を自作コースで建設する（エディタ・%d コイン）" % SECOND_COASTER_COST,
-				"Build coaster 2 as a custom course (editor, %d coins)" % SECOND_COASTER_COST),
-				func() -> void: _editor_open(1), coins < SECOND_COASTER_COST)
+			_ov_button(_t("2台目を自作コースで建設する（エディタ・%d コイン）" % _second_coaster_cost(),
+				"Build coaster 2 as a custom course (editor, %d coins)" % _second_coaster_cost()),
+				func() -> void: _editor_open(1), coins < _second_coaster_cost())
 	# prefab purchase / rebuild buttons
 	for lv in range(1, 6):
 		var captured_lv:= lv
@@ -8675,8 +8880,10 @@ func _gimmick_count(slot: int) -> int:
 	return PREFAB_GIMMICKS[clampi(c_lv[slot], 0, 5)].size()
 
 func _standard_price_of(slot: int) -> int:
-	# 20 + reputation Lv x 10 + gimmicks x 5 + prefab level bonus
-	return 20 + _rep_lv_disp() * 10 + _gimmick_count(slot) * 5 + maxi(0, c_lv[slot] - 1) * 8
+	# draft formula (batch 2): 20 + reputation Lv x 10 + gimmicks x 5.
+	# The old prefab-level bonus is gone; prefab levels raise the
+	# standard fare through their gimmicks and reputation instead.
+	return 20 + _rep_lv_disp() * 10 + _gimmick_count(slot) * 5
 
 func _standard_price() -> int:
 	return _standard_price_of(0)
@@ -8693,8 +8900,16 @@ func _price_label() -> String:
 	return _price_label_of(0)
 
 func _price_factor_of(slot: int) -> float:
+	# draft anchors (batch 2): fare at 0.7x standard -> visitors +20%,
+	# at 1.5x standard -> visitors -20%, linear between the anchors.
 	var ratio := float(c_price[slot]) / float(_standard_price_of(slot))
-	return clampf(1.0 + (1.0 - ratio) * 0.5, 0.70, 1.30)
+	if ratio <= 0.7:
+		return 1.20
+	if ratio >= 1.5:
+		return 0.80
+	if ratio < 1.0:
+		return 1.0 + (1.0 - ratio) / 0.3 * 0.20
+	return 1.0 - (ratio - 1.0) / 0.5 * 0.20
 
 func _price_factor() -> float:
 	if c_lv[1] > 0:
@@ -8725,9 +8940,28 @@ func _set_price_of(slot: int, v: int) -> bool:
 	return true
 
 func _set_goods_price(v: int) -> bool:
+	return _set_goods_price_of(0, v)
+
+func _set_goods_price_of(slot: int, v: int) -> bool:
 	if _price_change_blocked():
 		return false
-	goods_price = clampi(v, 5, 150)
+	c_goods_price[slot] = clampi(v, 5, 150)
+	if slot == 0:
+		goods_price = c_goods_price[0]
+	_apply_upgrades_visual()
+	if phase == Phase.SUMMARY or phase == Phase.MANAGEMENT:
+		_save_game()
+	_refresh_overlay()
+	return true
+
+func _set_goods_item(slot: int, idx: int) -> bool:
+	# switching the goods item also resets its price to the item base
+	if _price_change_blocked():
+		return false
+	c_goods_item[slot] = clampi(idx, 0, GOODS_CATALOG.size() - 1)
+	c_goods_price[slot] = int(GOODS_CATALOG[c_goods_item[slot]]["base"])
+	if slot == 0:
+		goods_price = c_goods_price[0]
 	_apply_upgrades_visual()
 	if phase == Phase.SUMMARY or phase == Phase.MANAGEMENT:
 		_save_game()
@@ -8735,9 +8969,14 @@ func _set_goods_price(v: int) -> bool:
 	return true
 
 func _set_photo_price(v: int) -> bool:
+	return _set_photo_price_of(0, v)
+
+func _set_photo_price_of(slot: int, v: int) -> bool:
 	if _price_change_blocked():
 		return false
-	photo_price = clampi(v, 5, 150)
+	c_photo_price[slot] = clampi(v, 5, 150)
+	if slot == 0:
+		photo_price = c_photo_price[0]
 	_apply_upgrades_visual()
 	if phase == Phase.SUMMARY or phase == Phase.MANAGEMENT:
 		_save_game()
@@ -9045,6 +9284,7 @@ func _close_day() -> void:
 	if not complaint.is_empty():
 		complaint = {}
 		_refresh_complaint_panel()
+	_award_daily_rep()
 	# staff wages are collected at closing (the only running cost)
 	if not day_wages_charged:
 		day_wages_charged = true
@@ -9102,8 +9342,15 @@ func _request_newgame() -> void:
 	up_second_train = false
 	up_attract_lv = 0
 	up_shop_lv = 0
+	up_speed_lv = 0
+	up_training_lv = 0
 	goods_price = 20
 	photo_price = 25
+	c_goods_item = [0, 3]
+	c_goods_price = [20, 45]
+	c_photo_price = [25, 25]
+	last_photo_tex = null
+	photos_saved = 0
 	priority_enabled = true
 	staff = []
 	candidates = []
@@ -9116,7 +9363,7 @@ func _request_newgame() -> void:
 	c_color = [0, 2]
 	c_price = [30, 35]
 	c_decor_lv = [0, 0]
-	c_cost = [4500, 0]
+	c_cost = [76500, 0]
 	decor_items = []
 	mgmt_tab = 0
 	tutorial_done = false
@@ -9218,7 +9465,7 @@ func _save_game() -> void:
 		var pos: Vector3 = it["pos"]
 		decor_data.append({"type": it["type"], "x": pos.x, "z": pos.z, "rot": float(it["rot"])})
 	var data := {
-		"version": 5, "day": save_day, "coins": coins, "rep_pt": rep_pt,
+		"version": 6, "day": save_day, "coins": coins, "rep_pt": rep_pt,
 		"c_rep_pt": c_rep_pt,
 		"unlocked_lv": unlocked_lv, "ticket_price": ticket_price,
 		"custom_active": custom_active,
@@ -9228,8 +9475,12 @@ func _save_game() -> void:
 		"up_motor": up_motor, "up_auto_dispatch": up_auto_dispatch,
 		"up_auto_bar": up_auto_bar, "up_extra_car": up_extra_car,
 		"up_second_train": up_second_train, "up_attract_lv": up_attract_lv,
-		"up_shop_lv": up_shop_lv, "goods_price": goods_price,
-		"photo_price": photo_price, "priority_enabled": priority_enabled,
+		"up_shop_lv": up_shop_lv, "up_speed_lv": up_speed_lv,
+		"up_training_lv": up_training_lv, "goods_price": goods_price,
+		"photo_price": photo_price, "c_goods_item": c_goods_item,
+		"c_goods_price": c_goods_price, "c_photo_price": c_photo_price,
+		"photos_saved": photos_saved,
+		"priority_enabled": priority_enabled,
 		"staff": staff_data, "candidates": cand_data,
 		"candidate_day": candidate_day, "look_counter": look_counter,
 		"complaints_seen": complaints_seen,
@@ -9291,6 +9542,24 @@ func _load_game() -> void:
 	up_shop_lv = clampi(int(parsed.get("up_shop_lv", 0)), 0, 3)
 	goods_price = clampi(int(parsed.get("goods_price", 20)), 5, 150)
 	photo_price = clampi(int(parsed.get("photo_price", 25)), 5, 150)
+	# batch 2 (absent in v1-v5 saves): speed/training upgrades start at
+	# Lv0; per-coaster merchandise inherits the old shared prices on
+	# coaster 1 and defaults on coaster 2.
+	up_speed_lv = clampi(int(parsed.get("up_speed_lv", 0)), 0, 3)
+	up_training_lv = clampi(int(parsed.get("up_training_lv", 0)), 0, 3)
+	var gi_data: Array = parsed.get("c_goods_item", [0, 3])
+	var gp_data: Array = parsed.get("c_goods_price", [goods_price, 45])
+	var pp_data: Array = parsed.get("c_photo_price", [photo_price, 25])
+	for slot in 2:
+		if slot < gi_data.size():
+			c_goods_item[slot] = clampi(int(gi_data[slot]), 0, GOODS_CATALOG.size() - 1)
+		if slot < gp_data.size():
+			c_goods_price[slot] = clampi(int(gp_data[slot]), 5, 150)
+		if slot < pp_data.size():
+			c_photo_price[slot] = clampi(int(pp_data[slot]), 5, 150)
+	goods_price = c_goods_price[0]
+	photo_price = c_photo_price[0]
+	photos_saved = int(parsed.get("photos_saved", 0))
 	priority_enabled = bool(parsed.get("priority_enabled", true))
 	staff = []
 	for entry in parsed.get("staff", []):
@@ -9338,7 +9607,7 @@ func _load_game() -> void:
 	for slot in 2:
 		if slot < dlv_data.size():
 			c_decor_lv[slot] = clampi(int(dlv_data[slot]), 0, 3)
-	var cost_data: Array = parsed.get("c_cost", [4500, 0])
+	var cost_data: Array = parsed.get("c_cost", [76500, 0])
 	for slot in 2:
 		if slot < cost_data.size():
 			c_cost[slot] = maxi(0, int(cost_data[slot]))
@@ -9399,26 +9668,34 @@ func _collect_fare(riders_list: Array, slot := 0) -> int:
 		_play_sfx("coin", -7.0)
 	return fare + surcharge
 
-func _merch_roll(riders_list: Array, photo_taken: bool) -> Array:
-	# riders stop at the expedition shop on the way out: goods + ride photo
+func _merch_roll(riders_list: Array, photo_taken: bool, slot := 0) -> Array:
+	# riders stop at that coaster's exit shop: its goods item + ride photo.
+	# Draft purchase rates: goods 30% of riders, photo 20% (22% with the
+	# flash photo), scaled by item popularity and price vs item base.
 	var goods_total := 0
 	var photo_total := 0
 	var buyers := 0
-	var shop_stars := _staff_stars("shop")
+	var photo_buyers := 0
+	var shop_power := _staff_power("shop")
+	var item: Dictionary = GOODS_CATALOG[clampi(c_goods_item[slot], 0, GOODS_CATALOG.size() - 1)]
+	var g_price: int = c_goods_price[slot]
+	var p_price: int = c_photo_price[slot]
 	for p in riders_list:
-		var goods_p := clampf(0.30 * pow(20.0 / float(maxi(5, goods_price)), 0.7)
-			+ 0.05 * float(shop_stars) + 0.02 * float(up_shop_lv), 0.02, 0.85)
+		var goods_p := clampf(0.30 * float(item["pop"])
+			* pow(float(item["base"]) / float(maxi(5, g_price)), 0.7)
+			+ 0.05 * shop_power + 0.02 * float(up_shop_lv), 0.02, 0.85)
 		var photo_p := clampf((0.22 if photo_taken else 0.04)
-			* pow(25.0 / float(maxi(5, photo_price)), 0.7)
-			+ 0.04 * float(shop_stars) + 0.02 * float(up_shop_lv), 0.0, 0.80)
+			* pow(25.0 / float(maxi(5, p_price)), 0.7)
+			+ 0.04 * shop_power + 0.02 * float(up_shop_lv), 0.0, 0.80)
 		var bought := false
 		if autotest_force_merch or rng.randf() < goods_p:
-			var gain := int(round(float(goods_price) * _shop_factor()))
+			var gain := int(round(float(g_price) * _shop_factor()))
 			goods_total += gain
 			bought = true
 		if autotest_force_merch or rng.randf() < photo_p:
-			var gain2 := int(round(float(photo_price) * _shop_factor()))
+			var gain2 := int(round(float(p_price) * _shop_factor()))
 			photo_total += gain2
+			photo_buyers += 1
 			bought = true
 		p["shop_stop"] = bought
 		p["shop_done"] = false
@@ -9431,7 +9708,9 @@ func _merch_roll(riders_list: Array, photo_taken: bool) -> Array:
 	if buyers > 0 and coin_cooldown <= 0.0:
 		coin_cooldown = 0.45
 		_play_sfx("coin", -8.0, 1.06)
-	return [goods_total, photo_total, buyers]
+	if photo_buyers > 0 and photo_taken:
+		_on_photo_sold(slot, photo_buyers)
+	return [goods_total, photo_total, buyers, photo_buyers]
 
 func _ride_satisfaction(riders_list: Array, stop_count: int, stop_seconds: float,
 		priority_count: int, slot := 0) -> float:
@@ -9443,18 +9722,18 @@ func _ride_satisfaction(riders_list: Array, stop_count: int, stop_seconds: float
 	var sat := 82.0 + clampf((1.0 - ratio) * 25.0, -15.0, 10.0)
 	# guide staff soften the wait; cleaning staff lift the whole impression
 	var wait_pen := clampf(wait_avg / 60.0 * 4.0, 0.0, 12.0)
-	wait_pen *= 1.0 - 0.12 * float(_staff_stars("guide"))
+	wait_pen *= clampf(1.0 - 0.12 * _staff_power("guide"), 0.3, 1.0)
 	sat -= wait_pen
 	var stop_pen := clampf(float(stop_count) * 6.0 + stop_seconds * 2.0, 0.0, 30.0)
 	if _staff_stars("maintenance") > 0:
 		stop_pen *= 0.5
 	sat -= stop_pen
-	sat += 2.0 * float(_staff_stars("cleaning"))
+	sat += 2.0 * _staff_power("cleaning")
 	if priority_count > 0 and priority_count < riders_list.size():
 		sat -= 1.5  # being overtaken stings, but only a little
 	sat += 2.0 if weather == "sunny" else (-4.0 if weather == "rain" else 0.0)
-	# prefab thrill + placed decorations + decoration level
-	sat += float(maxi(0, c_lv[slot] - 1)) * 3.0 + _decor_sat_bonus(slot)
+	# prefab thrill + placed decorations + decoration level + speed
+	sat += float(maxi(0, c_lv[slot] - 1)) * 3.0 + _decor_sat_bonus(slot) + 2.0 * float(up_speed_lv)
 	sat += rng.randf_range(-4.0, 4.0)
 	return clampf(sat, 10.0, 100.0)
 
@@ -9475,15 +9754,37 @@ func _add_rep(gain: float, slot := -1) -> bool:
 	return false
 
 func _award_ride(riders_list: Array, sat: float, slot := 0) -> float:
-	var mult := 1.2 if sat >= 80.0 else (0.6 if sat < 60.0 else 1.0)
-	mult *= 1.0 + _decor_sat_bonus(slot) * 0.012  # decorations feed reputation
-	var gain := float(riders_list.size()) * 0.95 * (sat / 100.0) * mult
+	# Batch 2: reputation is awarded once at closing by the draft daily
+	# formula (see _award_daily_rep); a ride only records satisfaction.
 	day_sat_sum += sat * float(riders_list.size())
 	day_sat_count += riders_list.size()
 	if sat >= 75.0 and riders_list.size() >= 4 and cheer_cooldown <= 0.0:
 		cheer_cooldown = 7.0
 		_play_sfx("cheer", -6.0)
-	_add_rep(gain, slot)
+	return 0.0
+
+func _daily_rep_gain() -> float:
+	# draft: visitors x 0.9, satisfaction >=80% -> x1.2, <60% -> x0.5,
+	# scaled by REP_PACE for the real-day progression pace (batch 2).
+	var sat := day_sat_sum / float(maxi(1, day_sat_count)) if day_sat_count > 0 else 0.0
+	sat = clampf(sat - day_sat_penalty, 0.0, 100.0)
+	var mult := 1.2 if sat >= 80.0 else (0.5 if sat < 60.0 else 1.0)
+	return float(spawned_visitors) * 0.9 * mult * REP_PACE
+
+func _award_daily_rep() -> float:
+	# split the daily gain between coasters by their rider share so the
+	# per-coaster points keep meaning; park total is the sum.
+	var gain := _daily_rep_gain()
+	if gain <= 0.0:
+		return 0.0
+	var riders2 := c2_day_riders
+	var riders1 := maxi(0, day_riders - riders2)
+	var total := riders1 + riders2
+	if total <= 0 or c_lv[1] <= 0:
+		_add_rep(gain, 0)
+	else:
+		_add_rep(gain * float(riders1) / float(total), 0)
+		_add_rep(gain * float(riders2) / float(total), 1)
 	return gain
 
 func _exit_waypoints(p: Dictionary) -> Array:
@@ -9639,7 +9940,7 @@ func _after_bar_checked() -> void:
 			_show_message(_t("全席確認OK。自動で合図→発車します",
 				"All bars OK. Auto signal, then dispatch"))
 		elif _staff_stars("operator") > 0:
-			auto_dispatch_timer = [3.5, 2.5, 1.5][_staff_stars("operator") - 1]
+			auto_dispatch_timer = [3.5, 2.5, 1.5][_staff_stars("operator") - 1] / _training_factor()
 			_show_message(_t("全席確認OK。オペレーターが合図→発車します",
 				"All bars OK. The operator will signal and dispatch"))
 		else:
@@ -9871,7 +10172,7 @@ func _process(delta: float) -> void:
 	if phase == Phase.OPEN and _staff_stars("guide") > 0 and shot_mode == 0:
 		guide_auto_timer -= delta
 		if guide_auto_timer <= 0.0:
-			guide_auto_timer = 0.8
+			guide_auto_timer = 0.8 / _training_factor()
 			_auto_guide_batch(0)
 	# people LOD: far guests stop casting shadows and hide small props
 	lod_timer -= delta
@@ -9950,7 +10251,7 @@ func _process(delta: float) -> void:
 	if state == State.BAR_CHECK and (up_auto_bar or _staff_stars("operator") > 0) and shot_mode == 0:
 		auto_bar_timer -= delta
 		if auto_bar_timer <= 0.0:
-			auto_bar_timer = 0.32 if up_auto_bar else [1.1, 0.85, 0.6][_staff_stars("operator") - 1]
+			auto_bar_timer = 0.32 if up_auto_bar else [1.1, 0.85, 0.6][_staff_stars("operator") - 1] / _training_factor()
 			for i in _active_bar_indices(bars):
 				if not bars[i]["checked"] and bars[i]["lowered"]:
 					_staff_check_bar(i)
@@ -9979,6 +10280,10 @@ func _process(delta: float) -> void:
 			var swing2 := amt2 * amt2 * (3.0 - 2.0 * amt2)
 			g["pivot"].rotation.y = g["sign"] * swing2 * 1.78
 	_update_staff_idle(Time.get_ticks_msec() / 1000.0)
+	if photo_panel_timer > 0.0:
+		photo_panel_timer -= delta
+		if photo_panel_timer <= 0.0 and photo_panel:
+			photo_panel.visible = false
 	if photo_flash and photo_flash.light_energy > 0.0:
 		photo_flash_timer -= delta
 		if photo_flash_timer <= 0.0:
@@ -10127,7 +10432,7 @@ func _update_train_step(delta: float) -> void:
 		return
 	if up_motor and travelled >= lift_a and travelled < lift_b:
 		# motorised lift: smooth automatic climb, no side camera, no mashing
-		var target_v := 2.5 + 0.15 * float(_staff_stars("maintenance"))
+		var target_v := (2.5 + 0.15 * _staff_power("maintenance")) * _speed_factor()
 		train_v = move_toward(train_v, target_v, delta * 2.2)
 		pedal_angle += train_v * delta * 2.4
 		_pose_avatar()  # spins the crank/drum; the avatar itself stays hidden
@@ -10159,10 +10464,10 @@ func _update_train_step(delta: float) -> void:
 			lift_stopped = false
 	elif travelled < lift_a:
 		# auto-run from the station to the foot of the slope
-		train_v = move_toward(train_v, 3.2, delta * 1.5)
+		train_v = move_toward(train_v, 3.2 * _speed_factor(), delta * 1.5)
 	else:
 		var h := _sample(train_s).y
-		var target_v := sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(0) + 0.2 - h) + 9.0))
+		var target_v := sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(0) + 0.2 - h) + 9.0)) * _speed_factor()
 		if remaining < 16.0:
 			target_v = minf(target_v, maxf(0.9, remaining * 0.30))
 		train_v = move_toward(train_v, target_v, delta * 4.5)
@@ -10175,7 +10480,7 @@ func _update_train_step(delta: float) -> void:
 	if not ride_photo_taken and not riders.is_empty() \
 			and travelled > track_length * 0.52 and travelled < track_length * 0.62:
 		ride_photo_taken = true
-		_fire_photo_flash()
+		_fire_photo_flash(0)
 	var step := train_v * delta
 	travelled += step
 	train_s = fmod(train_s + step, track_length)
@@ -10665,8 +10970,13 @@ func _setup_shot(n: int) -> void:
 	up_second_train = false
 	up_attract_lv = 0
 	up_shop_lv = 0
+	up_speed_lv = 0
+	up_training_lv = 0
 	goods_price = 20
 	photo_price = 25
+	c_goods_item = [0, 3]
+	c_goods_price = [20, 45]
+	c_photo_price = [25, 25]
 	priority_enabled = true
 	staff = []
 	candidates = []
@@ -10679,7 +10989,7 @@ func _setup_shot(n: int) -> void:
 	c_color = [0, 2]
 	c_price = [40, 35]
 	c_decor_lv = [0, 0]
-	c_cost = [4500, 0]
+	c_cost = [76500, 0]
 	decor_items = []
 	tutorial_done = true
 	tutorial_step = -1
@@ -11389,6 +11699,70 @@ func _setup_shot(n: int) -> void:
 			camera.rotation = Vector3(pitch, yaw, 0)
 			_show_message("園内を歩いて回れます（待ち列・出口店舗・2台目エリア）")
 			message_timer = 99.0
+		64:
+			# batch 2: per-coaster merchandise settings (prices tab)
+			day = 40
+			coins = 128400
+			rep_pt = 320.0
+			c_rep_pt = [240.0, 80.0]
+			c_lv = [3, 1]
+			c_goods_item = [2, 3]
+			c_goods_price = [60, 45]
+			c_photo_price = [25, 30]
+			phase = Phase.MANAGEMENT
+			mgmt_tab = 0
+			camera.global_position = Vector3(10.5, 3.6, 13.5)
+			camera.look_at(Vector3(-1.0, 1.3, 2.0))
+			_refresh_overlay()
+		65:
+			# batch 2: ride photo shown at the exit shop after purchase
+			_spawn_burst(10, true)
+			spawned_visitors = 30
+			state = State.WAIT_GATE
+			var splash := load("res://boot_splash.png") as Texture2D
+			if splash:
+				last_photo_tex = splash
+				last_photo_slot = 0
+				photo_rect.texture = splash
+				photo_label.text = _t("ライド写真（%s）3人が購入・保存しました" % c_name[0],
+					"Ride photo (%s): bought by 3, saved" % c_name[0])
+				photo_panel.visible = true
+				photo_panel_timer = 999.0
+			player_pos = Vector3(-9.5, 0, 20.5)
+			yaw = 0.35
+			pitch = -0.02
+			camera.global_position = player_pos + Vector3(0, 1.62, 0)
+			camera.rotation = Vector3(pitch, yaw, 0)
+		66:
+			# batch 2: upgrades incl. speed + staff training (pace prices)
+			day = 40
+			coins = 128400
+			rep_pt = 320.0
+			unlocked_lv = 5
+			up_motor = true
+			up_speed_lv = 1
+			up_training_lv = 1
+			_debug_add_staff("佐藤 葵", 2, "operator")
+			_debug_add_staff("鈴木 健", 1, "guide")
+			_apply_upgrades_visual()
+			_rebuild_staff_visuals()
+			phase = Phase.MANAGEMENT
+			mgmt_tab = 1
+			camera.global_position = Vector3(10.5, 3.6, 13.5)
+			camera.look_at(Vector3(-1.0, 1.3, 2.0))
+			_refresh_overlay()
+		67:
+			# batch 2: guided early complaint (practice card)
+			_spawn_burst(14, true)
+			spawned_visitors = 24
+			state = State.WAIT_GATE
+			complaints_seen = 0
+			_trigger_complaint()
+			player_pos = Vector3(8.5, 0, 18.5)
+			yaw = 0.45
+			pitch = -0.03
+			camera.global_position = player_pos + Vector3(0, 1.62, 0)
+			camera.rotation = Vector3(pitch, yaw, 0)
 		63:
 			# opening hours with no always-on status bar (objective only)
 			_spawn_burst(18, true)
@@ -11872,10 +12246,10 @@ func _run_autotest(delta: float) -> void:
 				if not autotest_saw_pedal or not autotest_saw_smooth or autotest_pedal_phase != 3:
 					_autotest_fail("pedal flow incomplete phase=%d" % autotest_pedal_phase)
 					return
-				if rep_pt <= 0.0 or float(c_rep_pt[0]) <= 0.0:
-					_autotest_fail("reputation did not accumulate rep=%f coaster=%f" % [rep_pt, float(c_rep_pt[0])])
+				if day_sat_count <= 0 or _daily_rep_gain() <= 0.0:
+					_autotest_fail("daily reputation gain not pending sat_count=%d gain=%f" % [day_sat_count, _daily_rep_gain()])
 					return
-				print("[autotest] arrived: rep net %.1f pt (total %.1f, coaster1 %.1f, Lv%d)" % [day_rep_gain, rep_pt, float(c_rep_pt[0]), _rep_lv_disp()])
+				print("[autotest] arrived: daily rep gain pending %.1f pt (awarded at closing)" % _daily_rep_gain())
 				_press_panel_button("gate_open")
 				autotest_step = 9
 		9:
@@ -11941,15 +12315,17 @@ func _run_autotest(delta: float) -> void:
 				if _buy_upgrade("motor"):
 					_autotest_fail("motor bought without enough coins=%d" % coins)
 					return
-				coins = 40000  # test grant
+				coins = 700000  # test grant (pace prices x17, batch 2)
 				rep_pt = 760.0
 				unlocked_lv = 5
 				for id in ["motor", "auto_dispatch", "auto_bar", "extra_car",
-						"second_train", "attract", "shop_up"]:
+						"second_train", "attract", "shop_up", "speed", "training"]:
 					if not _buy_upgrade(id):
 						_autotest_fail("buy failed id=%s coins=%d" % [id, coins])
 						return
-				if coins != 10000 or _capacity() != 12 or not up_motor:
+				if coins != 96500 or _capacity() != 12 or not up_motor \
+						or up_speed_lv != 1 or up_training_lv != 1 \
+						or _speed_factor() <= 1.0 or _training_factor() <= 1.0:
 					_autotest_fail("upgrade state wrong coins=%d cap=%d" % [coins, _capacity()])
 					return
 				_gen_candidates()
@@ -12008,7 +12384,7 @@ func _run_autotest(delta: float) -> void:
 				_open_park()
 				force_priority_next = true
 				_spawn_guest(false, 424242)
-				_spawn_burst(10, true)  # enough groups to fill 12 seats
+				_spawn_burst(16, true)  # enough groups to fill 12 seats (batch 2: rng stream shifted)
 				if queue.is_empty() or not queue[0]["priority"]:
 					_autotest_fail("priority guest not at queue front")
 					return
@@ -12050,6 +12426,11 @@ func _run_autotest(delta: float) -> void:
 				return
 			if complaint.is_empty() and day_complaints == 0:
 				_trigger_complaint()
+				if not bool(complaint.get("guided", false)) or float(complaint.get("timer", 0.0)) < 90.0:
+					_autotest_fail("first complaint not guided/no-expire guided=%s timer=%f" % [
+						str(complaint.get("guided", false)), float(complaint.get("timer", 0.0))])
+					return
+				print("[autotest] early complaint guided (practice, long timer)")
 			if not complaint.is_empty():
 				var resolved_before := day_complaints_resolved
 				_resolve_complaint(0)
@@ -12066,7 +12447,12 @@ func _run_autotest(delta: float) -> void:
 					_autotest_fail("merch income missing goods=%d photo=%d" % [
 						day_goods_income, day_photo_income])
 					return
-				print("[autotest] merch goods=%d photo=%d" % [day_goods_income, day_photo_income])
+				if last_photo_tex == null or _saved_photo_count() <= 0:
+					_autotest_fail("ride photo not captured/saved tex=%s saved=%d" % [
+						str(last_photo_tex != null), _saved_photo_count()])
+					return
+				print("[autotest] merch goods=%d photo=%d saved_photos=%d" % [
+					day_goods_income, day_photo_income, _saved_photo_count()])
 				autotest_step = 19
 		19:
 			if state == State.WAIT_ALIGHT_CLOSE:
@@ -12151,7 +12537,7 @@ func _run_autotest(delta: float) -> void:
 				autotest_step = 23
 		23:  # stage 3 in management: decorations, decor level, name/colour
 			if phase == Phase.MANAGEMENT:
-				coins = 200000  # test grant
+				coins = 2000000  # test grant (pace prices, batch 2)
 				var coins_before := coins
 				if not _place_decor("statue", Vector3(-6.0, 0, -8.0), 0.4):
 					_autotest_fail("decor place failed")
@@ -12217,7 +12603,7 @@ func _run_autotest(delta: float) -> void:
 				if not _buy_prefab(0, 3) or c_lv[0] != 3:
 					_autotest_fail("prefab Lv3 buy failed")
 					return
-				if coins != coins_before2 - (14000 - 2250) or _standard_price_of(0) <= std_before:
+				if coins != coins_before2 - (_prefab_price(3) - 76500 / 2) or _standard_price_of(0) <= std_before:
 					_autotest_fail("prefab trade-in/standard price wrong coins=%d std=%d" % [coins, _standard_price_of(0)])
 					return
 				if _lift_top_y(0) <= 5.0 or track_length <= 87.0:
@@ -12246,7 +12632,7 @@ func _run_autotest(delta: float) -> void:
 					return
 				_editor_close(true)
 				if c_lv[1] != 1 or not custom2_active or not c2_cars[0].visible \
-						or coins != coins_before_c2 - SECOND_COASTER_COST:
+						or coins != coins_before_c2 - _second_coaster_cost():
 					_autotest_fail("second coaster custom build failed lv=%d custom=%s coins=%d" % [c_lv[1], str(custom2_active), coins])
 					return
 				_set_coaster_name(1, "神殿急行")
@@ -12341,7 +12727,7 @@ func _run_autotest(delta: float) -> void:
 					_autotest_fail("stage3 save mismatch coins=%d lv=%s names=%s decor=%d" % [coins, str(c_lv), str(c_name), decor_items.size()])
 					return
 				var coins_before3 := coins
-				if not _remove_coaster(1) or c_lv[1] != 0 or custom2_active or coins != coins_before3 + SECOND_COASTER_COST / 2:
+				if not _remove_coaster(1) or c_lv[1] != 0 or custom2_active or coins != coins_before3 + _second_coaster_cost() / 2:
 					_autotest_fail("coaster removal refund wrong coins=%d" % coins)
 					return
 				if stats_history.size() != 3 or total_days != 3 or total_income <= 0 \
@@ -12351,6 +12737,46 @@ func _run_autotest(delta: float) -> void:
 					return
 				print("[autotest] stats final: %d days, lifetime income=%d visitors=%d riders=%d" % [
 					total_days, total_income, total_visitors, total_riders])
+				# batch 2 economy checks: draft formulas, per-coaster goods,
+				# pace prices, save v6 fields
+				var std_expect := 20 + _rep_lv_disp() * 10 + _gimmick_count(0) * 5
+				if _standard_price_of(0) != std_expect:
+					_autotest_fail("standard fare formula wrong std=%d expect=%d" % [_standard_price_of(0), std_expect])
+					return
+				var price_keep: int = c_price[0]
+				c_price[0] = int(round(float(std_expect) * 0.7))
+				var f_cheap := _price_factor_of(0)
+				c_price[0] = int(round(float(std_expect) * 1.5))
+				var f_exp := _price_factor_of(0)
+				c_price[0] = price_keep
+				if absf(f_cheap - 1.20) > 0.02 or absf(f_exp - 0.80) > 0.02:
+					_autotest_fail("price factor anchors wrong cheap=%f expensive=%f" % [f_cheap, f_exp])
+					return
+				if _pace_price(4000) != 68000 or _prefab_price(2) != 110500:
+					_autotest_fail("pace prices wrong motor=%d prefab2=%d" % [_pace_price(4000), _prefab_price(2)])
+					return
+				_set_goods_item(0, 2)
+				_set_goods_price_of(0, 55)
+				_set_goods_item(1, 4)
+				_set_photo_price_of(1, 40)
+				if c_goods_item[0] != 2 or c_goods_price[0] != 55 or c_goods_item[1] != 4 \
+						or c_goods_price[1] != 15 or c_photo_price[1] != 40 or c_photo_price[0] == 40:
+					_autotest_fail("per-coaster goods not independent items=%s prices=%s photos=%s" % [
+						str(c_goods_item), str(c_goods_price), str(c_photo_price)])
+					return
+				_save_game()
+				c_goods_item = [0, 0]
+				c_goods_price = [20, 20]
+				c_photo_price = [25, 25]
+				up_speed_lv = 0
+				up_training_lv = 0
+				_load_game()
+				if c_goods_item != [2, 4] or c_goods_price != [55, 15] or c_photo_price[1] != 40 \
+						or up_speed_lv != 1 or up_training_lv != 1:
+					_autotest_fail("batch2 save v6 mismatch items=%s prices=%s speed=%d training=%d" % [
+						str(c_goods_item), str(c_goods_price), up_speed_lv, up_training_lv])
+					return
+				print("[autotest] batch2 economy: draft formulas, pace prices, per-coaster goods, save v6 ok")
 				# old saves (v1 / v3) must still load with stage-4 defaults
 				var f1 := FileAccess.open(save_path, FileAccess.WRITE)
 				f1.store_string(JSON.stringify({"version": 1, "day": 5, "coins": 1234,
