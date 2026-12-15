@@ -27,7 +27,89 @@ extends Node3D
 # mobile browsers, or after the first touch; keyboard + mouse play is
 # unchanged. --touch / --shot=30 are developer overrides for screenshots.
 
-const PLATFORM_Y := 0.9
+const KENNEY_CHARS := [
+	"res://assets/kenney/mini-characters/character-male-a.glb",
+	"res://assets/kenney/mini-characters/character-male-b.glb",
+	"res://assets/kenney/mini-characters/character-male-c.glb",
+	"res://assets/kenney/mini-characters/character-male-d.glb",
+	"res://assets/kenney/mini-characters/character-male-e.glb",
+	"res://assets/kenney/mini-characters/character-male-f.glb",
+	"res://assets/kenney/mini-characters/character-male-g.glb",
+	"res://assets/kenney/mini-characters/character-female-a.glb",
+	"res://assets/kenney/mini-characters/character-female-b.glb",
+	"res://assets/kenney/mini-characters/character-female-c.glb",
+	"res://assets/kenney/mini-characters/character-female-d.glb",
+	"res://assets/kenney/mini-characters/character-female-e.glb",
+	"res://assets/kenney/mini-characters/character-female-f.glb",
+	"res://assets/kenney/mini-characters/character-worker.glb",
+]
+var _kenney_char_scenes: Array = []
+var _kenney_scenes := {}
+
+func _kenney_scene(path: String) -> PackedScene:
+	if not _kenney_scenes.has(path):
+		_kenney_scenes[path] = load(path)
+	return _kenney_scenes[path]
+
+func _kenney_instance(path: String, parent: Node, pos: Vector3, scl: float, rot_y := 0.0, nature_tint := false) -> Node3D:
+	var sc := _kenney_scene(path)
+	if sc == null:
+		return null
+	var inst: Node3D = sc.instantiate()
+	inst.position = pos
+	inst.scale = Vector3.ONE * scl
+	inst.rotation.y = rot_y
+	parent.add_child(inst)
+	_fix_kenney_materials(inst, nature_tint)
+	return inst
+
+func _fix_kenney_materials(n: Node, nature_tint := false) -> void:
+	# Kenney GLBs ship metallicFactor=1 which blows out to white/cyan
+	# under Compatibility; force dielectric PBR.
+	if n is MeshInstance3D:
+		var mi := n as MeshInstance3D
+		if mi.mesh:
+			for si in mi.mesh.get_surface_count():
+				var m := mi.get_surface_override_material(si)
+				if m == null:
+					m = mi.mesh.surface_get_material(si)
+				if m is BaseMaterial3D:
+					var d := (m as BaseMaterial3D).duplicate() as BaseMaterial3D
+					d.metallic = 0.0
+					if nature_tint and d.albedo_texture != null:
+						d.albedo_color = Color(0.62, 0.78, 0.60)
+					d.roughness = maxf(d.roughness, 0.85)
+					if d.albedo_texture == null:
+						# glTF baseColorFactor is linear; convert for sRGB albedo,
+						# and pull Kenney's mint foliage to a natural palette
+						var c := d.albedo_color
+						d.albedo_color = Color(pow(c.r, 2.2), pow(c.g, 2.2), pow(c.b, 2.2), c.a)
+						if c.g > 0.6 and c.b > c.r + 0.2:
+							# mint foliage/grass -> natural green, keep value variety
+							d.albedo_color = Color(0.20, 0.38 + c.g * 0.18, 0.20)
+						elif c.r > 0.7 and c.g > 0.4 and c.b < 0.45:
+							d.albedo_color = Color(0.42, 0.30, 0.20)
+					mi.set_surface_override_material(si, d)
+	for c in n.get_children():
+		_fix_kenney_materials(c, nature_tint)
+
+func _find_anim(n: Node) -> AnimationPlayer:
+	if n is AnimationPlayer:
+		return n
+	for c in n.get_children():
+		var r := _find_anim(c)
+		if r:
+			return r
+	return null
+
+func _play_person(p: Dictionary, anim: String, speed := 1.0) -> void:
+	var ap: AnimationPlayer = p.get("anim")
+	if ap and ap.has_animation(anim):
+		if ap.current_animation != anim:
+			ap.play(anim, 0.18)
+		ap.speed_scale = speed
+
+const PLATFORM_Y := 3.2  # 2nd-floor station: 3.2m floor, ~2.9m clear below
 # Six car slots are always built; without the extra-car upgrade the outer
 # pair is hidden and covered at the gates, leaving the original 4 cars / 8 seats.
 const CAR_OFFSETS := [6.0, 3.6, 1.2, -1.2, -3.6, -6.0]
@@ -60,6 +142,7 @@ const BIKE_POS := Vector3(10.95, PLATFORM_Y, 2.6)  # bicycle beside the control 
 const LIFT_SPEED := 2.0        # smooth constant climb speed while mashing
 const MASH_WINDOW := 0.45      # max seconds between Space presses that still counts as mashing
 var pedal_active := false      # player mounted on the bicycle, side camera
+var ride_cam := false          # optional front-car POV while running (C key)
 var mash_timer := 99.0         # seconds since the last Space press
 var pedal_angle := 0.0
 var pedal_grace := 0.0         # no stop counted right after mounting
@@ -134,7 +217,7 @@ var shop_price_label: Label3D
 var complaint_panel: PanelContainer
 var complaint_box: VBoxContainer
 # --- stage 3: decorations / prefab coasters / second coaster ---
-const PREFAB_PRICES := [0, 4500, 5000, 12000, 26000, 50000]
+const PREFAB_PRICES := [0, 4500, 6500, 14000, 30000, 60000]
 const PREFAB_GIMMICKS := [[], [], ["ヘリックス"], ["ループ", "コークスクリュー"],
 	["インメルマン", "ゼロGロール"], ["コブラロール", "ランチ"]]
 const DECOR_LV_PRICES := [1000, 2500, 5000]  # per coaster, Lv1..3
@@ -202,6 +285,21 @@ var volume_pct := 80             # master volume 0..100
 var muted := false
 var renderer_pref := "opengl"    # "opengl" (Compatibility) / "vulkan" (Forward+)
 var renderer_current := "opengl" # renderer actually running this launch
+var renderer_fallback := false   # Vulkan was requested but did not start
+var dyn_level := 0               # dynamic quality step-down (0=full)
+var dyn_timer := 0.0
+var dyn_frames := 0
+var dyn_warmup := 5.0
+# Graphics quality: auto-detected at startup from OS/CPU/RAM/GPU/screen,
+# manually overridable in settings (saved separately from renderer.cfg so
+# the renderer relaunch flow can never erase it).
+var quality_pref := "auto"       # auto / low / medium / high / ultra
+var quality_auto_tier := "medium"
+var quality_tier := "medium"     # effective tier this launch
+var quality_built_tier := "medium"  # tier the scene/textures were built at
+var quality_score := 0
+var quality_info := {}           # detected hardware summary for settings/log
+var quality_override := ""       # --quality= developer override
 var tutorial_done := false       # first-day guide finished or skipped
 var tutorial_step := -1          # -1 inactive, 0..9 guide steps
 var tutorial_panel: PanelContainer
@@ -245,14 +343,34 @@ var train2_priority_count := 0
 var autotest_force_merch := false
 var force_priority_next := false
 const STAFF_POSTS := ["operator", "guide", "complaint", "cleaning", "shop", "maintenance"]
-const STAFF_POST_NAMES := {"operator": "発車オペレーター", "guide": "案内・行列整理",
+const STAFF_POST_NAMES := {"operator": "発車オペレーター", "guide": "案内係（自動案内）",
 	"complaint": "クレーム対応", "cleaning": "清掃", "shop": "物販店員", "maintenance": "整備"}
 const STAFF_WAGES := {1: 150, 2: 250, 3: 400}
 var queue: Array = []          # guests waiting, front first
+var staged_seats: Array = [{}, {}]  # slot -> seat -> guest guided to the gate
+var guide_panel: PanelContainer
+var guide_box: VBoxContainer
+var guide_members: Array = []
+var guide_slot := 0
+var guide_mode := false  # stays in guide mode until everyone is guided
 var riders: Array = []         # guests on the current train
 var save_path := "user://save.json"
 var newgame_armed := false
 var wait_sign_root: Node3D
+var wait_sign_mid_root: Node3D
+var cloud_root: Node3D
+var cam_shake := 0.0
+var lod_timer := 0.0
+var guide_auto_timer := 0.0
+var closing_checks: Array = []
+var closing_done_day := -1
+# custom course editor (reputation Lv5)
+var custom_active := false
+var custom_pts: Array = []      # 13 points replacing prefab points 7..19
+var editor_active := false
+var editor_sel := 3
+var editor_markers: Node3D
+var editor_test_text := ""
 var wait_sign_text := ""
 var wait_sign_timer := 0.0
 var sun_light: DirectionalLight3D
@@ -275,7 +393,7 @@ var pedal_nodes: Array[Node3D] = []
 var drum_node: Node3D
 
 var cars: Array[Node3D] = []
-var bars: Array = []        # {pivot, lamp_mat, checked, car, seat}
+var bars: Array = []        # {pivot, lamp_mat, checked, lowered, car, seat}
 var passengers: Array = []  # {node, stand, sit, seat, phase, wp:Array, speed, bob}
 var gate_pivots: Array = []  # {pivot, sign, side} side +1 boarding, -1 alighting
 var gate_open := 0.0
@@ -295,7 +413,7 @@ var hud_prompt: Label
 var hud_message: Label
 var hud_pedal_bg: ColorRect
 var hud_pedal_fill: ColorRect
-var hud_cross: Label
+var hud_cross: Control
 var overlay_panel: PanelContainer
 var overlay_box: VBoxContainer
 var message_timer := 0.0
@@ -321,6 +439,10 @@ var movie_bar_list: Array = []
 var movie_look := Vector3.ZERO
 var movie_snap := true
 var movie_ride_cut := false
+var movie_cycle := 0
+var editor_movie := false
+var editor_movie_from: Array = []
+var editor_movie_to: Array = []
 var hud_layer: CanvasLayer
 # --- touch controls (left stick + right-side drag look + buttons) ---
 var touch_mode := false          # touch UI visible / touch input active
@@ -355,8 +477,41 @@ const QUEUE_PATH: Array[Vector3] = [
 	Vector3(10.5, 0, 18.8), Vector3(10.5, 0, 15.4), Vector3(-8.8, 0, 15.4),
 	Vector3(-8.8, 0, 13.5), Vector3(8.8, 0, 13.5), Vector3(8.8, 0, 11.6),
 	Vector3(-9.6, 0, 11.6), Vector3(-11.0, 0, 10.1),
-	Vector3(-11.0, PLATFORM_Y, 8.3), Vector3(-9.4, PLATFORM_Y, 6.9),
+	Vector3(-11.0, 1.6, 11.6), Vector3(-11.0, PLATFORM_Y, 8.3),
+	Vector3(-9.4, PLATFORM_Y, 6.9),
 ]
+
+# Fast-pass lane: own entrance east of the queue arch, straight lane
+# along the east side, ramp up and merge at the east end of the
+# boarding platform. Only priority-pass guests use it.
+const FASTPASS_PATH: Array[Vector3] = [
+	Vector3(12.6, 0, 21.8), Vector3(12.6, 0, 16.0), Vector3(12.6, 0, 10.4),
+	Vector3(12.9, 1.6, 9.8), Vector3(12.2, PLATFORM_Y, 7.0),
+	Vector3(11.4, PLATFORM_Y, 6.35),
+]
+
+func _fastpass_path(slot: int) -> Array:
+	if slot == 0:
+		return FASTPASS_PATH
+	var out: Array = []
+	for pt in FASTPASS_PATH:
+		out.append(pt + C2_OFFSET)
+	return out
+
+func _path_total(path: Array) -> float:
+	var total := 0.0
+	for i in path.size() - 1:
+		total += path[i].distance_to(path[i + 1])
+	return total
+
+func _path_pos_at(path: Array, d: float) -> Vector3:
+	var acc := 0.0
+	for i in path.size() - 1:
+		var seg: float = path[i].distance_to(path[i + 1])
+		if d <= acc + seg:
+			return path[i].lerp(path[i + 1], (d - acc) / seg)
+		acc += seg
+	return path[path.size() - 1]
 
 func _queue_path(slot: int) -> Array:
 	if slot == 0:
@@ -399,6 +554,9 @@ func _ready() -> void:
 			autotest = true
 		elif arg == "--movie":
 			movie_mode = true
+		elif arg == "--editor-movie":
+			movie_mode = true
+			editor_movie = true
 		elif arg.begins_with("--day-length="):
 			day_length = maxf(20.0, float(arg.trim_prefix("--day-length=")))
 		elif arg.begins_with("--weather="):
@@ -418,6 +576,10 @@ func _ready() -> void:
 			merge_override = 1
 		elif arg == "--force-no-merge":
 			merge_override = -1
+		elif arg.begins_with("--quality="):
+			quality_override = arg.trim_prefix("--quality=")
+	if movie_mode:
+		get_window().size = Vector2i(1920, 1080)  # FHD capture
 	# touch UI is Web-only: native Windows/Linux builds never show it.
 	# On the web it starts on for mobile browsers and otherwise appears
 	# after the first real touch (see _handle_touch_event).
@@ -432,6 +594,7 @@ func _ready() -> void:
 		geometry_merge_enabled = merge_override > 0
 	print("[render] geometry_merge=", geometry_merge_enabled,
 		" web=", OS.has_feature("web"), " android=", OS.has_feature("android"))
+	_init_graphics_quality()
 	if ResourceLoader.exists("res://font.otf"):
 		font = load("res://font.otf")
 	if ResourceLoader.exists("res://font_sign.otf"):
@@ -447,6 +610,7 @@ func _ready() -> void:
 	_build_stage3()
 	_build_passengers()
 	_build_hud()
+	_apply_graphics_settings()
 	_update_train_transform()
 	if autotest:
 		Engine.time_scale = 10.0  # llvmpipe is slow; logic is delta-based
@@ -473,12 +637,25 @@ func _ready() -> void:
 		_refresh_overlay()
 		if (shot_mode >= 6 and shot_mode <= 8) or shot_mode == 31 or shot_mode == 33:
 			hud_layer.visible = false
-	if movie_mode:
+	if movie_mode and editor_movie:
+		hud_layer.visible = false
+		phase = Phase.MANAGEMENT
+		unlocked_lv = 5
+		_editor_open()
+		editor_movie_from = custom_pts.duplicate()
+		_editor_preset("hill")
+		editor_movie_to = custom_pts.duplicate()
+		custom_pts = editor_movie_from.duplicate()
+		_editor_rebuild_preview()
+		movie_phase = 20
+		print("[movie] editor start")
+	elif movie_mode:
 		hud_layer.visible = false
 		phase = Phase.OPEN
 		day_elapsed = 0.0
 		planned_visitors = 8
 		_spawn_burst(8, true)
+		_auto_guide_batch(0)
 		_refresh_overlay()
 		camera.global_position = Vector3(13.5, 5.4, 14.5)
 		movie_look = Vector3(-1.0, 1.2, 1.5)
@@ -568,7 +745,8 @@ func _noise_img(seed_v: int, freq: float, bright: float, contrast: float, size :
 	var n := FastNoiseLite.new()
 	n.seed = seed_v
 	n.frequency = freq
-	n.fractal_octaves = 4
+	n.fractal_octaves = 6
+	n.fractal_lacunarity = 2.15
 	var img := n.get_seamless_image(size, size)
 	img.adjust_bcs(0.34 + bright * 0.2, 0.30 + contrast * 0.22, 0.0)
 	return img
@@ -577,15 +755,15 @@ func _noise_img(seed_v: int, freq: float, bright: float, contrast: float, size :
 var _noise_texture_cache: Dictionary = {}
 
 func _noise_tex(seed_v: int, freq: float, bright: float, contrast: float, size := 256) -> ImageTexture:
-	if size == 256 and not geometry_merge_enabled:
-		size = 512
+	if size == 256:
+		size = int(_quality_settings()["texture_size"])
 	var key := [seed_v, freq, bright, contrast, size]
 	if not _noise_texture_cache.has(key):
 		_noise_texture_cache[key] = ImageTexture.create_from_image(_noise_img(seed_v, freq, bright, contrast, size))
 	return _noise_texture_cache[key] as ImageTexture
 
 func _normal_tex(seed_v: int, freq: float, strength: float) -> ImageTexture:
-	var img := _noise_img(seed_v, freq, 0.0, 1.0, 256 if geometry_merge_enabled else 512)
+	var img := _noise_img(seed_v, freq, 0.0, 1.0, int(_quality_settings()["texture_size"]))
 	img.bump_map_to_normal_map(strength)
 	return ImageTexture.create_from_image(img)
 
@@ -607,7 +785,7 @@ func _tmat(tex: Texture2D, c: Color, rough := 0.9, metal := 0.0, uv := Vector3.O
 	if ntex:
 		m.normal_enabled = true
 		m.normal_texture = ntex
-		m.normal_scale = 0.55 if geometry_merge_enabled else 0.85
+		m.normal_scale = 0.75 if geometry_merge_enabled else 1.15
 	return m
 
 func _facade_tex(base: Color, win: Color, cols: int, rows: int, seed_v: int) -> ImageTexture:
@@ -650,7 +828,7 @@ func _brick_tex() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 func _paving_tex() -> ImageTexture:
-	var size := 256 if geometry_merge_enabled else 512
+	var size := int(_quality_settings()["texture_size"])
 	var img := _noise_img(4242, 0.055, 0.30, 0.55, size)
 	img.convert(Image.FORMAT_RGB8)
 	var step := size / 4
@@ -922,7 +1100,7 @@ func _build_materials() -> void:
 	MATS["bronze_dark"] = _pmat(Color(0.30, 0.21, 0.11), 0.45, 0.75)
 	MATS["vermilion_letter"] = _pmat(Color(0.82, 0.30, 0.16), 0.38, 0.55)
 	MATS["brass_plate"] = _pmat(Color(0.72, 0.55, 0.26), 0.32, 0.85)
-	if not geometry_merge_enabled:
+	if quality_tier == "high" or quality_tier == "ultra":
 		# finer surface grain on desktop: repeat procedural textures a
 		# little more often (signs/facades keep their authored scale)
 		for key in ["grass", "grass_park", "gravel", "asphalt", "sidewalk",
@@ -1172,7 +1350,7 @@ func _merge_scene_static() -> void:
 	# per moving part at build time and excluded here
 	var exclude: Array = [track_root, decor_root, c2_root, ferris_wheel, pc_detail_root,
 		motor_node, crank_node, drum_node, build_ghost, rain_node,
-		wait_sign_root, wait2_sign_root]
+		wait_sign_root, wait2_sign_root, wait_sign_mid_root, cloud_root]
 	if avatar.has("node"):
 		exclude.append(avatar["node"])
 	for car in cars + train2_cars + c2_cars:
@@ -1197,26 +1375,56 @@ func _prefab_pts(lv: int) -> Array:
 	# Course shape per prefab level. The station straight stays put (the
 	# platform and gates are built around it); higher levels lift higher,
 	# drop deeper and swing wider. Lv1 is the original kiddie coaster.
-	var top: float = [5.0, 5.0, 6.6, 9.2, 12.4, 15.6][clampi(lv, 1, 5)]
+	var top: float = [7.3, 7.3, 8.9, 11.5, 14.7, 17.9][clampi(lv, 1, 5)]
 	var wide: float = [0.0, 0.0, 0.8, 1.8, 2.8, 3.8][clampi(lv, 1, 5)]
 	# Station straight runs the full platform length (x -13..13, z=0);
 	# the curve only starts beyond the platform ends so ties never
 	# swing into the boarding / alighting platforms.
-	return [
+	# widened in X (2026-12-15): gentler station-exit bend into the lift
+	# and a roomier return curve into the station; station straight fixed.
+	# Level scaling: footprint, height and hill count all grow with lv so
+	# Lv1 is a compact kiddie course and Lv5 a long, imposing layout.
+	var sx: float = [0.0, 0.84, 0.96, 1.10, 1.24, 1.40][clampi(lv, 1, 5)]
+	var sz: float = [0.0, 0.88, 0.97, 1.08, 1.18, 1.30][clampi(lv, 1, 5)]
+	var pts := [
 		Vector3(-13, 1, 0), Vector3(-9, 1, 0), Vector3(-4.5, 1, 0), Vector3(0, 1, 0),
 		Vector3(4.5, 1, 0), Vector3(9, 1, 0), Vector3(13, 1, 0),
-		Vector3(15.4 + wide * 0.3, 1.15, -3.2), Vector3(16.4 + wide * 0.4, 1.0 + (top - 1.0) * 0.25, -7),
-		Vector3(16.8 + wide * 0.45, 1.0 + (top - 1.0) * 0.65, -11.5), Vector3(16.8 + wide * 0.45, top, -16.5 - wide * 0.4),
-		Vector3(14.5 + wide * 0.4, top - 0.2, -20.5 - wide * 0.5), Vector3(9, 1.0 + (top - 1.0) * 0.25, -21.5 - wide * 0.5),
-		Vector3(4.5, 1.7 + wide * 0.25, -20 - wide * 0.5), Vector3(0, 1.0 + (top - 1.0) * 0.5, -18.5 - wide * 0.4),
-		Vector3(-4.5, 1.8 + wide * 0.2, -19.5 - wide * 0.5), Vector3(-9 - wide * 0.4, 1.6, -17 - wide * 0.3),
-		Vector3(-14.5 - wide * 0.5, 1.3, -12), Vector3(-16.5 - wide * 0.5, 1.1, -7), Vector3(-15 - wide * 0.4, 1, -3.2),
+		Vector3(18.6 + wide * 0.3, 1.12, -3.4), Vector3(20.2 + wide * 0.4, 1.0 + (top - 1.0) * 0.25, -7.5),
+		Vector3(20.8 + wide * 0.45, 1.0 + (top - 1.0) * 0.65, -12), Vector3(20.8 + wide * 0.45, top, -17 - wide * 0.4),
+		Vector3(17.5 + wide * 0.4, top - 0.2, -21 - wide * 0.5), Vector3(10.5, 1.0 + (top - 1.0) * 0.25, -22 - wide * 0.5),
+		Vector3(5.2, 1.7 + wide * 0.25, -20.5 - wide * 0.5), Vector3(0, 1.0 + (top - 1.0) * 0.5, -19 - wide * 0.4),
+		Vector3(-5.2, 1.8 + wide * 0.2, -20 - wide * 0.5), Vector3(-10.5 - wide * 0.4, 1.6, -17.5 - wide * 0.3),
+		Vector3(-17.5 - wide * 0.5, 1.3, -12.5), Vector3(-20.2 - wide * 0.5, 1.1, -7.5), Vector3(-18.4 - wide * 0.4, 1, -3.4),
 	]
+	# extra hills appear as the level rises (return-leg peaks)
+	if lv >= 3:
+		pts[14].y += 1.6
+	if lv >= 4:
+		pts[12].y += 1.8
+		pts[16].y += 1.4
+	if lv >= 5:
+		pts[13].y += 2.2
+		pts[15].y += 2.0
+		pts[11].y += 1.2
+	for i in range(7, pts.size()):
+		pts[i].x *= sx
+		pts[i].z *= sz
+	for i in pts.size():
+		pts[i].y += 2.3  # elevated station: whole course starts at 2F height
+	return pts
 
 func _make_curve(lv: int, offset: Vector3) -> Curve3D:
+	return _make_curve_from_pts(_prefab_pts(lv), offset)
+
+func _custom_full_pts() -> Array:
+	var pts: Array = _prefab_pts(1).slice(0, 7)
+	for pt in custom_pts:
+		pts.append(pt)
+	return pts
+
+func _make_curve_from_pts(pts: Array, offset: Vector3) -> Curve3D:
 	var c := Curve3D.new()
-	c.bake_interval = 0.25
-	var pts: Array = _prefab_pts(lv)
+	c.bake_interval = 0.10
 	var n := pts.size()
 	for i in n + 1:
 		var pt: Vector3 = pts[i % n] + offset
@@ -1225,21 +1433,38 @@ func _make_curve(lv: int, offset: Vector3) -> Curve3D:
 		var tangent := (next - prev).normalized()
 		if i % n <= 6:
 			tangent = Vector3.RIGHT  # station straight: handles stay level
-		var hl := minf(pt.distance_to(prev + offset), pt.distance_to(next + offset)) * 0.32
-		c.add_point(pt, -tangent * hl, tangent * hl)
+		# per-side handle lengths so long straights do not flatten the
+		# neighbouring bend and short bends do not overshoot
+		var hl_in := pt.distance_to(prev + offset) * 0.36
+		var hl_out := pt.distance_to(next + offset) * 0.36
+		if i % n == 6:
+			hl_out = 1.15  # ease out of the station straight into the bend
+		if i % n == 7:
+			hl_in = 1.15
+		if i % n == 19:
+			hl_out = 1.15  # ease back into the station straight
+		if i % n == 0:
+			hl_in = 1.15
+		c.add_point(pt, -tangent * hl_in, tangent * hl_out)
 	return c
 
 func _build_track_curve() -> void:
-	curve = _make_curve(c_lv[0], Vector3.ZERO)
+	if custom_active and custom_pts.size() == 13:
+		curve = _make_curve_from_pts(_custom_full_pts(), Vector3.ZERO)
+	else:
+		curve = _make_curve(c_lv[0], Vector3.ZERO)
 	track_length = curve.get_baked_length()
-	station_s = curve.get_closest_offset(Vector3(0, 1, 0))
-	var pts: Array = _prefab_pts(c_lv[0])
+	station_s = curve.get_closest_offset(Vector3(0, PLATFORM_Y + 0.1, 0))
+	var pts: Array = _custom_full_pts() if custom_active and custom_pts.size() == 13 \
+		else _prefab_pts(c_lv[0])
 	lift_start_s = curve.get_closest_offset(pts[8])
 	lift_top_s = curve.get_closest_offset(pts[10])
 	train_s = station_s
 
 func _lift_top_y(slot: int) -> float:
-	return [5.0, 5.0, 6.6, 9.2, 12.4, 15.6][clampi(c_lv[slot], 1, 5)]
+	if slot == 0 and custom_active and custom_pts.size() == 13:
+		return (custom_pts[3] as Vector3).y
+	return [7.3, 7.3, 8.9, 11.5, 14.7, 17.9][clampi(c_lv[slot], 1, 5)]
 
 func _sample(s: float) -> Vector3:
 	return curve.sample_baked(fmod(s + track_length, track_length))
@@ -1272,9 +1497,9 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 	boxm(parent, offset + Vector3(0, 0.775, 0), Vector3(27.0, 0.03, 2.2), MATS["dirt"])
 	# rails
 	var rail_mesh := BoxMesh.new()
-	rail_mesh.size = Vector3(0.075, 0.12, 0.92)
+	rail_mesh.size = Vector3(0.075, 0.12, 0.40)
 	rail_mesh.material = MATS["rail"]
-	var step := 0.8
+	var step := 0.32
 	var count := int(length / step)
 	for side_sign in [-1.0, 1.0]:
 		var mm := MultiMesh.new()
@@ -1296,7 +1521,7 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 	var sl_mesh := BoxMesh.new()
 	sl_mesh.size = Vector3(1.5, 0.09, 0.27)
 	sl_mesh.material = MATS["wood_dark"]
-	var sstep := 0.85
+	var sstep := 0.58
 	var scount := int(length / sstep)
 	var smm := MultiMesh.new()
 	smm.transform_format = MultiMesh.TRANSFORM_3D
@@ -1315,7 +1540,7 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 	parent.add_child(smmi)
 	# centre spine under the ties
 	var spine_mesh := BoxMesh.new()
-	spine_mesh.size = Vector3(0.34, 0.16, 0.92)
+	spine_mesh.size = Vector3(0.34, 0.16, 0.40)
 	spine_mesh.material = MATS["support_dark"]
 	var pmm := MultiMesh.new()
 	pmm.transform_format = MultiMesh.TRANSFORM_3D
@@ -1365,7 +1590,7 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 			boxm(parent, foot_l + Vector3(0, 0.14, 0), Vector3(0.8, 0.28, 0.8), MATS["stone"])
 			boxm(parent, foot_r + Vector3(0, 0.14, 0), Vector3(0.8, 0.28, 0.8), MATS["stone"])
 			beam(parent, top - side * 0.75, top + side * 0.75, 0.07, MATS["support_dark"])
-		s += 4.4
+		s += 3.6
 	# chain lift: centre channel, chain strip, anti-rollback teeth, side catwalk
 	var lift_len := fmod(lf_b - lf_a + length, length)
 	var ls := 0.0
@@ -1379,16 +1604,16 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 		var side := t.cross(Vector3.UP).normalized()
 		var up := side.cross(t).normalized()
 		var basis := Basis(side, up, -t)
-		var chan := boxm(parent, p + up * 0.02, Vector3(0.30, 0.07, 0.95), MATS["steel_dark"])
+		var chan := boxm(parent, p + up * 0.02, Vector3(0.30, 0.07, 0.52), MATS["steel_dark"])
 		chan.basis = basis
-		var chain := boxm(parent, p + up * 0.075, Vector3(0.13, 0.035, 0.95), MATS["black"])
+		var chain := boxm(parent, p + up * 0.075, Vector3(0.13, 0.035, 0.52), MATS["black"])
 		chain.basis = basis
 		if int(ls * 2.0) % 2 == 0:
 			var tooth := boxm(parent, p + side * 0.30 + up * 0.06, Vector3(0.10, 0.10, 0.16), MATS["steel"])
 			tooth.basis = basis
 		# catwalk planks on the outer side + handrail
 		var walk_c := p + side * 1.05 - up * 0.05
-		var plank := boxm(parent, walk_c, Vector3(0.62, 0.05, 0.95), MATS["wood_dark"])
+		var plank := boxm(parent, walk_c, Vector3(0.62, 0.05, 0.52), MATS["wood_dark"])
 		plank.basis = basis
 		var rail_top := walk_c + side * 0.28 + Vector3(0, 0.95, 0)
 		var rail_mid := walk_c + side * 0.28 + Vector3(0, 0.5, 0)
@@ -1399,7 +1624,7 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 		prev_rail_l = rail_top
 		prev_rail_r = rail_mid
 		first = false
-		ls += 0.9
+		ls += 0.45
 	# lift motor housing at the crest
 	var crest := _sample_c(c, length, lf_b)
 	var motor := crest + Vector3(2.1, -0.9, 0.6)
@@ -1423,29 +1648,48 @@ func _build_environment() -> void:
 	sun.rotation_degrees = Vector3(-50, -38, 0)
 	sun.light_color = Color(1.0, 0.95, 0.86)
 	sun.light_energy = 1.16
-	sun.light_angular_distance = 0.45 if not geometry_merge_enabled else 0.7
-	sun.shadow_enabled = not autotest  # logic test: skip shadow pass on llvmpipe
-	sun.directional_shadow_max_distance = 230.0 if not geometry_merge_enabled else 170.0
+	var q := _quality_settings()
+	sun.light_angular_distance = float(q["shadow_angular"])
+	sun.shadow_enabled = not autotest and bool(q["shadows"])
+	sun.directional_shadow_max_distance = float(q["shadow_distance"])
 	sun.directional_shadow_blend_splits = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_mode = int(q["shadow_mode"]) as DirectionalLight3D.ShadowMode
 	sun.directional_shadow_split_1 = 0.06
 	sun.directional_shadow_split_2 = 0.18
 	sun.directional_shadow_split_3 = 0.45
 	sun.shadow_bias = 0.035
 	sun.shadow_normal_bias = 1.15
-	sun.shadow_blur = 1.15 if not geometry_merge_enabled else 0.85
+	sun.shadow_blur = float(q["shadow_blur"])
 	sun.shadow_opacity = 0.92
 	add_child(sun)
+	# soft cloud clusters drifting high above the park
+	cloud_root = Node3D.new()
+	add_child(cloud_root)
+	var cloud_mat := _pmat(Color(0.97, 0.98, 1.0, 0.82), 1.0)
+	cloud_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	cloud_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var cr := RandomNumberGenerator.new()
+	cr.seed = 20261215
+	for i in 14:
+		var cx := cr.randf_range(-150.0, 190.0)
+		var cz := cr.randf_range(-150.0, 90.0)
+		var cy := cr.randf_range(52.0, 78.0)
+		for j in cr.randi_range(3, 6):
+			var puff := spherem(cloud_root,
+				Vector3(cx + cr.randf_range(-9.0, 9.0), cy + cr.randf_range(-1.2, 1.2),
+					cz + cr.randf_range(-4.0, 4.0)),
+				cr.randf_range(4.5, 9.0), cloud_mat, Vector3(1.7, 0.38, 1.0))
+			puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
 	var sky := Sky.new()
 	var psm := ProceduralSkyMaterial.new()
 	sky_mat = psm
-	psm.sky_top_color = Color(0.28, 0.47, 0.68)
-	psm.sky_horizon_color = Color(0.76, 0.82, 0.87)
+	psm.sky_top_color = Color(0.20, 0.42, 0.66)
+	psm.sky_horizon_color = Color(0.62, 0.74, 0.84)
 	psm.sky_curve = 0.10
 	psm.ground_bottom_color = Color(0.29, 0.30, 0.28)
-	psm.ground_horizon_color = Color(0.70, 0.76, 0.80)
+	psm.ground_horizon_color = Color(0.55, 0.64, 0.68)
 	psm.energy_multiplier = 1.05
 	psm.sun_angle_max = 18.0
 	psm.sun_curve = 0.06
@@ -1467,7 +1711,7 @@ func _build_environment() -> void:
 	env.adjustment_brightness = 1.0
 	env.adjustment_contrast = 1.08
 	env.adjustment_saturation = 0.88
-	env.glow_enabled = true
+	env.glow_enabled = bool(q["glow"])
 	env.glow_intensity = 0.28
 	env.glow_strength = 0.62
 	env.glow_bloom = 0.03
@@ -1475,12 +1719,12 @@ func _build_environment() -> void:
 	# far tree line and attractions melt into the sky colour
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_light_color = Color(0.76, 0.82, 0.87)
+	env.fog_light_color = Color(0.66, 0.76, 0.84)
 	env.fog_light_energy = 0.92
 	env.fog_sun_scatter = 0.22
 	env.fog_density = 0.0014
-	env.fog_depth_begin = 48.0 if not geometry_merge_enabled else 62.0
-	env.fog_depth_end = 240.0 if not geometry_merge_enabled else 300.0
+	env.fog_depth_begin = float(q["fog_begin"])
+	env.fog_depth_end = float(q["fog_end"])
 	env.fog_depth_curve = 1.15
 	env.fog_height = 18.0
 	env.fog_height_density = 0.0012
@@ -1488,14 +1732,14 @@ func _build_environment() -> void:
 		# Vulkan desktop: real screen-space AO/SSIL and volumetric haze.
 		# Compatibility (OpenGL/Web/Android) ignores these, so contact
 		# shadow discs in the PC detail layer carry the grounding there.
-		env.ssao_enabled = true
+		env.ssao_enabled = bool(q["ssao"])
 		env.ssao_radius = 1.35
-		env.ssao_intensity = 1.15
+		env.ssao_intensity = float(q["ssao_intensity"])
 		env.ssao_power = 1.25
-		env.ssil_enabled = true
+		env.ssil_enabled = bool(q["ssil"])
 		env.ssil_radius = 3.2
 		env.ssil_intensity = 0.55
-		env.volumetric_fog_enabled = true
+		env.volumetric_fog_enabled = bool(q["volumetric_fog"])
 		env.volumetric_fog_density = 0.0035
 		env.volumetric_fog_albedo = Color(0.78, 0.84, 0.89)
 		env.volumetric_fog_length = 190.0
@@ -1504,7 +1748,7 @@ func _build_environment() -> void:
 	add_child(we)
 	camera = Camera3D.new()
 	camera.fov = 72.0
-	camera.far = 700.0
+	camera.far = float(q["camera_far"])
 	add_child(camera)
 	# ---- ground layers: amusement-park grounds ----
 	boxm(self, Vector3(0, -0.08, -20), Vector3(560, 0.14, 480), MATS["grass"])
@@ -1527,8 +1771,65 @@ func _build_environment() -> void:
 	_build_queue()
 	_build_shop_exit()
 	_build_rain()
+	_build_kenney_nature()
 	if not geometry_merge_enabled:
 		_build_pc_detail()
+func _build_kenney_nature() -> void:
+	# Kenney CC0 nature/props (see THIRD_PARTY.md). PC: full density,
+	# Android/Web: reduced + static-merged by _merge_scene_static.
+	var root := Node3D.new()
+	root.name = "KenneyNature"
+	add_child(root)
+	var r := RandomNumberGenerator.new()
+	r.seed = 20261216
+	var density := float(_quality_settings()["detail_density"])
+	if geometry_merge_enabled:
+		density *= 0.45
+	var trees := ["nature-kit/tree_default", "nature-kit/tree_oak",
+		"nature-kit/tree_pineDefaultA", "nature-kit/tree_pineDefaultB",
+		"nature-kit/tree_palm", "fantasy-town-kit/tree",
+		"fantasy-town-kit/tree-high-round", "survival-kit/tree-tall",
+		"castle-kit/tree-large"]
+	var small := ["nature-kit/plant_bush", "nature-kit/plant_bushDetailed",
+		"nature-kit/plant_bushLarge", "nature-kit/rock_largeA",
+		"nature-kit/rock_largeB", "nature-kit/rock_smallA",
+		"fantasy-town-kit/rock-large", "survival-kit/rock-a",
+		"castle-kit/rocks-large", "nature-kit/grass_large",
+		"nature-kit/flower_redA", "nature-kit/flower_yellowA",
+		"nature-kit/mushroom_red", "nature-kit/stump_round",
+		"nature-kit/log"]
+	var placed := 0
+	for i in int(340.0 * density):
+		var pos := Vector3(r.randf_range(-38.0, 38.0), 0.0, r.randf_range(-34.0, 26.0))
+		if not _detail_clear(pos, 3.6):
+			continue
+		var is_tree := r.randf() < 0.42
+		var pick: String = trees[r.randi_range(0, trees.size() - 1)] if is_tree \
+				else small[r.randi_range(0, small.size() - 1)]
+		var scl := r.randf_range(2.6, 4.2) if is_tree else r.randf_range(1.4, 2.6)
+		_kenney_instance("res://assets/kenney/" + pick + ".glb", root, pos,
+				scl, r.randf() * TAU, true)
+		placed += 1
+	# station dressing: benches, barrels, lanterns, stone pillars (clear of paths)
+	var dress := [
+		["coaster-kit/bench", Vector3(-14.5, 0, 13.5), 2.2, 0.4],
+		["coaster-kit/bench", Vector3(15.5, 0, 13.0), 2.2, -0.4],
+		["coaster-kit/bench", Vector3(-17.5, 0, 2.0), 2.2, 1.2],
+		["survival-kit/barrel", Vector3(-15.8, 0, 9.5), 1.8, 0.0],
+		["survival-kit/barrel-open", Vector3(-15.1, 0, 10.2), 1.8, 0.7],
+		["survival-kit/barrel", Vector3(16.8, 0, 8.5), 1.8, 0.3],
+		["fantasy-town-kit/lantern", Vector3(-13.5, PLATFORM_Y, 8.6), 1.6, 0.0],
+		["fantasy-town-kit/lantern", Vector3(13.5, PLATFORM_Y, 8.6), 1.6, 0.0],
+		["fantasy-town-kit/pillar-stone", Vector3(-19.5, 0, -6.0), 2.4, 0.2],
+		["castle-kit/wall-pillar", Vector3(20.5, 0, -8.0), 2.2, -0.2],
+		["fantasy-town-kit/banner-red", Vector3(-12.8, PLATFORM_Y, 8.8), 1.8, 0.0],
+		["fantasy-town-kit/banner-green", Vector3(12.8, PLATFORM_Y, 8.8), 1.8, 0.0],
+		["survival-kit/signpost", Vector3(17.8, 0, 12.5), 1.8, -0.5],
+	]
+	for d in dress:
+		_kenney_instance("res://assets/kenney/" + d[0] + ".glb", root, d[1], d[2], d[3])
+	print("[kenney] nature placed=", placed, " density=", density)
+
 func _street_lamp(pos: Vector3) -> void:
 	cylm(self, pos + Vector3(0, 2.6, 0), 0.055, 0.075, 5.2, MATS["steel_dark"])
 	var dir := 1.0 if pos.z < 30.5 else -1.0
@@ -1765,6 +2066,11 @@ func _detail_part(kind: String, pos: Vector3, size: Vector3, material: Material,
 	mi.rotation = rot
 	if not cast:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# coherent density rank: nearby parts share a cell hash, so lowering
+	# density removes whole clusters instead of random limbs/leaves
+	var cell := Vector2i(floori(pos.x / 3.0), floori(pos.z / 3.0))
+	var rank := float(absi(cell.x * 73856093 ^ cell.y * 19349663) % 1000) / 1000.0
+	mi.set_meta("density_rank", rank)
 	if vis_end > 0.0:
 		mi.visibility_range_end = vis_end
 		mi.visibility_range_end_margin = 8.0
@@ -1780,9 +2086,13 @@ func _contact_shadow(pos: Vector3, radius: float, squash := 0.72) -> void:
 
 func _detail_tree(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
 	_contact_shadow(pos, 1.55 * sc)
+	sc *= r.randf_range(0.78, 1.38)
+	var lean := Vector3(r.randf_range(-0.09, 0.09), 0, r.randf_range(-0.09, 0.09))
 	var trunk_h := 2.7 * sc
-	_detail_part("cyl", pos + Vector3(0, trunk_h * 0.5, 0),
-		Vector3(0.42 * sc, trunk_h, 0.42 * sc), MATS["bark"])
+	var trunk := _detail_part("cyl", pos + Vector3(lean.x * trunk_h * 2.2, trunk_h * 0.5,
+		lean.z * trunk_h * 2.2), Vector3(0.42 * sc, trunk_h, 0.42 * sc), MATS["bark"])
+	trunk.rotation = Vector3(lean.z, r.randf() * TAU, -lean.x)
+	pos += Vector3(lean.x * trunk_h * 4.4, 0, lean.z * trunk_h * 4.4)
 	if r.randf() < 0.24:
 		for i in 4:
 			var rad := (3.3 - i * 0.62) * sc
@@ -1798,13 +2108,14 @@ func _detail_tree(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
 			Vector3(0.15 * sc, dir.length(), 0.15 * sc), MATS["bark"])
 		branch.basis = Basis(Quaternion(Vector3.UP, dir.normalized())) * Basis.from_scale(branch.scale)
 	var keys := ["foliage1", "foliage2", "foliage3"]
-	for i in r.randi_range(6, 9):
-		var off := Vector3(r.randf_range(-1.25, 1.25), r.randf_range(-0.25, 1.05),
-			r.randf_range(-1.25, 1.25)) * sc
-		var rad := r.randf_range(1.15, 1.85) * sc
-		_detail_part("sphere", pos + Vector3(0, trunk_h + 1.25 * sc, 0) + off,
-			Vector3(rad * 2.1, rad * 1.65, rad * 2.1), MATS[keys[r.randi_range(0, 2)]],
-			Vector3(0, r.randf() * TAU, 0))
+	for i in r.randi_range(9, 13):
+		var off := Vector3(r.randf_range(-1.45, 1.45), r.randf_range(-0.35, 1.15),
+			r.randf_range(-1.45, 1.45)) * sc
+		var rad := r.randf_range(0.72, 1.28) * sc
+		_detail_part("sphere", pos + Vector3(0, trunk_h + 1.30 * sc, 0) + off,
+			Vector3(rad * r.randf_range(1.8, 2.4), rad * r.randf_range(1.25, 1.7),
+				rad * r.randf_range(1.8, 2.4)), MATS[keys[r.randi_range(0, 2)]],
+			Vector3(r.randf_range(-0.15, 0.15), r.randf() * TAU, r.randf_range(-0.15, 0.15)))
 
 func _detail_palm(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
 	_contact_shadow(pos, 1.25 * sc)
@@ -1895,7 +2206,8 @@ func _detail_building(r: RandomNumberGenerator, pos: Vector3, w: float,
 	var keys := ["facade1", "facade2", "facade3", "brick"]
 	var base: StandardMaterial3D = MATS[keys[r.randi_range(0, 3)]]
 	var m := base.duplicate() as StandardMaterial3D
-	m.uv1_scale = Vector3(maxf(1.0, w / 15.0), maxf(1.0, h / 15.0), 1)
+	m.uv1_scale = Vector3(maxf(1.4, w / 6.5), maxf(1.4, h / 6.5), 1)
+	m.albedo_color = Color(0.82, 0.82, 0.80)
 	_detail_part("box", pos + Vector3(0, h * 0.5, 0), Vector3(w, h, d), m,
 		Vector3(0, rot_y, 0))
 	_detail_part("box", pos + Vector3(0, h + 0.28, 0),
@@ -1916,24 +2228,25 @@ func _detail_building(r: RandomNumberGenerator, pos: Vector3, w: float,
 		_detail_part("cyl", pos + Vector3(0, h + 2.6, 0), Vector3(0.12, 4.4, 0.12),
 			MATS["steel_dark"], Vector3.ZERO, false, 210.0)
 
-func _detail_clear(pos: Vector3, track_margin := 3.4) -> bool:
+func _detail_clear(pos: Vector3, track_margin := 3.4, allow_c2_interior := false) -> bool:
 	# keep planting/props out of operations: station, queue, shop, exit
 	# path, promenade and both coaster footprints (local coords per slot)
 	for slot in 2:
 		var off := C2_OFFSET if slot == 1 else Vector3.ZERO
 		var lx := pos.x - off.x
 		var lz := pos.z - off.z
-		if absf(lx) < 14.2 and lz > -5.8 and lz < 9.9:
-			return false
-		if lx > -13.8 and lx < 13.8 and lz > 9.3 and lz < 19.7:
+		if absf(lx) < 15.6 and lz > -5.8 and lz < 11.6:
+			return false  # station + platform access ramps stay clear
+		if lx > -15.2 and lx < 15.2 and lz > 9.3 and lz < 20.4:
 			return false
 		if lx > -21.5 and lx < -11.6 and lz > -5.2 and lz < 20.2:
 			return false
 	if pos.z > 19.2 and pos.z < 27.2 and absf(pos.x) < 49.0:
 		return false  # promenade
 	if pos.x > 34.0 and pos.x < 78.0 and pos.z > -44.0 and pos.z < 2.0:
-		# second-coaster grounds: only the far perimeter may plant
-		if not (pos.x < 37.5 or pos.x > 74.5 or pos.z < -40.5):
+		# second-coaster grounds: trees/props stay on the perimeter, low
+		# planting may fill the grounds (track clearance checked below)
+		if not allow_c2_interior and not (pos.x < 37.5 or pos.x > 74.5 or pos.z < -40.5):
 			return false
 	if absf(pos.x - 1.0) < 6.4 and absf(pos.z + 12.5) < 5.4:
 		return false  # pyramid temple
@@ -1948,6 +2261,10 @@ func _detail_clear(pos: Vector3, track_margin := 3.4) -> bool:
 	var cp := curve.get_closest_point(Vector3(pos.x, 1, pos.z))
 	if Vector2(cp.x - pos.x, cp.z - pos.z).length() < track_margin:
 		return false
+	if c_lv[1] > 0:
+		var cp2 := curve2.get_closest_point(Vector3(pos.x, 1, pos.z))
+		if Vector2(cp2.x - pos.x, cp2.z - pos.z).length() < track_margin:
+			return false
 	return true
 
 func _build_pc_detail() -> void:
@@ -1961,18 +2278,23 @@ func _build_pc_detail() -> void:
 	_detail_shadow_mat.no_depth_test = false
 	var r := RandomNumberGenerator.new()
 	r.seed = 20261215
+	var density := float(_quality_settings()["detail_density"])
 
 	# --- ground variation: worn dirt, moss and grass patches everywhere
-	var patch_mats: Array = [MATS["dirt"], MATS["moss"], MATS["grass_park"],
-		MATS["gravel"], MATS["stone_dark"]]
+	var patch_mats: Array = []
+	for patch_key in ["dirt", "moss", "grass_park"]:
+		var pm := (MATS[patch_key] as StandardMaterial3D).duplicate() as StandardMaterial3D
+		pm.albedo_color.a = 0.42
+		pm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		patch_mats.append(pm)
 	var placed := 0
 	var guard := 0
-	while placed < 340 and guard < 2600:
+	while placed < int(260.0 * density) and guard < 3600:
 		guard += 1
 		var pos := Vector3(r.randf_range(-86, 94), 0, r.randf_range(-70, 46))
-		if not _detail_clear(pos, 2.0):
+		if not _detail_clear(pos, 2.0, true):
 			continue
-		var rad := r.randf_range(0.9, 3.4)
+		var rad := r.randf_range(0.55, 1.9)
 		_detail_part("cyl", pos + Vector3(0, 0.058 + r.randf() * 0.018, 0),
 			Vector3(rad * 2.0, 0.025, rad * r.randf_range(1.1, 1.9)),
 			patch_mats[r.randi_range(0, patch_mats.size() - 1)],
@@ -1983,7 +2305,7 @@ func _build_pc_detail() -> void:
 	# and a dense backdrop tree line so no horizon is empty
 	placed = 0
 	guard = 0
-	while placed < 150 and guard < 2400:
+	while placed < int(128.0 * density) and guard < 3200:
 		guard += 1
 		var pos: Vector3
 		var sc: float
@@ -2017,12 +2339,12 @@ func _build_pc_detail() -> void:
 	# --- bushes, rocks and rubble filling the mid layer
 	placed = 0
 	guard = 0
-	while placed < 300 and guard < 2400:
+	while placed < int(250.0 * density) and guard < 3200:
 		guard += 1
 		var pos := Vector3(r.randf_range(-62, 82), 0, r.randf_range(-54, 40))
 		if r.randf() < 0.45:
 			pos = Vector3(r.randf_range(-19.5, 19.5), 0, r.randf_range(-25.5, 0.5))
-		if not _detail_clear(pos, 2.7):
+		if not _detail_clear(pos, 2.7, true):
 			continue
 		if r.randf() < 0.68:
 			_detail_bush(r, pos, r.randf_range(0.75, 1.45))
@@ -2033,21 +2355,21 @@ func _build_pc_detail() -> void:
 	# --- grass tufts and flowers: the close-range texture layer
 	placed = 0
 	guard = 0
-	while placed < 760 and guard < 4200:
+	while placed < int(580.0 * density) and guard < 5600:
 		guard += 1
 		var pos := Vector3(r.randf_range(-58, 78), 0, r.randf_range(-50, 40))
 		if r.randf() < 0.5:
 			pos = Vector3(r.randf_range(-19.5, 19.5), 0, r.randf_range(-25.5, 1.0))
-		if not _detail_clear(pos, 2.15):
+		if not _detail_clear(pos, 2.15, true):
 			continue
 		_detail_grass(r, pos)
 		placed += 1
 	placed = 0
 	guard = 0
-	while placed < 300 and guard < 2400:
+	while placed < int(230.0 * density) and guard < 3200:
 		guard += 1
 		var pos := Vector3(r.randf_range(-52, 66), 0, r.randf_range(-44, 38))
-		if not _detail_clear(pos, 2.0):
+		if not _detail_clear(pos, 2.0, true):
 			continue
 		_detail_flower(r, pos)
 		placed += 1
@@ -2062,18 +2384,17 @@ func _build_pc_detail() -> void:
 		_detail_hedge(r, Vector3(hx + r.randf_range(-0.6, 0.6), 0, 19.0), 6.4, 0.0)
 		_detail_hedge(r, Vector3(hx + r.randf_range(-0.6, 0.6), 0, 27.6), 6.4, 0.0)
 	for hz in [11.0, 13.0, 15.0, 17.0]:
-		_detail_bush(r, Vector3(-10.9, 0, hz), 1.05)
-		_detail_bush(r, Vector3(11.2, 0, hz), 1.05)
-	for px in range(-11, 12, 3):
-		if px < -8:
-			continue  # platform ramp
+		_detail_bush(r, Vector3(-12.6, 0, hz), 0.9)
+		_detail_bush(r, Vector3(14.6, 0, hz), 0.9)
+	for px in [-11, 11]:
+		# planters only at the far ends: the platform access stays open
 		_detail_part("box", Vector3(px, PLATFORM_Y + 0.24, 9.62),
 			Vector3(1.7, 0.48, 0.55), MATS["stone_dark"], Vector3.ZERO, true, 90.0)
 		_detail_bush(r, Vector3(px, PLATFORM_Y + 0.42, 9.62), 0.62)
 
 	# --- crates, barrels and excavation props near paths and ruins
 	var prop_spots: Array = []
-	for i in 46:
+	for i in int(46.0 * density):
 		var pos := Vector3(r.randf_range(-30, 34), 0, r.randf_range(-28, 20))
 		if _detail_clear(pos, 2.5):
 			prop_spots.append(pos)
@@ -2096,22 +2417,22 @@ func _build_pc_detail() -> void:
 
 	# --- background park buildings and attraction sheds: layered
 	# rooftops behind the tree line, like the reference skyline
-	for i in 15:
+	for i in int(15.0 * density):
 		var bx := -104.0 + i * 14.5 + r.randf_range(-3.0, 3.0)
-		_detail_building(r, Vector3(bx, 0, r.randf_range(-104, -84)),
-			r.randf_range(10, 17), r.randf_range(11, 30), r.randf_range(10, 15),
-			r.randf_range(-0.08, 0.08))
-	for i in 11:
-		var bx2 := -88.0 + i * 17.0 + r.randf_range(-3.0, 3.0)
-		_detail_building(r, Vector3(bx2, 0, r.randf_range(58, 82)),
+		_detail_building(r, Vector3(bx, 0, r.randf_range(-112, -92)),
 			r.randf_range(10, 16), r.randf_range(9, 24), r.randf_range(10, 14),
 			r.randf_range(-0.08, 0.08))
-	for i in 7:
+	for i in int(11.0 * density):
+		var bx2 := -88.0 + i * 17.0 + r.randf_range(-3.0, 3.0)
+		_detail_building(r, Vector3(bx2, 0, r.randf_range(64, 88)),
+			r.randf_range(10, 15), r.randf_range(8, 20), r.randf_range(10, 13),
+			r.randf_range(-0.08, 0.08))
+	for i in int(7.0 * density):
 		_detail_building(r, Vector3(r.randf_range(-104, -88), 0, -58.0 + i * 17.0),
 			r.randf_range(10, 15), r.randf_range(9, 22), r.randf_range(10, 14), 0.05)
 		_detail_building(r, Vector3(r.randf_range(104, 120), 0, -58.0 + i * 17.0),
 			r.randf_range(10, 15), r.randf_range(9, 22), r.randf_range(10, 14), -0.05)
-	print("[render] PC detail layer built")
+	print("[render] PC detail layer built density=", density)
 
 
 const GATE_Z := 3.1
@@ -2445,6 +2766,44 @@ func _queue_rail(p1: Vector3, p2: Vector3, parent: Node = null) -> void:
 		cylm(par, pp + Vector3(0, 0.46, 0), 0.055, 0.065, 0.92, MATS["wood_dark"])
 		spherem(par, pp + Vector3(0, 0.95, 0), 0.07, MATS["wood_dark"])
 
+func _rock_at(parent: Node, pos: Vector3, r: float) -> void:
+	if parent == self:
+		_rock(pos, r)
+	else:
+		spherem(parent, pos + Vector3(0, r * 0.35, 0), r, MATS["stone_dark"],
+			Vector3(1.0, 0.65, 0.9))
+
+func _build_fastpass_lane(parent: Node, off: Vector3) -> void:
+	# paved lane with a gold carpet, rope rails both sides, carved
+	# stone signs at the entrance and at the merge point
+	var gold := _pmat(Color(0.72, 0.55, 0.22), 0.9)
+	boxm(parent, Vector3(12.6, 0.03, 15.6) + off, Vector3(1.7, 0.06, 12.6), MATS["sandstone"])
+	boxm(parent, Vector3(12.6, 0.065, 15.6) + off, Vector3(0.85, 0.02, 12.6), gold)
+	_queue_rail(Vector3(11.75, 0, 10.4) + off, Vector3(11.75, 0, 20.9) + off, parent)
+	_queue_rail(Vector3(13.45, 0, 10.4) + off, Vector3(13.45, 0, 20.9) + off, parent)
+	# ramp up to the platform + merge paving
+	var ramp := boxm(parent, Vector3(12.75, PLATFORM_Y * 0.5, 10.2) + off, Vector3(1.7, 0.13, 7.0), MATS["wood"])
+	ramp.rotation.x = 0.43
+	beam(parent, Vector3(11.95, 0.75, 10.1) + off, Vector3(11.95, PLATFORM_Y + 0.85, 7.3) + off, 0.04, MATS["wood_dark"])
+	beam(parent, Vector3(13.55, 0.75, 10.1) + off, Vector3(13.55, PLATFORM_Y + 0.85, 7.3) + off, 0.04, MATS["wood_dark"])
+	boxm(parent, Vector3(11.7, PLATFORM_Y + 0.04, 6.35) + off, Vector3(1.9, 0.02, 1.1), gold)
+	# entrance posts + carved sign
+	for ax in [11.75, 13.45]:
+		cylm(parent, Vector3(ax, 1.55, 21.3) + off, 0.11, 0.14, 3.1, MATS["wood_dark"])
+		_rock_at(parent, Vector3(ax, 0, 21.3) + off, 0.45)
+	cylm(parent, Vector3(12.6, 3.55, 21.3) + off, 0.10, 0.10, 2.6, MATS["wood_dark"],
+		Vector3(0, 0, PI / 2), 12)
+	_sign_board(parent, Vector3(12.6, 2.78, 21.3) + off, 2.35, 0.78)
+	_carved_text(parent, Vector3(12.6, 2.78, 21.40) + off, "優先パス入口", 0.46)
+	_sign_chains(parent, 3.50 + off.y, Vector3(12.6, 3.20, 21.3) + off, 0.85)
+	_sign_glow(Vector3(12.6, 2.7, 23.0) + off, 0.5, 6.0)
+	_lantern_post(Vector3(13.7, 0, 18.0) + off, 2.5, parent)
+	_lantern_post(Vector3(13.7, 0, 12.5) + off, 2.5, parent)
+	# merge sign on the platform
+	cylm(parent, Vector3(11.55, PLATFORM_Y + 0.85, 7.75) + off, 0.05, 0.06, 1.7, MATS["wood_dark"])
+	_sign_board(parent, Vector3(11.55, PLATFORM_Y + 2.0, 7.75) + off, 1.9, 0.62, 0.0, true)
+	_carved_text(parent, Vector3(11.55, PLATFORM_Y + 2.0, 7.85) + off, "優先パス合流", 0.38)
+
 func _build_queue() -> void:
 	# dirt queue yard south of the station
 	boxm(self, Vector3(0.5, 0.025, 14.3), Vector3(26, 0.05, 10.6), MATS["dirt"])
@@ -2480,6 +2839,12 @@ func _build_queue() -> void:
 	_carved_text(self, wb + Vector3(0, 2.30, 0.10), "待ち時間", 0.30)
 	wait_sign_root = _carved_text(self, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"])
 	_lantern_post(wb + Vector3(1.05, 0, 0.55), 2.3)
+	# second wait-time board halfway through the switchbacks
+	var wb2 := Vector3(-10.35, 0, 12.55)
+	cylm(self, wb2 + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["wood_dark"])
+	_sign_board(self, wb2 + Vector3(0, 2.02, 0), 1.45, 1.12, PI / 2)
+	_carved_text(self, wb2 + Vector3(0.10, 2.30, 0), "待ち時間", 0.30, PI / 2)
+	wait_sign_mid_root = _carved_text(self, wb2 + Vector3(0.10, 1.78, 0), "約0分", 0.40, PI / 2, MATS["vermilion_letter"])
 	# themed dressing inside the queue islands
 	_stone_tablet(Vector3(-4.0, 0, 14.45), 0.12)
 	_stone_tablet(Vector3(3.2, 0, 12.55), PI - 0.1)
@@ -2515,11 +2880,12 @@ func _build_queue() -> void:
 	for pp in [Vector3(-8.6, 0, 16.9), Vector3(2.0, 0, 17.2), Vector3(-2.5, 0, 10.1), Vector3(8.9, 0, 17.4)]:
 		_palm(pp, rng.randf_range(0.75, 0.95))
 	# ramp up to the boarding platform (west end) + platform south rail
-	var ramp := boxm(self, Vector3(-11.0, 0.42, 9.25), Vector3(2.3, 0.13, 2.9), MATS["wood"])
-	ramp.rotation.x = 0.33
-	beam(self, Vector3(-12.05, 0.75, 10.5), Vector3(-12.05, PLATFORM_Y + 0.85, 8.1), 0.04, MATS["wood_dark"])
-	beam(self, Vector3(-9.95, 0.75, 10.5), Vector3(-9.95, PLATFORM_Y + 0.85, 8.1), 0.04, MATS["wood_dark"])
+	var ramp := boxm(self, Vector3(-11.0, PLATFORM_Y * 0.5, 11.6), Vector3(2.3, 0.13, 7.4), MATS["wood"])
+	ramp.rotation.x = 0.41
+	beam(self, Vector3(-12.05, 0.85, 15.0), Vector3(-12.05, PLATFORM_Y + 0.85, 8.1), 0.04, MATS["wood_dark"])
+	beam(self, Vector3(-9.95, 0.85, 15.0), Vector3(-9.95, PLATFORM_Y + 0.85, 8.1), 0.04, MATS["wood_dark"])
 	_queue_rail(Vector3(-9.8, PLATFORM_Y, 9.05), Vector3(11.9, PLATFORM_Y, 9.05))
+	_build_fastpass_lane(self, Vector3.ZERO)
 
 func _build_shop_exit() -> void:
 	# exit path along the west side, past the expedition shop: one
@@ -2575,7 +2941,7 @@ func _build_shop_exit() -> void:
 
 func _build_alight_platform() -> void:
 	# unload platform across the track from the boarding platform
-	boxm(self, Vector3(0, PLATFORM_Y * 0.5, -3.1), Vector3(25.6, PLATFORM_Y, 3.0), MATS["stone"])
+	_platform_slab(self, Vector3(0, 0, -3.1), Vector3(25.6, 0, 3.0))
 	boxm(self, Vector3(0, PLATFORM_Y + 0.015, -3.1), Vector3(25.6, 0.03, 3.0), MATS["wood"])
 	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.95), Vector3(25.6, 0.012, 0.16), MATS["white_paint"])
 	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -2.35), Vector3(25.6, 0.012, 0.42), MATS["yellow"])
@@ -2599,22 +2965,34 @@ func _build_alight_platform() -> void:
 		glow.emission_energy_multiplier = 1.1
 		boxm(self, Vector3(lx, PLATFORM_Y + 3.22, -3.1), Vector3(0.26, 0.36, 0.26), glow)
 	# exit ramp down at the west end toward the shop path
-	var ramp := boxm(self, Vector3(-14.2, 0.42, -3.4), Vector3(2.9, 0.13, 1.2), MATS["wood"])
-	ramp.rotation.z = 0.33
-	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -3.95), Vector3(-15.5, 0.80, -3.95), 0.04, MATS["wood_dark"])
-	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -2.85), Vector3(-15.5, 0.80, -2.85), 0.04, MATS["wood_dark"])
+	var ramp := boxm(self, Vector3(-16.3, PLATFORM_Y * 0.5, -3.4), Vector3(7.2, 0.13, 1.6), MATS["wood"])
+	ramp.rotation.z = 0.42
+	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -4.1), Vector3(-19.6, 0.85, -4.1), 0.04, MATS["wood_dark"])
+	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -2.7), Vector3(-19.6, 0.85, -2.7), 0.04, MATS["wood_dark"])
 	_sign_board(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.42), 1.8, 0.62, 0.0, true)
 	_carved_text(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.32), "出口 →", 0.40)
+func _platform_slab(parent: Node, center: Vector3, size: Vector3) -> void:
+	# elevated slab on pillars: people can walk underneath (2.9m clear)
+	boxm(parent, Vector3(center.x, PLATFORM_Y - 0.16, center.z),
+		Vector3(size.x, 0.32, size.z), MATS["stone"])
+	var nx := int(size.x / 4.0)
+	for i in nx + 1:
+		var px := center.x - size.x * 0.5 + 0.5 + float(i) * (size.x - 1.0) / float(maxi(nx, 1))
+		for pz in [center.z - size.z * 0.5 + 0.45, center.z + size.z * 0.5 - 0.45]:
+			boxm(parent, Vector3(px, (PLATFORM_Y - 0.32) * 0.5, pz),
+				Vector3(0.42, PLATFORM_Y - 0.32, 0.42), MATS["stone_dark"])
+			boxm(parent, Vector3(px, 0.09, pz), Vector3(0.8, 0.18, 0.8), MATS["concrete"])
+
 func _build_station() -> void:
 	# platform body + paved top + safety lines
-	boxm(self, Vector3(0, PLATFORM_Y * 0.5, 5.4), Vector3(24, PLATFORM_Y, 7.6), MATS["stone"])
+	_platform_slab(self, Vector3(0, 0, 5.4), Vector3(24, 0, 7.6))
 	boxm(self, Vector3(0, PLATFORM_Y + 0.015, 5.4), Vector3(24, 0.03, 7.6), MATS["sandstone"])
 	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.95), Vector3(24, 0.012, 0.16), MATS["white_paint"])
 	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 2.35), Vector3(24, 0.012, 0.42), MATS["yellow"])
 	# access ramp + steps at both ends
 	for sx in [-1.0, 1.0]:
-		var ramp := boxm(self, Vector3(sx * 13.4, 0.42, 7.6), Vector3(2.8, 0.14, 2.2), MATS["concrete"])
-		ramp.rotation.z = sx * 0.30
+		var ramp := boxm(self, Vector3(sx * 15.6, PLATFORM_Y * 0.5, 7.6), Vector3(7.4, 0.14, 2.2), MATS["concrete"])
+		ramp.rotation.z = sx * 0.41
 	# roof: sloped metal panels, fascia, beams, columns
 	var roof := boxm(self, Vector3(0, PLATFORM_Y + 4.42, 5.1), Vector3(25.6, 0.18, 9.2), MATS["thatch"])
 	roof.rotation.x = 0.045
@@ -2660,9 +3038,9 @@ func _build_station() -> void:
 				cylm(self, Vector3(lx, PLATFORM_Y + 0.45, qz), 0.05, 0.06, 0.9, MATS["wood_dark"])
 				cylm(self, Vector3(lx, PLATFORM_Y + 0.03, qz), 0.16, 0.18, 0.06, MATS["stone_dark"])
 	# expedition stores corner: crates, barrels, rope
-	_crate(Vector3(-11.2, PLATFORM_Y, 8.3), 0.78, 0.2)
-	_crate(Vector3(-11.2, PLATFORM_Y + 0.78, 8.3), 0.60, -0.3)
-	_crate(Vector3(-10.2, PLATFORM_Y, 8.45), 0.62, 0.55)
+	# crates tucked into the far west corner, clear of the ramp walkway
+	_crate(Vector3(-12.9, PLATFORM_Y, 8.9), 0.78, 0.2)
+	_crate(Vector3(-12.9, PLATFORM_Y + 0.78, 8.9), 0.60, -0.3)
 	_barrel(Vector3(-11.5, PLATFORM_Y, 7.2))
 	_barrel(Vector3(10.4, PLATFORM_Y, 7.9))
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.55, 8.45), Vector3(1.5, 1.9, 0.10), MATS["steel_dark"])
@@ -2736,7 +3114,7 @@ func _build_panel() -> void:
 		spherem(root, lp + normal * 0.028, 0.042, lm, Vector3(1, 0.72, 1))
 		panel_lamps[d[0]] = lm
 		_mark_live(lm)
-		_panel_label(root, lp + basis * Vector3(0, 0.01, -0.10), d[3], 13, Color(0.92, 0.93, 0.90), slope)
+		_panel_label(root, lp + basis * Vector3(0, 0.012, 0.085), d[3], 16, Color(0.96, 0.97, 0.94), slope)
 	# buttons: gate open / gate close / dispatch (big)
 	var btn_defs := [["gate_open", -0.56, 0.105, Color(0.90, 0.58, 0.14), "ゲート開"],
 		["gate_close", 0.0, 0.105, Color(0.78, 0.30, 0.22), "ゲート閉"],
@@ -2759,7 +3137,7 @@ func _panel_button_enabled(kind: String) -> bool:
 		"gate_open":
 			if state == State.WAIT_ALIGHT_OPEN:
 				return true
-			return phase == Phase.OPEN and not closing and state == State.WAIT_GATE and not queue.is_empty()
+			return phase == Phase.OPEN and state == State.WAIT_GATE and not staged_seats[0].is_empty()
 		"gate_close": return state == State.WAIT_CLOSE or state == State.WAIT_ALIGHT_CLOSE
 		"dispatch":
 			if state == State.READY:
@@ -2955,15 +3333,15 @@ func _build_bicycle() -> void:
 	# haul cable: drum -> pulley post at the platform corner -> lift-base housing
 	var drum_top := BIKE_POS + drum_c + Vector3(0, 0.30, 0)
 	var pulley_top := Vector3(11.85, PLATFORM_Y + 1.10, 1.95)
-	var housing_top := Vector3(15.0, 1.30, -1.4)
+	var housing_top := Vector3(18.2, 1.30, -1.8)
 	_chain_run(self, drum_top, pulley_top)
 	_chain_run(self, pulley_top, housing_top)
 	cylm(self, Vector3(11.85, PLATFORM_Y + 0.55, 1.95), 0.06, 0.08, 1.1, wood)
 	beam(self, Vector3(11.85, PLATFORM_Y + 0.95, 1.95), Vector3(11.35, PLATFORM_Y + 0.05, 2.45), 0.035, wood)
 	_wheel(self, pulley_top, 0.17, iron, MATS["bronze_dark"])
 	# lift-base sprocket housing beside the track
-	boxm(self, Vector3(15.0, 0.55, -1.4), Vector3(1.15, 1.1, 1.15), MATS["stone"])
-	boxm(self, Vector3(15.0, 1.16, -1.4), Vector3(1.3, 0.12, 1.3), wood)
+	boxm(self, Vector3(18.2, 0.55, -1.8), Vector3(1.15, 1.1, 1.15), MATS["stone"])
+	boxm(self, Vector3(18.2, 1.16, -1.8), Vector3(1.3, 0.12, 1.3), wood)
 	_wheel(self, housing_top + Vector3(0, 0.05, 0), 0.24, iron, MATS["bronze_dark"])
 	_lantern_post(Vector3(9.78, PLATFORM_Y, 4.05), 2.3)
 	_merge_subtree(crank_node, pedal_nodes)
@@ -2999,6 +3377,7 @@ func _pose_avatar() -> void:
 	node.position = BIKE_POS + Vector3(-0.08, 1.06 - 0.90 + bob, 0)
 	node.rotation = Vector3(0, PI / 2.0, 0)  # face +x, toward the lift
 	avatar["stand"].rotation = Vector3(0.06, 0, sin(pedal_angle) * 0.035)
+	_play_person(avatar, "drive")
 	# legs follow the pedals: crank centre is 0.12 ahead / 0.56 below the hips
 	for leg in [["hip_r", "knee_r", "ankle_r", pedal_angle],
 			["hip_l", "knee_l", "ankle_l", pedal_angle + PI]]:
@@ -3535,24 +3914,18 @@ func _reset_train2() -> void:
 	train2_photo_taken = false
 	train2_priority_count = 0
 	for b in train2_bars:
-		b["checked"] = false
-		b["lamp_mat"].albedo_color = Color(0.85, 0.18, 0.15)
-		b["lamp_mat"].emission = Color(0.85, 0.18, 0.15)
+		_reset_bar(b)
 	_place_train(train2_cars, train2_s)
 
 func _train2_start_board() -> void:
 	train2_riders.clear()
-	var n := mini(_capacity(), queue.size())
+	_auto_guide_batch(0)
 	var prio_n := 0
-	for i in n:
-		var p: Dictionary = queue[i]
-		p["seat"] = i
+	for p in _take_staged(0):
 		p["train"] = 2
 		if p["priority"]:
 			prio_n += 1
 		train2_riders.append(p)
-	for i in n:
-		queue.remove_at(0)
 	train2_priority_count = prio_n
 	gate_target = 1.0
 	train2_dwell = "board"
@@ -3561,23 +3934,17 @@ func _train2_start_board() -> void:
 		var seat: int = p["seat"]
 		var sx := _seat_world_x(seat)
 		var cx: float = CAR_OFFSETS[_seat_car(seat)]
+		var wp := _guest_approach_wp(p, 0, cx)
 		p["phase"] = "walk"
 		p["dest"] = "seat"
-		var wp: Array = []
-		var acc := 0.0
-		for j in QUEUE_PATH.size() - 1:
-			var seg := QUEUE_PATH[j].distance_to(QUEUE_PATH[j + 1])
-			if acc + seg > float(p["queue_d"]) + 0.15:
-				wp.append(QUEUE_PATH[j + 1])
-			acc += seg
-		wp.append(Vector3(cx, PLATFORM_Y, 6.35))
-		wp.append(Vector3(cx, PLATFORM_Y, 3.55))
 		wp.append(Vector3(cx, PLATFORM_Y, 2.45))
 		wp.append(Vector3(sx, PLATFORM_Y, 1.85))
 		p["wp"] = wp
 	_update_wait_sign()
 
 func _train2_start_alight() -> void:
+	for b in train2_bars:
+		_reset_bar(b)
 	var sat := _ride_satisfaction(train2_riders, 0, 0.0, train2_priority_count)
 	_award_ride(train2_riders, sat)
 	_merch_roll(train2_riders, train2_photo_taken)
@@ -3596,10 +3963,6 @@ func _train2_start_alight() -> void:
 		p["wp"] = _exit_waypoints(p)
 
 func _train2_dispatch() -> void:
-	for b in train2_bars:
-		b["checked"] = false
-		b["lamp_mat"].albedo_color = Color(0.85, 0.18, 0.15)
-		b["lamp_mat"].emission = Color(0.85, 0.18, 0.15)
 	var income := _collect_fare(train2_riders)
 	train2_photo_taken = false
 	train2_dwell = ""
@@ -3622,7 +3985,7 @@ func _update_train2(delta: float) -> void:
 				if gone or train2_timer > 16.0:
 					gate_target_alight = 0.0
 					train2_riders = []
-					if phase == Phase.OPEN and not closing and not queue.is_empty():
+					if phase == Phase.OPEN and not queue.is_empty():
 						_train2_start_board()
 					else:
 						train2_dwell = "wait"
@@ -3634,6 +3997,7 @@ func _update_train2(delta: float) -> void:
 						seated = false
 				if seated or train2_timer > 20.0:
 					gate_target = 0.0
+					_schedule_empty_bars(train2_bars)
 					train2_dwell = "bar"
 					train2_timer = 0.0
 			"bar":
@@ -3641,18 +4005,19 @@ func _update_train2(delta: float) -> void:
 					train2_timer = 0.0
 					var next_idx := -1
 					for i in _active_bar_indices(train2_bars):
-						if not train2_bars[i]["checked"]:
+						if not train2_bars[i]["checked"] and train2_bars[i]["lowered"]:
 							next_idx = i
 							break
 					if next_idx >= 0:
 						var b: Dictionary = train2_bars[next_idx]
 						b["checked"] = true
+						b["tug"] = 0.22
 						b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
 						b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
-					else:
+					elif _bars_done(train2_bars) >= _capacity():
 						_train2_dispatch()
 			"wait":
-				if phase == Phase.OPEN and not closing and not queue.is_empty():
+				if phase == Phase.OPEN and not queue.is_empty():
 					_train2_start_board()
 				elif closing or phase != Phase.OPEN \
 						or (state == State.RUNNING and _dist_ahead(train_s, train2_s) < 30.0):
@@ -3687,7 +4052,7 @@ func _update_train2(delta: float) -> void:
 		_place_train(train2_cars, train2_s)
 		if not train2_riders.is_empty():
 			_train2_start_alight()
-		elif not queue.is_empty() and not closing:
+		elif not queue.is_empty():
 			_train2_start_board()
 		else:
 			train2_dwell = "wait"
@@ -3847,9 +4212,14 @@ func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 			lamp.position = Vector3(0.80, 0.94, 0.02 + si * 0.26)
 			car.add_child(lamp)
 			cylm(car, Vector3(0.78, 0.94, 0.02 + si * 0.26), 0.09, 0.09, 0.05, MATS["black"], Vector3(0, 0, PI / 2), 14)
-			bar_list.append({"pivot": pivot, "lamp_mat": lamp_mat, "checked": false, "car": ci, "seat": si, "tooth": 0, "tug": 0.0})
+			bar_list.append({"pivot": pivot, "lamp_mat": lamp_mat, "checked": false,
+				"lowered": false, "lowering": false, "lower_delay": -1.0,
+				"occupied": false, "car": ci, "seat": si, "tooth": 0, "tug": 0.0})
 			car_bar_pivots.append(pivot)
 			_mark_live(lamp_mat)
+			# merge the bar's own parts (ratchet teeth etc.) into a few
+			# meshes so Web stays under the visible-instance limit
+			_merge_subtree(pivot)
 
 		_merge_subtree(car, car_bar_pivots)
 
@@ -3863,7 +4233,8 @@ func _limb(parent: Node, pos: Vector3, length: float, r_top: float, r_bot: float
 	# articulated segment: pivot at the joint, mesh hanging down -y, end pivot at the next joint
 	var pivot := _joint(parent, pos)
 	cylm(pivot, Vector3(0, -length * 0.5, 0), r_top, r_bot, length, material, Vector3.ZERO, 12)
-	spherem(pivot, Vector3.ZERO, r_top * 1.02, material)
+	if not geometry_merge_enabled:
+		spherem(pivot, Vector3.ZERO, r_top * 1.02, material)
 	var end := _joint(pivot, Vector3(0, -length, 0))
 	return {"pivot": pivot, "end": end}
 
@@ -3896,6 +4267,15 @@ func _head(parent: Node, center: Vector3, f: float, skin_m: Material, hair_m: Ma
 	var nose_s: float = [1.0, 0.8, 1.15, 0.9, 1.05, 0.85, 1.2, 0.75][v]
 	var face_w: float = [0.92, 0.98, 0.88, 0.95, 0.90, 1.0, 0.94, 0.86][v]
 	var head := _joint(parent, center)
+	if geometry_merge_enabled:
+		# Web/Android: simplified head (skull + hair cap + eyes) so the
+		# visible GeometryInstance count stays under the Web limit
+		spherem(head, Vector3.ZERO, 0.19, skin_m, Vector3(face_w, 1.06, 0.98))
+		spherem(head, Vector3(0, 0.055, -f * 0.03), 0.195, hair_m, Vector3(face_w, 0.92, 0.98))
+		var pupil_m := _pmat(Color(0.10, 0.08, 0.07), 0.25)
+		for ax in [-1.0, 1.0]:
+			spherem(head, Vector3(ax * eye_dx, 0.018, f * 0.165), eye_r * 0.7, pupil_m)
+		return
 	# skull + jaw/cheeks + ears
 	spherem(head, Vector3.ZERO, 0.19, skin_m, Vector3(face_w, 1.06, 0.98))
 	spherem(head, Vector3(0, -0.095, f * 0.035), 0.125, skin_m, Vector3(face_w * 0.88, 0.82, 0.92))
@@ -3958,6 +4338,36 @@ func _torso(parent: Node, pelvis_y: float, shirt_m: Material, pants_m: Material)
 func _make_person(shirt: Color, pants: Color, skin: Color, hair: Color, style: int, hscale: float) -> Dictionary:
 	var root := Node3D.new()
 	root.scale = Vector3.ONE * hscale
+	# Kenney Mini Characters (CC0): 2 skinned meshes + walk/idle/sit anims.
+	# Staff uniform colour selects the worker variant.
+	var variant := 13 if shirt.is_equal_approx(Color(0.20, 0.58, 0.55)) \
+			or shirt.is_equal_approx(Color(0.22, 0.64, 0.60)) \
+			else absi(style * 7 + int(shirt.r * 10.0) + int(pants.g * 10.0)) % 13
+	var stand_k := Node3D.new()
+	root.add_child(stand_k)
+	var shadow_mat_k := _pmat(Color(0.05, 0.07, 0.05, 0.42), 1.0)
+	shadow_mat_k.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	shadow_mat_k.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var disc_k := cylm(stand_k, Vector3(0.06, 0.02, 0.04), 0.34, 0.34, 0.015, shadow_mat_k, Vector3.ZERO, 20)
+	disc_k.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var model := _kenney_instance(KENNEY_CHARS[variant], stand_k, Vector3.ZERO, 2.18)
+	if model:
+		var sit_k := Node3D.new()
+		sit_k.visible = false
+		root.add_child(sit_k)
+		var joints_k := {}
+		for jn in ["sh_l", "el_l", "sh_r", "el_r", "hip_l", "knee_l", "ankle_l", "hip_r", "knee_r", "ankle_r"]:
+			joints_k[jn] = Node3D.new()
+		var ap := _find_anim(model)
+		if ap:
+			for an in ap.get_animation_list():
+				ap.get_animation(an).loop_mode = Animation.LOOP_LINEAR
+			ap.play("idle")
+			ap.seek(randf() * 1.5, true)
+		return {"node": root, "stand": stand_k, "sit": sit_k, "joints": joints_k,
+				"anim": ap, "model": model}
+	root.remove_child(stand_k)
+	stand_k.queue_free()
 	var shirt_m := _tmat(_noise_tex(80 + style, 0.18, 0.08, 0.6), shirt, 0.92)
 	var pants_m := _tmat(_noise_tex(90 + style, 0.18, 0.08, 0.6), pants, 0.94)
 	var skin_m := _pmat(skin, 0.62)
@@ -3966,6 +4376,13 @@ func _make_person(shirt: Color, pants: Color, skin: Color, hair: Color, style: i
 	# ---- standing / walking rig (faces +z), with shoulder/elbow/wrist and hip/knee/ankle joints ----
 	var stand := Node3D.new()
 	root.add_child(stand)
+	# dark contact shadow disc: grounds the person even where the
+	# directional shadow is soft or out of range
+	var shadow_mat := _pmat(Color(0.05, 0.07, 0.05, 0.42), 1.0)
+	shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var disc := cylm(stand, Vector3(0.06, 0.02, 0.04), 0.34, 0.34, 0.015, shadow_mat, Vector3.ZERO, 20)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_torso(stand, 0.92, shirt_m, pants_m)
 	var joints := {}
 	var arm_l := _arm(stand, -1.0, 1.42, shirt_m, skin_m)
@@ -4021,6 +4438,7 @@ func _make_person(shirt: Color, pants: Color, skin: Color, hair: Color, style: i
 	return {"node": root, "stand": stand, "sit": sit, "joints": joints}
 
 func _pose_neutral(p: Dictionary) -> void:
+	_play_person(p, "idle")
 	var j: Dictionary = p["joints"]
 	j["sh_l"].rotation = Vector3(0.03, 0, -0.10)
 	j["sh_r"].rotation = Vector3(-0.03, 0, 0.10)
@@ -4036,6 +4454,7 @@ func _pose_neutral(p: Dictionary) -> void:
 	p["stand"].position.y = 0.0
 
 func _pose_walk(p: Dictionary, phase: float) -> float:
+	_play_person(p, "walk", 1.15)
 	# gait: legs swing from the hip, knees fold during swing-through,
 	# arms counter-swing from the shoulder with a natural elbow bend
 	var j: Dictionary = p["joints"]
@@ -4099,6 +4518,56 @@ func _bars_done(bar_list: Array) -> int:
 			done += 1
 	return done
 
+func _reset_bar(b: Dictionary, closed := false) -> void:
+	b["checked"] = closed
+	b["lowered"] = closed
+	b["lowering"] = false
+	b["lower_delay"] = -1.0
+	b["occupied"] = false
+	b["tug"] = 0.0
+	b["tooth"] = 0
+	var c := Color(0.25, 0.85, 0.35) if closed else Color(0.85, 0.18, 0.15)
+	b["lamp_mat"].albedo_color = c
+	b["lamp_mat"].emission = c
+
+func _bar_for_seat(bar_list: Array, seat: int, slot := 0) -> Dictionary:
+	for b in bar_list:
+		var bar_seat: int
+		if slot == 1:
+			bar_seat = int(b["car"]) * 2 + int(b["seat"])
+		else:
+			bar_seat = (int(b["car"]) - (0 if up_extra_car else 1)) * 2 + int(b["seat"])
+		if bar_seat == seat and _bar_active(b):
+			return b
+	return {}
+
+func _schedule_passenger_bar(p: Dictionary) -> void:
+	# Real flow: the guest pulls their own lap bar down shortly after
+	# sitting, each seat at a slightly different moment. Staff only
+	# pull-test it afterwards.
+	var slot := int(p.get("coaster", 0))
+	var bar_list: Array = c2_bars if slot == 1 else \
+		(train2_bars if int(p.get("train", 1)) == 2 else bars)
+	var b := _bar_for_seat(bar_list, int(p["seat"]), slot)
+	if b.is_empty():
+		return
+	b["occupied"] = true
+	if not b["lowered"] and not b["lowering"]:
+		b["lower_delay"] = 0.45 + float(int(p["seat"]) % 6) * 0.14 + rng.randf_range(0.0, 0.45)
+
+func _schedule_empty_bars(bar_list: Array, slot := 0) -> void:
+	# Empty seats are closed after the gate shuts so no bar flops open;
+	# they still need the same staff pull-test before dispatch.
+	var n := 0
+	for i in _active_bar_indices(bar_list):
+		var b: Dictionary = bar_list[i]
+		if slot == 1 and int(b["car"]) >= 4:
+			continue
+		if not b["occupied"] and not b["lowered"] and not b["lowering"] \
+				and float(b["lower_delay"]) < 0.0:
+			b["lower_delay"] = 0.75 + float(n) * 0.10
+			n += 1
+
 func _seat_world_x(seat: int) -> float:
 	return CAR_OFFSETS[_seat_car(seat)] - 0.30
 
@@ -4157,6 +4626,17 @@ func _obtain_guest() -> Dictionary:
 	badge.visible = false
 	_merge_subtree(badge)
 	g["badge"] = badge
+	# umbrella for rainy days (shown only while it rains)
+	var umbrella := Node3D.new()
+	g["stand"].add_child(umbrella)
+	var um_cols := [Color(0.78, 0.30, 0.28), Color(0.28, 0.48, 0.78),
+		Color(0.90, 0.72, 0.28), Color(0.42, 0.66, 0.40)]
+	var canopy := cylm(umbrella, Vector3(0.16, 2.08, 0), 0.06, 0.62, 0.30,
+		_pmat(um_cols[idx % um_cols.size()], 0.85), Vector3.ZERO, 14)
+	canopy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam(umbrella, Vector3(0.16, 1.18, 0), Vector3(0.16, 2.18, 0), 0.018, MATS["steel_dark"])
+	umbrella.visible = false
+	g["umbrella"] = umbrella
 	var bag := Node3D.new()
 	g["stand"].add_child(bag)
 	boxm(bag, Vector3(-0.38, 0.66, 0.14), Vector3(0.26, 0.34, 0.16),
@@ -4202,6 +4682,8 @@ func _spawn_guest(at_slot: bool, group_id: int, force_slot := -1) -> bool:
 	g["shop_done"] = false
 	g["dwell"] = 0.0
 	g["bag"].visible = false
+	if g.has("umbrella"):
+		g["umbrella"].visible = weather == "rain"
 	g["wait_time"] = 0.0
 	# guide staff keep the queue patient; priority guests skip the line
 	var q := _queue_of(slot)
@@ -4211,14 +4693,18 @@ func _spawn_guest(at_slot: bool, group_id: int, force_slot := -1) -> bool:
 	g["priority"] = priority_enabled and (force_priority_next or rng.randf() < prio_rate)
 	force_priority_next = false
 	g["badge"].visible = g["priority"]
-	if at_slot:
+	if g["priority"]:
+		# fast-pass lane distance, not switchback distance
+		g["queue_d"] = maxf(0.0, _path_total(_fastpass_path(slot)) - 3.0) if at_slot else 0.0
+	elif at_slot:
 		g["queue_d"] = _queue_slot_d(q.size())
 	else:
 		g["queue_d"] = 0.0
 	_pose_neutral(g)
-	var pos := _queue_pos_at(g["queue_d"], slot)
+	var spawn_path: Array = _fastpass_path(slot) if g["priority"] else _queue_path(slot)
+	var pos := _path_pos_at(spawn_path, g["queue_d"])
 	g["node"].global_position = pos
-	var ahead := _queue_pos_at(minf(_queue_total(slot), g["queue_d"] + 0.6), slot)
+	var ahead := _path_pos_at(spawn_path, minf(_path_total(spawn_path), g["queue_d"] + 0.6))
 	var dir := ahead - pos
 	if dir.length() > 0.01:
 		g["node"].rotation = Vector3(0, atan2(dir.x, dir.z), 0)
@@ -4247,6 +4733,240 @@ func _spawn_burst(n: int, at_slot: bool) -> void:
 func _queue_slot_d(index: int) -> float:
 	return maxf(0.0, _queue_total() - 3.0 - float(index) * 0.95)
 
+# ---------- gate guiding (player assigns groups to cars) ----------
+# The player aims at a waiting group and chooses which car's gate
+# lane they enter. Only guided guests may board. _auto_guide_batch is
+# the separated automation used by the second train / second coaster
+# (and autotest/movie); a future hired guide post can call it too.
+func _active_cars(slot: int) -> Array:
+	if slot == 1:
+		return [0, 1, 2, 3]
+	return [0, 1, 2, 3, 4, 5] if up_extra_car else [1, 2, 3, 4]
+
+func _car_seats(slot: int, car_idx: int) -> Array:
+	var base := car_idx * 2 if slot == 1 else (car_idx - (0 if up_extra_car else 1)) * 2
+	return [base, base + 1]
+
+func _car_number(slot: int, car_idx: int) -> int:
+	return car_idx + 1 if slot == 1 else car_idx - (0 if up_extra_car else 1) + 1
+
+func _can_guide(slot: int) -> bool:
+	if phase != Phase.OPEN:
+		return false  # guiding continues past closing until guests are done
+	if slot == 0 and (state == State.BOARDING or state == State.WAIT_CLOSE):
+		return false  # gate is open: nobody new enters the lanes
+	return staged_seats[slot].size() < _capacity_of(slot)
+
+func _guide_candidates(slot: int) -> Array:
+	# first few unassigned groups, in queue order (fast-pass first)
+	var out: Array = []
+	var seen := {}
+	for g in _queue_of(slot):
+		if g["phase"] != "queue":
+			continue
+		var gid: int = g["group"]
+		if seen.has(gid):
+			continue
+		seen[gid] = true
+		out.append(gid)
+		if out.size() >= 8:
+			break
+	return out
+
+func _guide_members(slot: int, gid: int) -> Array:
+	var out: Array = []
+	for g in _queue_of(slot):
+		if g["phase"] == "queue" and int(g["group"]) == gid:
+			out.append(g)
+	return out
+
+func _free_seats_from(slot: int, car_idx: int) -> Array:
+	var cars := _active_cars(slot)
+	var start := cars.find(car_idx)
+	var out: Array = []
+	if start < 0:
+		return out
+	for k in range(start, cars.size()):
+		for seat in _car_seats(slot, cars[k]):
+			if not staged_seats[slot].has(seat):
+				out.append(seat)
+	return out
+
+func _guest_approach_wp(g: Dictionary, slot: int, cx: float) -> Array:
+	# waypoints from wherever the guest waits to the car lane entrance
+	var off := C2_OFFSET if slot == 1 else Vector3.ZERO
+	var wp: Array = []
+	if g["phase"] == "staged" or g.get("dest", "") == "stage":
+		wp.append(Vector3(cx, PLATFORM_Y, 3.55 + off.z))
+		return wp
+	var path: Array = _fastpass_path(slot) if g["priority"] else _queue_path(slot)
+	var acc := 0.0
+	for j in path.size() - 1:
+		var seg: float = path[j].distance_to(path[j + 1])
+		if acc + seg > float(g["queue_d"]) + 0.15:
+			wp.append(path[j + 1])
+		acc += seg
+	wp.append(Vector3(cx, PLATFORM_Y, 6.35 + off.z))
+	wp.append(Vector3(cx, PLATFORM_Y, 3.55 + off.z))
+	return wp
+
+func _guide_group_to_car(members: Array, slot: int, car_idx: int) -> bool:
+	if members.is_empty() or not _can_guide(slot):
+		return false
+	var free := _free_seats_from(slot, car_idx)
+	if free.size() < members.size():
+		return false
+	var off := C2_OFFSET if slot == 1 else Vector3.ZERO
+	for i in members.size():
+		var g: Dictionary = members[i]
+		var seat: int = free[i]
+		g["seat"] = seat
+		staged_seats[slot][seat] = g
+		var cx: float = (CAR_OFFSETS[_seat_car(seat)] if slot == 0 \
+			else CAR_OFFSETS[seat / 2] + off.x)
+		var wp := _guest_approach_wp(g, slot, cx)
+		wp[wp.size() - 1] = Vector3(cx + SEAT_X[seat % 2], PLATFORM_Y, 3.55 + off.z)
+		g["phase"] = "walk"
+		g["dest"] = "stage"
+		g["wp"] = wp
+	_show_message(_t("%d人のグループを%d号車の列へ案内しました（ゲート前 %d / %d人）" % [
+		members.size(), _car_number(slot, car_idx), staged_seats[slot].size(), _capacity_of(slot)],
+		"Guided a group of %d to car %d (%d / %d at the gate)" % [
+		members.size(), _car_number(slot, car_idx), staged_seats[slot].size(), _capacity_of(slot)]))
+	if guide_mode and slot == guide_slot:
+		_advance_guide_mode()
+	return true
+
+func _advance_guide_mode() -> void:
+	# Stay in guide mode: move straight to the next group that fits the
+	# remaining seats; end only when full or nobody fits / is waiting.
+	var remaining: int = _capacity_of(guide_slot) - staged_seats[guide_slot].size()
+	if remaining > 0 and _can_guide(guide_slot):
+		for gid in _guide_candidates(guide_slot):
+			var members := _guide_members(guide_slot, gid)
+			if members.size() <= remaining:
+				guide_members = members
+				_refresh_guide_panel()
+				if guide_panel:
+					guide_panel.visible = true
+				return
+	_show_message(_t("案内完了（ゲート前 %d / %d人）" % [
+		staged_seats[guide_slot].size(), _capacity_of(guide_slot)],
+		"Guiding done (%d / %d at the gate)" % [
+		staged_seats[guide_slot].size(), _capacity_of(guide_slot)]))
+	_close_guide_panel()
+
+func _auto_guide_batch(slot: int) -> void:
+	# group-aware automatic assignment (second train / second coaster /
+	# future hired guide). Pairs stay together where possible.
+	var guard := 0
+	while _can_guide(slot) and guard < 16:
+		guard += 1
+		var placed := false
+		var all_gids: Array = []
+		for g in _queue_of(slot):
+			if g["phase"] == "queue" and not all_gids.has(g["group"]):
+				all_gids.append(g["group"])
+		for gid in all_gids:
+			var members := _guide_members(slot, gid)
+			if members.size() > _capacity_of(slot) - staged_seats[slot].size():
+				continue
+			# prefer a car with both seats free for pairs/groups
+			var best_car := -1
+			for car_idx in _active_cars(slot):
+				var free_here := 0
+				for seat in _car_seats(slot, car_idx):
+					if not staged_seats[slot].has(seat):
+						free_here += 1
+				if free_here >= mini(2, members.size()):
+					best_car = car_idx
+					break
+				if best_car < 0 and _free_seats_from(slot, car_idx).size() >= members.size():
+					best_car = car_idx
+			if best_car >= 0 and _guide_group_to_car(members, slot, best_car):
+				placed = true
+				break
+		if not placed:
+			break
+
+func _open_guide_panel(members: Array, slot: int) -> void:
+	guide_members = members
+	guide_slot = slot
+	guide_mode = true
+	if not touch_mode:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_refresh_guide_panel()
+	if guide_panel:
+		guide_panel.visible = true
+
+func _close_guide_panel() -> void:
+	var was_mode := guide_mode
+	guide_mode = false
+	guide_members = []
+	if guide_panel:
+		guide_panel.visible = false
+	if was_mode and not touch_mode and phase in [Phase.OPEN, Phase.PREOPEN]:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _refresh_guide_panel() -> void:
+	if guide_box == null:
+		return
+	for c in guide_box.get_children():
+		guide_box.remove_child(c)
+		c.queue_free()
+	if guide_members.is_empty():
+		return
+	var waiting := 0
+	for g in _queue_of(guide_slot):
+		if g["phase"] == "queue":
+			waiting += 1
+	var title := _hud_label(guide_box, _t("案内モード中：グループ案内（%d人%s）" % [guide_members.size(),
+		"・優先パス" if guide_members[0]["priority"] else ""],
+		"Guide mode: group (%d guests%s)" % [guide_members.size(),
+		", fast pass" if guide_members[0]["priority"] else ""]), 19)
+	title.add_theme_color_override("font_color", Color(0.16, 0.13, 0.10))
+	var sub := _hud_label(guide_box, _t("何号車のゲート前に入れますか？（空き %d席／ゲート前 %d人／未案内 %d人）" % [
+		_capacity_of(guide_slot) - staged_seats[guide_slot].size(),
+		staged_seats[guide_slot].size(), waiting],
+		"Which car's gate lane? (%d free / %d at gate / %d waiting)" % [
+		_capacity_of(guide_slot) - staged_seats[guide_slot].size(),
+		staged_seats[guide_slot].size(), waiting]), 15)
+	sub.add_theme_color_override("font_color", Color(0.35, 0.28, 0.18))
+	for car_idx in _active_cars(guide_slot):
+		var free_here := 0
+		for seat in _car_seats(guide_slot, car_idx):
+			if not staged_seats[guide_slot].has(seat):
+				free_here += 1
+		var fits := _free_seats_from(guide_slot, car_idx).size() >= guide_members.size()
+		var label := _t("%d号車（空き%d席）" % [_car_number(guide_slot, car_idx), free_here],
+			"Car %d (%d free)" % [_car_number(guide_slot, car_idx), free_here])
+		if not fits:
+			label += _t("　入りきりません", "  does not fit")
+		var ci: int = car_idx
+		var members_copy := guide_members.duplicate()
+		var slot_copy := guide_slot
+		_make_button(guide_box, label,
+			func() -> void: _guide_group_to_car(members_copy, slot_copy, ci),
+			not fits, 46 if touch_mode else 40, 17)
+	_make_button(guide_box, _t("やめる（案内モード終了）", "Cancel (exit guide mode)"),
+		func() -> void: _close_guide_panel(), false, 40, 15)
+
+func _take_staged(slot: int) -> Array:
+	var out := _staged_guests(slot)
+	var q := _queue_of(slot)
+	for g in out:
+		q.erase(g)
+	staged_seats[slot] = {}
+	return out
+
+func _staged_guests(slot: int) -> Array:
+	var seats: Array = staged_seats[slot].keys()
+	seats.sort()
+	var out: Array = []
+	for seat in seats:
+		out.append(staged_seats[slot][seat])
+	return out
+
 func _update_guests(delta: float) -> void:
 	if shot_mode > 0:
 		return
@@ -4262,30 +4982,45 @@ func _update_guests(delta: float) -> void:
 func _update_queue(delta: float, slot: int) -> void:
 	var q := _queue_of(slot)
 	var i := 0
+	var staged_before := 0
 	while i < q.size():
 		var g: Dictionary = q[i]
+		if g["phase"] != "queue":
+			staged_before += 1
+			i += 1
+			continue
 		g["wait_time"] += delta
-		var target := _queue_slot_d(i)
+		var path: Array = _fastpass_path(slot) if g["priority"] else _queue_path(slot)
+		var path_total := _path_total(path)
+		var target: float
+		if g["priority"]:
+			var prio_before := 0
+			for j in i:
+				if q[j]["priority"] and q[j]["phase"] == "queue":
+					prio_before += 1
+			target = maxf(0.0, path_total - 3.0 - float(prio_before) * 0.95)
+		else:
+			target = _queue_slot_d(i - staged_before)
 		var d: float = g["queue_d"]
 		if absf(target - d) > 0.03:
-			var speed := 3.1 if g["priority"] else 1.45
+			var speed := 2.6 if g["priority"] else 1.45
 			var step := clampf(target - d, -speed * delta, speed * delta)
 			g["queue_d"] = d + step
 			g["walk_phase"] += delta * 7.4
 			var gait_cos := _pose_walk(g, g["walk_phase"])
-			var pos := _queue_pos_at(g["queue_d"], slot)
+			var pos := _path_pos_at(path, g["queue_d"])
 			pos.y += absf(gait_cos) * 0.035
 			g["node"].global_position = pos
-			var ahead := _queue_pos_at(clampf(g["queue_d"] + (0.6 if step > 0.0 else -0.6), 0.0, _queue_total(slot)), slot)
+			var ahead := _path_pos_at(path, clampf(g["queue_d"] + (0.6 if step > 0.0 else -0.6), 0.0, path_total))
 			var dir: Vector3 = ahead - g["node"].global_position
 			dir.y = 0.0
 			if dir.length() > 0.01:
 				g["node"].rotation.y = atan2(dir.x, dir.z)
 		else:
 			_pose_neutral(g)
-			var pos2 := _queue_pos_at(d, slot)
+			var pos2 := _path_pos_at(path, d)
 			g["node"].global_position = pos2
-			var ahead2 := _queue_pos_at(minf(_queue_total(slot), d + 0.6), slot)
+			var ahead2 := _path_pos_at(path, minf(path_total, d + 0.6))
 			var dir2 := ahead2 - pos2
 			dir2.y = 0.0
 			if dir2.length() > 0.01:
@@ -4341,10 +5076,13 @@ func _update_wait_sign() -> void:
 	if txt == wait_sign_text or wait_sign_root == null:
 		return
 	wait_sign_text = txt
-	for child in wait_sign_root.get_children():
-		var mi := child as MeshInstance3D
-		if mi and mi.mesh is TextMesh:
-			(mi.mesh as TextMesh).text = txt
+	for root in [wait_sign_root, wait_sign_mid_root]:
+		if root == null:
+			continue
+		for child in root.get_children():
+			var mi := child as MeshInstance3D
+			if mi and mi.mesh is TextMesh:
+				(mi.mesh as TextMesh).text = txt
 
 # ---------- stage 3: decorations / prefab coasters / second coaster ----------
 func _fully_automated() -> bool:
@@ -4715,12 +5453,14 @@ func _ring(parent: Node, center: Vector3, r: float, material: Material, plane :=
 func _build_gimmicks(parent: Node, c: Curve3D, length: float, lv: int, offset: Vector3) -> void:
 	if lv < 2:
 		return
-	var top: float = _lift_top_y(0) if offset == Vector3.ZERO else [5.0, 5.0, 6.6, 9.2, 12.4, 15.6][clampi(lv, 1, 5)]
+	var top: float = _lift_top_y(0) if offset == Vector3.ZERO else [7.3, 7.3, 8.9, 11.5, 14.7, 17.9][clampi(lv, 1, 5)]
 	var wide: float = [0.0, 0.0, 0.8, 1.8, 2.8, 3.8][clampi(lv, 1, 5)]
 	var steel: Material = MATS["steel_dark"]
 	var accent: Material = MATS["red_paint"]
 	# helix: spiral track wrapping the lift turn
-	var hc := Vector3(15.5 + wide * 0.6, 0, -13.5) + offset
+	var gsx: float = [0.0, 0.84, 0.96, 1.10, 1.24, 1.40][clampi(lv, 1, 5)]
+	var gsz: float = [0.0, 0.88, 0.97, 1.08, 1.18, 1.30][clampi(lv, 1, 5)]
+	var hc := Vector3((19.5 + wide * 0.6) * gsx, 0, -13.5 * gsz) + offset
 	var prev := Vector3.ZERO
 	for i in 49:
 		var t := float(i) / 48.0
@@ -4736,24 +5476,24 @@ func _build_gimmicks(parent: Node, c: Curve3D, length: float, lv: int, offset: V
 	if lv >= 3:
 		# vertical loop over the drop + corkscrew around the return hill
 		var lr := clampf(top * 0.34, 2.4, 4.6)
-		_ring(parent, Vector3(9, lr + 0.7, -21.5 - wide * 0.5) + offset, lr, accent)
-		beam(parent, Vector3(9 - lr, 0, -21.5 - wide * 0.5) + offset,
-			Vector3(9 - lr * 0.4, lr + 0.7, -21.5 - wide * 0.5) + offset, 0.09, steel, 8)
-		beam(parent, Vector3(9 + lr, 0, -21.5 - wide * 0.5) + offset,
-			Vector3(9 + lr * 0.4, lr + 0.7, -21.5 - wide * 0.5) + offset, 0.09, steel, 8)
+		_ring(parent, Vector3(10.5 * gsx, lr + 0.7, (-22 - wide * 0.5) * gsz) + offset, lr, accent)
+		beam(parent, Vector3(10.5 * gsx - lr, 0, (-22 - wide * 0.5) * gsz) + offset,
+			Vector3(10.5 * gsx - lr * 0.4, lr + 0.7, (-22 - wide * 0.5) * gsz) + offset, 0.09, steel, 8)
+		beam(parent, Vector3(10.5 * gsx + lr, 0, (-22 - wide * 0.5) * gsz) + offset,
+			Vector3(10.5 * gsx + lr * 0.4, lr + 0.7, (-22 - wide * 0.5) * gsz) + offset, 0.09, steel, 8)
 		var hill_y: float = 1.0 + (top - 1.0) * 0.5
 		var prev2 := Vector3.ZERO
 		for i in 41:
 			var t2 := float(i) / 40.0
 			var a3 := t2 * TAU * 1.5
-			var pt2 := Vector3(-3.4 + t2 * 6.8, hill_y + sin(a3) * 1.55,
-				-18.5 - wide * 0.4 + cos(a3) * 1.55) + offset
+			var pt2 := Vector3((-3.4 + t2 * 6.8) * gsx, hill_y + sin(a3) * 1.55,
+				(-19 - wide * 0.4) * gsz + cos(a3) * 1.55) + offset
 			if i > 0:
 				beam(parent, prev2, pt2, 0.08, MATS["teal_paint"], 8)
 			prev2 = pt2
 	if lv >= 4:
 		# immelmann half-loop at the west turn + zero-G roll over the hill
-		var ic := Vector3(-11.5 - wide * 0.4, 0, -14.5) + offset
+		var ic := Vector3((-12.5 - wide * 0.4) * gsx, 0, -15.5 * gsz) + offset
 		var ir := clampf(top * 0.30, 2.2, 4.2)
 		var prev3 := Vector3.ZERO
 		for i in 21:
@@ -4883,7 +5623,7 @@ func _build_c2() -> void:
 		beam(c2_root, seg[0] + Vector3(0, 1.05, 0), seg[1] + Vector3(0, 1.05, 0), 0.05, MATS["wood_dark"])
 		beam(c2_root, seg[0] + Vector3(0, 0.55, 0), seg[1] + Vector3(0, 0.55, 0), 0.04, MATS["wood_dark"])
 	# boarding platform + roof + name sign
-	boxm(c2_root, Vector3(0, PLATFORM_Y * 0.5, 5.4) + off, Vector3(24, PLATFORM_Y, 7.6), MATS["stone"])
+	_platform_slab(c2_root, Vector3(0, 0, 5.4) + off, Vector3(24, 0, 7.6))
 	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.015, 5.4) + off, Vector3(24, 0.03, 7.6), MATS["sandstone"])
 	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.035, 2.35) + off, Vector3(24, 0.012, 0.42), MATS["yellow"])
 	var roof := boxm(c2_root, Vector3(0, PLATFORM_Y + 4.42, 5.1) + off, Vector3(25.6, 0.18, 9.2), MATS["thatch"])
@@ -4895,7 +5635,7 @@ func _build_c2() -> void:
 	_register_name_sign(1, c2_root, Vector3(0, PLATFORM_Y + 4.62, 9.66) + off, 1.00, 0.0)
 	_sign_glow(Vector3(0, PLATFORM_Y + 4.4, 12.2) + off, 0.6, 9.0)
 	# alighting platform across the track
-	boxm(c2_root, Vector3(0, PLATFORM_Y * 0.5, -3.1) + off, Vector3(25.6, PLATFORM_Y, 3.0), MATS["stone"])
+	_platform_slab(c2_root, Vector3(0, 0, -3.1) + off, Vector3(25.6, 0, 3.0))
 	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.015, -3.1) + off, Vector3(25.6, 0.03, 3.0), MATS["wood"])
 	var canopy := boxm(c2_root, Vector3(0, PLATFORM_Y + 3.95, -3.15) + off, Vector3(25.2, 0.12, 3.7), MATS["canvas"])
 	canopy.rotation.x = -0.05
@@ -4903,7 +5643,7 @@ func _build_c2() -> void:
 		boxm(c2_root, Vector3(px2, PLATFORM_Y + 1.85, -4.35) + off, Vector3(0.22, 3.7, 0.22), MATS["wood_dark"])
 	_sign_board(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.42) + off, 3.1, 1.0)
 	_carved_text(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.32) + off, "降り場", 0.72)
-	var ramp := boxm(c2_root, Vector3(-14.2, 0.42, -3.1) + off, Vector3(2.9, 0.13, 1.6), MATS["wood"])
+	var ramp := boxm(c2_root, Vector3(-16.3, PLATFORM_Y * 0.5, -3.1) + off, Vector3(7.2, 0.13, 1.6), MATS["wood"])
 	ramp.rotation.z = 0.33
 	# air gates for the four cars in use (both sides) + fence runs
 	for side in [1.0, -1.0]:
@@ -4967,6 +5707,7 @@ func _build_c2() -> void:
 	var ramp2 := boxm(c2_root, Vector3(-11.0, 0.42, 9.25) + off, Vector3(2.3, 0.13, 2.9), MATS["wood"])
 	ramp2.rotation.x = 0.33
 	_queue_rail(Vector3(-9.8, PLATFORM_Y, 9.05) + off, Vector3(11.9, PLATFORM_Y, 9.05) + off, c2_root)
+	_build_fastpass_lane(c2_root, off)
 	# exit shop (one per coaster, on the way out)
 	var sp := Vector3(-17.2, 0, 15.8) + off
 	boxm(c2_root, sp + Vector3(0, 1.6, 0), Vector3(6.4, 3.2, 5.2), MATS["wood"])
@@ -5030,9 +5771,7 @@ func _reset_c2() -> void:
 	c2_gate_target = 0.0
 	c2_gate_target_alight = 0.0
 	for b in c2_bars:
-		b["checked"] = false
-		b["lamp_mat"].albedo_color = Color(0.85, 0.18, 0.15)
-		b["lamp_mat"].emission = Color(0.85, 0.18, 0.15)
+		_reset_bar(b)
 	_place_c2_train()
 
 func _c2_seat_x(seat: int) -> float:
@@ -5040,42 +5779,31 @@ func _c2_seat_x(seat: int) -> float:
 
 func _c2_start_board() -> void:
 	c2_riders.clear()
-	var n := mini(_capacity_of(1), queue2.size())
+	_auto_guide_batch(1)
 	var prio_n := 0
-	for i in n:
-		var p: Dictionary = queue2[i]
-		p["seat"] = i
+	for p in _take_staged(1):
 		p["train"] = 1
 		if p["priority"]:
 			prio_n += 1
 		c2_riders.append(p)
-	for i in n:
-		queue2.remove_at(0)
 	c2_priority_count = prio_n
 	c2_gate_target = 1.0
 	c2_dwell = "board"
 	c2_timer = 0.0
-	var path := _queue_path(1)
 	for p in c2_riders:
 		var seat: int = p["seat"]
 		var cx: float = CAR_OFFSETS[seat / 2] + C2_OFFSET.x
+		var wp := _guest_approach_wp(p, 1, cx)
 		p["phase"] = "walk"
 		p["dest"] = "seat"
-		var wp: Array = []
-		var acc := 0.0
-		for j in path.size() - 1:
-			var seg: float = path[j].distance_to(path[j + 1])
-			if acc + seg > float(p["queue_d"]) + 0.15:
-				wp.append(path[j + 1])
-			acc += seg
-		wp.append(Vector3(cx, PLATFORM_Y, 6.35) + C2_OFFSET)
-		wp.append(Vector3(cx, PLATFORM_Y, 3.55) + C2_OFFSET)
-		wp.append(Vector3(cx, PLATFORM_Y, 2.45) + C2_OFFSET)
+		wp.append(Vector3(cx, PLATFORM_Y, 2.45 + C2_OFFSET.z))
 		wp.append(Vector3(_c2_seat_x(seat), PLATFORM_Y, 1.85 + C2_OFFSET.z))
 		p["wp"] = wp
 	_update_wait2_sign()
 
 func _c2_start_alight() -> void:
+	for b in c2_bars:
+		_reset_bar(b)
 	var sat := _ride_satisfaction(c2_riders, 0, 0.0, c2_priority_count, 1)
 	_award_ride(c2_riders, sat, 1)
 	_merch_roll(c2_riders, c2_photo_taken)
@@ -5093,10 +5821,6 @@ func _c2_start_alight() -> void:
 		p["wp"] = _exit_waypoints(p)
 
 func _c2_dispatch() -> void:
-	for b in c2_bars:
-		b["checked"] = false
-		b["lamp_mat"].albedo_color = Color(0.85, 0.18, 0.15)
-		b["lamp_mat"].emission = Color(0.85, 0.18, 0.15)
 	var income := _collect_fare(c2_riders, 1)
 	c2_day_riders += c2_riders.size()
 	c2_photo_taken = false
@@ -5120,7 +5844,7 @@ func _update_c2(delta: float) -> void:
 				if gone or c2_timer > 20.0:
 					c2_gate_target_alight = 0.0
 					c2_riders = []
-					if phase == Phase.OPEN and not closing and not queue2.is_empty():
+					if phase == Phase.OPEN and not queue2.is_empty():
 						_c2_start_board()
 					else:
 						c2_dwell = "wait"
@@ -5132,6 +5856,7 @@ func _update_c2(delta: float) -> void:
 						seated = false
 				if seated or c2_timer > 24.0:
 					c2_gate_target = 0.0
+					_schedule_empty_bars(c2_bars, 1)
 					c2_dwell = "bar"
 					c2_timer = 0.0
 			"bar":
@@ -5139,18 +5864,19 @@ func _update_c2(delta: float) -> void:
 					c2_timer = 0.0
 					var next_idx := -1
 					for i in c2_bars.size():
-						if int(c2_bars[i]["car"]) < 4 and not c2_bars[i]["checked"]:
+						if int(c2_bars[i]["car"]) < 4 and not c2_bars[i]["checked"] and c2_bars[i]["lowered"]:
 							next_idx = i
 							break
 					if next_idx >= 0:
 						var b: Dictionary = c2_bars[next_idx]
 						b["checked"] = true
+						b["tug"] = 0.22
 						b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
 						b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
-					else:
+					elif _bars_done(c2_bars) >= _capacity_of(1):
 						_c2_dispatch()
 			"wait":
-				if phase == Phase.OPEN and not closing and not queue2.is_empty():
+				if phase == Phase.OPEN and not queue2.is_empty():
 					_c2_start_board()
 		return
 	# running (automatic: motor lift, gravity return, stop at its station)
@@ -5180,7 +5906,7 @@ func _update_c2(delta: float) -> void:
 				c2_test_done = true
 				_show_message(_t("%sのテスト走行が終わりました" % c_name[1],
 					"%s finished its test run" % c_name[1]))
-			if phase == Phase.OPEN and not closing and not queue2.is_empty():
+			if phase == Phase.OPEN and not queue2.is_empty():
 				_c2_start_board()
 			else:
 				c2_dwell = "wait"
@@ -5192,6 +5918,195 @@ func _update_c2(delta: float) -> void:
 		_fire_photo_flash()
 	c2_s = fmod(c2_s + c2_v * delta, track2_length)
 	_place_c2_train()
+
+# ----- custom course editor -----
+func _editor_open() -> void:
+	if unlocked_lv < 5:
+		_show_message(_t("自作コースエディタは評判 Lv5 で解放されます",
+			"Custom editor unlocks at reputation Lv5"))
+		return
+	if custom_pts.size() != 13:
+		custom_pts = _prefab_pts(maxi(1, c_lv[0])).slice(7)
+	editor_active = true
+	build_mode = true
+	build_target = Vector3(0, 0, -11)
+	build_height = 42.0
+	_editor_rebuild_preview()
+	_refresh_overlay()
+
+func _editor_close(apply: bool) -> void:
+	editor_active = false
+	build_mode = false
+	if editor_markers:
+		editor_markers.visible = false
+	if build_ghost:
+		build_ghost.visible = false
+	if apply:
+		custom_active = true
+		_build_track_curve()
+		_build_track_mesh()
+		train_s = station_s
+		train_v = 0.0
+		_reset_train2()
+		_update_train_transform()
+		_show_message(_t("自作コースを適用しました。次の日から営業できます",
+			"Custom course applied; it runs from tomorrow"))
+		_save_game()
+	else:
+		_build_track_curve()
+		_build_track_mesh()
+		train_s = station_s
+		_update_train_transform()
+	_refresh_overlay()
+
+func _editor_rebuild_preview() -> void:
+	# live preview: rebuild curve + mesh (supports follow automatically)
+	var was_active := custom_active
+	custom_active = true
+	_build_track_curve()
+	_build_track_mesh()
+	custom_active = was_active
+	train_s = station_s
+	_update_train_transform()
+	if editor_markers == null:
+		editor_markers = Node3D.new()
+		add_child(editor_markers)
+	for ch in editor_markers.get_children():
+		editor_markers.remove_child(ch)
+		ch.queue_free()
+	editor_markers.visible = true
+	for i in custom_pts.size():
+		var pt: Vector3 = custom_pts[i]
+		var sel := i == editor_sel
+		var m := _pmat(Color(1.0, 0.78, 0.20) if sel else Color(0.35, 0.75, 1.0), 0.4)
+		m.emission_enabled = true
+		m.emission = m.albedo_color
+		m.emission_energy_multiplier = 0.9 if sel else 0.45
+		var ball := spherem(editor_markers, pt, 0.62 if sel else 0.42, m)
+		ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		beam(editor_markers, Vector3(pt.x, 0.1, pt.z), pt, 0.035, m)
+		label3d(editor_markers, pt + Vector3(0, 1.05, 0), str(i + 1), 64,
+			Color(1.0, 0.85, 0.35) if sel else Color(0.85, 0.93, 1.0))
+
+func _editor_move_selected(to: Vector3) -> void:
+	if custom_pts.size() != 13:
+		return
+	var pt: Vector3 = custom_pts[editor_sel]
+	pt.x = clampf(to.x, -25.0, 25.0)
+	pt.z = clampf(to.z, -32.0, -2.5)
+	custom_pts[editor_sel] = pt
+	_editor_rebuild_preview()
+	_refresh_overlay()
+
+func _editor_set_height(dy: float) -> void:
+	var pt: Vector3 = custom_pts[editor_sel]
+	pt.y = clampf(pt.y + dy, 1.0, 17.0)
+	custom_pts[editor_sel] = pt
+	_editor_rebuild_preview()
+	_refresh_overlay()
+
+func _editor_preset(kind: String) -> void:
+	# reshape the non-station points into a recognisable layout
+	var base: Array = _prefab_pts(3).slice(7)
+	match kind:
+		"hill":
+			base[3].y = 11.0
+			base[6].y = 6.5
+			base[7].y = 3.2
+			base[8].y = 7.5
+		"curve":
+			base[4].x = 11.0
+			base[5].x = 3.0
+			base[6].x = -3.0
+			base[9].x = -15.0
+		"drop":
+			base[3].y = 14.5
+			base[4].y = 12.0
+			base[5].y = 1.6
+			base[6].y = 2.4
+	custom_pts = base
+	_editor_rebuild_preview()
+	_refresh_overlay()
+
+func _editor_test_run() -> void:
+	# estimate top speed from the highest drop and peak G from curvature
+	var top_y := 1.0
+	for pt in custom_pts:
+		top_y = maxf(top_y, (pt as Vector3).y)
+	var vmax := sqrt(2.0 * 9.8 * maxf(0.0, top_y - 1.0)) * 0.92
+	var max_g := 1.0
+	var c := _make_curve_from_pts(_custom_full_pts(), Vector3.ZERO)
+	var length := c.get_baked_length()
+	var step := 2.2
+	var s_pos := 0.0
+	while s_pos < length:
+		var p0 := c.sample_baked(fmod(s_pos, length))
+		var p1 := c.sample_baked(fmod(s_pos + step, length))
+		var p2 := c.sample_baked(fmod(s_pos + step * 2.0, length))
+		var d1 := (p1 - p0).normalized()
+		var d2 := (p2 - p1).normalized()
+		var ang := d1.angle_to(d2)
+		if ang > 0.001:
+			var radius := step / ang
+			var v_here := sqrt(maxf(1.0, 2.0 * 9.8 * maxf(0.0, top_y - p1.y))) * 0.78
+			max_g = maxf(max_g, 1.0 + v_here * v_here / (radius * 9.8))
+		s_pos += step
+	var ok := max_g <= 6.5 and vmax <= 19.0
+	editor_test_text = _t("試運転：全長 %.0fm 最高速度 約%.0fkm/h 最大G 約%.1fG %s" % [
+		length, vmax * 3.6, max_g, "→ 営業OK" if ok else "→ Gが強いので緩やかに"],
+		"Test: %.0fm, top speed %.0fkm/h, max %.1fG %s" % [
+		length, vmax * 3.6, max_g, "OK" if ok else "too intense"])
+	_play_sfx("purchase" if ok else "denied", -8.0)
+	_refresh_overlay()
+
+func _ov_editor() -> void:
+	_ov_label(_t("自作コースエディタ", "Custom course editor"), 19)
+	_ov_label(_t("左の画面をクリック／タップすると選択中の制御点がそこへ移動します。"
+		+ "WASDでカメラ移動、ホイール／ピンチで拡大。駅の直線は固定です。"
+		+ "支柱は自動で立ちます。",
+		"Click/tap the scene to move the selected point. WASD pans, wheel/pinch zooms. "
+		+ "The station straight is fixed; supports are automatic."),
+		12, Color(0.42, 0.38, 0.32))
+	var pt: Vector3 = custom_pts[editor_sel]
+	_ov_label(_t("選択中：制御点 %d / 13（高さ %.1fm）%s" % [editor_sel + 1, pt.y,
+		" ← 巻き上げ頂上" if editor_sel == 3 else ""],
+		"Selected point %d / 13 (height %.1fm)" % [editor_sel + 1, pt.y]), 15)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(row)
+	_make_button(row, _t("◀ 前の点", "< Prev"), func() -> void:
+		editor_sel = (editor_sel + 12) % 13
+		_editor_rebuild_preview()
+		_refresh_overlay(), false, 42, 14)
+	_make_button(row, _t("次の点 ▶", "Next >"), func() -> void:
+		editor_sel = (editor_sel + 1) % 13
+		_editor_rebuild_preview()
+		_refresh_overlay(), false, 42, 14)
+	var row2 := HBoxContainer.new()
+	row2.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(row2)
+	_make_button(row2, _t("高さ −1m", "Height -1m"), func() -> void:
+		_editor_set_height(-1.0), false, 42, 14)
+	_make_button(row2, _t("高さ +1m", "Height +1m"), func() -> void:
+		_editor_set_height(1.0), false, 42, 14)
+	_ov_label(_t("形のプリセット", "Shape presets"), 14)
+	var row3 := HBoxContainer.new()
+	row3.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(row3)
+	_make_button(row3, _t("丘コース", "Hills"), func() -> void:
+		_editor_preset("hill"), false, 42, 14)
+	_make_button(row3, _t("カーブ多め", "Curvy"), func() -> void:
+		_editor_preset("curve"), false, 42, 14)
+	_make_button(row3, _t("大ドロップ", "Big drop"), func() -> void:
+		_editor_preset("drop"), false, 42, 14)
+	_ov_button(_t("試運転（速度・Gチェック）", "Test run (speed / G check)"),
+		func() -> void: _editor_test_run())
+	if editor_test_text != "":
+		_ov_label(editor_test_text, 13, Color(0.30, 0.45, 0.25))
+	_ov_button(_t("このコースで営業する（適用）", "Apply and operate this course"),
+		func() -> void: _editor_close(true))
+	_ov_button(_t("やめる（元のコースに戻す）", "Cancel (restore previous course)"),
+		func() -> void: _editor_close(false))
 
 # ----- overhead free camera for decoration placement -----
 func _update_build_camera(delta: float) -> void:
@@ -5244,7 +6159,10 @@ func _build_input(event: InputEvent) -> bool:
 			build_height = clampf(build_height * 1.14, 14.0, 70.0)
 			return true
 		if event.button_index == MOUSE_BUTTON_LEFT:
-			_place_decor(decor_selected, build_hover, decor_rot)
+			if editor_active:
+				_editor_move_selected(build_hover)
+			else:
+				_place_decor(decor_selected, build_hover, decor_rot)
 			return true
 		if event.button_index == MOUSE_BUTTON_RIGHT:
 			_remove_decor_at(build_hover)
@@ -5260,6 +6178,9 @@ func _build_input(event: InputEvent) -> bool:
 			build_yaw += PI / 8.0
 			return true
 		if event.keycode == KEY_ESCAPE:
+			if editor_active:
+				_editor_close(false)
+				return true
 			build_mode = false
 			if build_ghost:
 				build_ghost.visible = false
@@ -5592,9 +6513,17 @@ func _renderer_relaunch_if_needed() -> bool:
 		# renderer now, that attempt failed (e.g. no Vulkan support), so
 		# fall back to the running renderer instead of looping.
 		if renderer_current != renderer_pref:
-			print("[renderer] ", renderer_pref, " did not start; falling back to ", renderer_current)
-			renderer_pref = renderer_current
+			print("[renderer] ", renderer_pref, " did not start; running on ", renderer_current)
+			renderer_fallback = true
+			cfg.set_value("renderer", "fallback", true)
+			cfg.set_value("renderer", "pending", false)
+			cfg.save("user://renderer.cfg")
+			return false
+		cfg.set_value("renderer", "fallback", false)
 		_save_renderer_pref(false)
+		return false
+	if bool(cfg.get_value("renderer", "fallback", false)) and renderer_current != renderer_pref:
+		renderer_fallback = true
 		return false
 	if renderer_pref == renderer_current:
 		return false
@@ -5624,7 +6553,12 @@ func _set_renderer(pref: String) -> void:
 	if not _renderer_switchable():
 		return
 	renderer_pref = pref
-	_save_renderer_pref(false)
+	renderer_fallback = false
+	var cfg := _renderer_cfg()
+	cfg.set_value("renderer", "pref", pref)
+	cfg.set_value("renderer", "pending", false)
+	cfg.set_value("renderer", "fallback", false)
+	cfg.save("user://renderer.cfg")
 	_play_sfx("click", -10.0)
 	_refresh_overlay()
 	if pref == renderer_current:
@@ -5633,6 +6567,275 @@ func _set_renderer(pref: String) -> void:
 	else:
 		_show_message(_t("レンダラーを %s にしました。再起動すると反映されます" % ("Vulkan" if pref == "vulkan" else "OpenGL"),
 			"Renderer set to %s. Restart the game to apply." % ("Vulkan" if pref == "vulkan" else "OpenGL")))
+
+# ---------- graphics quality auto-detection ----------
+# Score = CPU cores + RAM + GPU class + renderer, minus a penalty for
+# very high screen resolutions. Web/mobile auto tiers are capped on the
+# safe side; desktop is free to reach ultra. Manual choice always wins
+# (density/texture increases apply on restart, everything else live).
+func _quality_settings(tier := "") -> Dictionary:
+	match tier if tier != "" else quality_tier:
+		"low":
+			return {"scale": 0.65, "fps": 30, "camera_far": 300.0,
+				"fog_begin": 34.0, "fog_end": 175.0, "shadow_distance": 95.0,
+				"shadow_mode": DirectionalLight3D.SHADOW_ORTHOGONAL,
+				"shadow_blur": 0.7, "shadow_angular": 0.8, "shadows": true,
+				"detail_density": 0.35, "texture_size": 256,
+				"msaa": Viewport.MSAA_DISABLED, "glow": false,
+				"ssao": false, "ssao_intensity": 0.0, "ssil": false,
+				"volumetric_fog": false, "mipmap_bias": 0.25}
+		"high":
+			return {"scale": 1.0, "fps": 120, "camera_far": 700.0,
+				"fog_begin": 55.0, "fog_end": 310.0, "shadow_distance": 220.0,
+				"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS,
+				"shadow_blur": 1.15, "shadow_angular": 0.45, "shadows": true,
+				"detail_density": 1.0, "texture_size": 512,
+				"msaa": Viewport.MSAA_4X, "glow": true,
+				"ssao": true, "ssao_intensity": 1.15, "ssil": true,
+				"volumetric_fog": true, "mipmap_bias": -0.35}
+		"ultra":
+			return {"scale": 1.25, "fps": 0, "camera_far": 900.0,
+				"fog_begin": 68.0, "fog_end": 400.0, "shadow_distance": 300.0,
+				"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS,
+				"shadow_blur": 1.35, "shadow_angular": 0.35, "shadows": true,
+				"detail_density": 1.35, "texture_size": 512,
+				"msaa": Viewport.MSAA_4X, "glow": true,
+				"ssao": true, "ssao_intensity": 1.45, "ssil": true,
+				"volumetric_fog": true, "mipmap_bias": -0.55}
+		_:  # medium
+			return {"scale": 0.82, "fps": 60, "camera_far": 480.0,
+				"fog_begin": 46.0, "fog_end": 245.0, "shadow_distance": 155.0,
+				"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS,
+				"shadow_blur": 0.95, "shadow_angular": 0.6, "shadows": true,
+				"detail_density": 0.65, "texture_size": 384,
+				"msaa": Viewport.MSAA_2X, "glow": true,
+				"ssao": true, "ssao_intensity": 0.85, "ssil": false,
+				"volumetric_fog": false, "mipmap_bias": -0.1}
+
+func _tier_rank(tier: String) -> int:
+	return ["low", "medium", "high", "ultra"].find(tier)
+
+func _detect_graphics_quality() -> void:
+	var os_name := OS.get_name()
+	var cpu_name := OS.get_processor_name()
+	var cores := OS.get_processor_count()
+	var mem := OS.get_memory_info()
+	var ram_gb := float(mem.get("physical", 0)) / 1073741824.0
+	var gpu_name := RenderingServer.get_video_adapter_name()
+	var gpu_vendor := RenderingServer.get_video_adapter_vendor()
+	var gpu_type := str(RenderingServer.get_video_adapter_type())
+	var screen := DisplayServer.screen_get_size()
+	if screen.x <= 0:
+		screen = DisplayServer.window_get_size()
+	var refresh := DisplayServer.screen_get_refresh_rate()
+	var web := OS.has_feature("web")
+	var mobile := OS.has_feature("android") or OS.has_feature("ios") \
+		or OS.has_feature("web_android") or OS.has_feature("web_ios")
+
+	var score := 0
+	score += 0 if cores <= 2 else (10 if cores <= 4 else (18 if cores <= 6 else \
+		(26 if cores <= 8 else (34 if cores <= 12 else 40))))
+	if ram_gb <= 0.0:
+		score += 8  # unknown (some web browsers): assume modest
+	elif ram_gb < 4.0:
+		score += 0
+	elif ram_gb < 8.0:
+		score += 8
+	elif ram_gb < 16.0:
+		score += 18
+	elif ram_gb < 32.0:
+		score += 28
+	else:
+		score += 34
+	var gpu := gpu_name.to_lower()
+	if gpu.contains("llvmpipe") or gpu.contains("swiftshader") \
+			or gpu.contains("software") or gpu_type.to_lower().contains("cpu"):
+		score -= 45
+	elif gpu.contains("rtx 40") or gpu.contains("rtx 30") \
+			or gpu.contains("rx 79") or gpu.contains("rx 78"):
+		score += 45
+	elif gpu.contains("rtx") or gpu.contains("rx 7") or gpu.contains("rx 6") \
+			or gpu.contains("arc a7") or gpu.contains("arc a5"):
+		score += 36
+	elif gpu.contains("gtx") or gpu.contains("rx 5") or gpu.contains("radeon pro"):
+		score += 24
+	elif gpu.contains("apple m3") or gpu.contains("apple m4"):
+		score += 34
+	elif gpu.contains("apple m1") or gpu.contains("apple m2"):
+		score += 26
+	elif gpu.contains("iris xe") or gpu.contains("uhd graphics 7"):
+		score += 14
+	elif gpu.contains("intel") or gpu.contains("uhd") or gpu.contains("hd graphics"):
+		score += 6
+	elif gpu.contains("adreno") or gpu.contains("mali") or gpu.contains("powervr"):
+		score += 8
+	else:
+		score += 6 if web else 16
+	if renderer_current == "vulkan":
+		score += 6
+	var pixels := float(maxi(screen.x, 1) * maxi(screen.y, 1)) / 1000000.0
+	if pixels > 8.0:
+		score -= 12
+	elif pixels > 3.6:
+		score -= 7
+	elif pixels > 2.1:
+		score -= 3
+	elif pixels <= 1.0:
+		score += 4
+	if refresh >= 119.0:
+		score += 3
+
+	var tier := "low" if score < 38 else ("medium" if score < 62 else \
+		("high" if score < 88 else "ultra"))
+	# safe-side caps for automatic choice only; manual override can exceed
+	if web and mobile:
+		tier = "low"
+	elif web or mobile:
+		if _tier_rank(tier) > _tier_rank("medium"):
+			tier = "medium"
+	quality_score = score
+	quality_auto_tier = tier
+	quality_info = {"os": os_name, "cpu": cpu_name, "cores": cores,
+		"ram_gb": ram_gb, "gpu": gpu_name, "gpu_vendor": gpu_vendor,
+		"gpu_type": gpu_type, "screen": screen, "refresh": refresh,
+		"web": web, "mobile": mobile, "renderer": renderer_current}
+
+func _init_graphics_quality() -> void:
+	_detect_graphics_quality()
+	var cfg := ConfigFile.new()
+	cfg.load("user://graphics.cfg")
+	quality_pref = str(cfg.get_value("graphics", "quality", "auto"))
+	if quality_override in ["auto", "low", "medium", "high", "ultra"]:
+		quality_pref = quality_override
+	if not quality_pref in ["auto", "low", "medium", "high", "ultra"]:
+		quality_pref = "auto"
+	quality_tier = quality_auto_tier if quality_pref == "auto" else quality_pref
+	quality_built_tier = quality_tier
+	var q := _quality_settings()
+	print("[graphics] os=", quality_info["os"], " cpu_cores=", quality_info["cores"],
+		" ram_gb=", snappedf(float(quality_info["ram_gb"]), 0.1),
+		" gpu=", quality_info["gpu"], " renderer=", renderer_current,
+		" screen=", quality_info["screen"], " web=", quality_info["web"],
+		" mobile=", quality_info["mobile"], " score=", quality_score,
+		" auto=", quality_auto_tier, " pref=", quality_pref,
+		" effective=", quality_tier, " scale=", q["scale"], " fps=", q["fps"],
+		" far=", q["camera_far"], " shadow_dist=", q["shadow_distance"],
+		" density=", q["detail_density"], " texture=", q["texture_size"])
+
+func _update_dynamic_quality(delta: float) -> void:
+	if shot_mode or movie_mode or autotest:
+		return
+	if dyn_warmup > 0.0:
+		dyn_warmup -= delta
+		return
+	dyn_timer += delta
+	dyn_frames += 1
+	if dyn_timer < 3.0:
+		return
+	var fps := float(dyn_frames) / dyn_timer
+	dyn_timer = 0.0
+	dyn_frames = 0
+	var target := 55.0
+	var cap: int = int(_quality_settings()["fps"])
+	if cap > 0:
+		target = minf(target, float(cap) - 5.0)
+	if fps < target - 12.0 and dyn_level < 3:
+		dyn_level += 1
+		print("[graphics] dynamic step down to ", dyn_level, " fps=", snappedf(fps, 0.1))
+		_apply_graphics_settings()
+	elif fps > target + 18.0 and dyn_level > 0:
+		dyn_level -= 1
+		print("[graphics] dynamic step up to ", dyn_level, " fps=", snappedf(fps, 0.1))
+		_apply_graphics_settings()
+
+func _apply_graphics_settings() -> void:
+	var q := _quality_settings()
+	# 3D resolution scale only: CanvasLayer UI stays at native resolution
+	var vp := get_viewport()
+	# FSR1 needs Forward+; Compatibility/Web uses bilinear scaling
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR \
+		if quality_tier in ["low", "medium"] \
+		and RenderingServer.get_current_rendering_method() == "forward_plus" \
+		else Viewport.SCALING_3D_MODE_BILINEAR
+	vp.scaling_3d_scale = float(q["scale"]) * [1.0, 0.85, 0.72, 0.6][dyn_level]
+	vp.msaa_3d = int(q["msaa"]) as Viewport.MSAA
+	vp.texture_mipmap_bias = float(q["mipmap_bias"])
+	Engine.max_fps = int(q["fps"])
+	if camera:
+		camera.far = float(q["camera_far"])
+	if sun_light:
+		sun_light.shadow_enabled = not autotest and bool(q["shadows"])
+		sun_light.directional_shadow_max_distance = float(q["shadow_distance"]) * [1.0, 0.8, 0.62, 0.48][dyn_level]
+		sun_light.directional_shadow_mode = int(q["shadow_mode"]) as DirectionalLight3D.ShadowMode
+		sun_light.shadow_blur = float(q["shadow_blur"])
+		sun_light.light_angular_distance = float(q["shadow_angular"])
+	if env_ref:
+		env_ref.glow_enabled = bool(q["glow"])
+		if RenderingServer.get_current_rendering_method() == "forward_plus":
+			env_ref.ssao_enabled = bool(q["ssao"])
+			env_ref.ssao_intensity = float(q["ssao_intensity"])
+			env_ref.ssil_enabled = bool(q["ssil"])
+			env_ref.volumetric_fog_enabled = bool(q["volumetric_fog"])
+	_apply_detail_density()
+	_apply_weather_season()
+
+func _apply_detail_density() -> void:
+	if pc_detail_root == null:
+		return
+	var built := float(_quality_settings(quality_built_tier)["detail_density"])
+	var want: float = float(_quality_settings()["detail_density"]) * [1.0, 0.85, 0.68, 0.52][dyn_level]
+	var frac := clampf(want / maxf(built, 0.01), 0.0, 1.0)
+	for ch in pc_detail_root.get_children():
+		if ch is GeometryInstance3D and ch.has_meta("density_rank"):
+			(ch as GeometryInstance3D).visible = float(ch.get_meta("density_rank")) < frac
+
+func _set_quality_pref(pref: String) -> void:
+	quality_pref = pref
+	var cfg := ConfigFile.new()
+	cfg.set_value("graphics", "quality", pref)
+	cfg.save("user://graphics.cfg")
+	quality_tier = quality_auto_tier if pref == "auto" else pref
+	_apply_graphics_settings()
+	_play_sfx("click", -10.0)
+	_refresh_overlay()
+	var needs_restart := _tier_rank(quality_tier) > _tier_rank(quality_built_tier)
+	_show_message(_t("画質を%sにしました%s" % [_quality_tier_name(quality_tier),
+			"（密度・テクスチャは再起動で反映）" if needs_restart else "（即時反映）"],
+		"Quality: %s%s" % [_quality_tier_name(quality_tier),
+			" (density/textures apply on restart)" if needs_restart else " (applied now)"]))
+
+func _quality_tier_name(tier: String) -> String:
+	match tier:
+		"low": return _t("低", "Low")
+		"medium": return _t("中", "Medium")
+		"high": return _t("高", "High")
+		"ultra": return _t("最高", "Ultra")
+	return tier
+
+func _quality_summary_text() -> String:
+	var q := _quality_settings()
+	var fps_text := _t("無制限", "unlimited") if int(q["fps"]) == 0 else "%d" % int(q["fps"])
+	var ram_text := "%.0fGB" % float(quality_info.get("ram_gb", 0.0)) \
+		if float(quality_info.get("ram_gb", 0.0)) > 0.0 else _t("不明", "unknown")
+	return _t("自動判定：%s（スコア %d）／現在：%s　解像度x%.2f・FPS %s・描画距離 %dm・影 %dm・密度 %.0f%%\n%s・%dコア・RAM %s・%s・%s・%s（密度/テクスチャ増は再起動で反映）" % [
+			_quality_tier_name(quality_auto_tier), quality_score,
+			_quality_tier_name(quality_tier), float(q["scale"]), fps_text,
+			int(q["camera_far"]), int(q["shadow_distance"]),
+			float(q["detail_density"]) * 100.0,
+			str(quality_info.get("os", "")), int(quality_info.get("cores", 0)),
+			ram_text, str(quality_info.get("gpu", "")),
+			"Vulkan" if renderer_current == "vulkan" else "OpenGL",
+			"Web" if bool(quality_info.get("web", false)) else _t("ネイティブ", "native")],
+		"Auto: %s (score %d) / Now: %s  scale x%.2f, FPS %s, far %dm, shadows %dm, density %.0f%%\n%s, %d cores, RAM %s, %s, %s, %s (density/texture increases apply on restart)" % [
+			_quality_tier_name(quality_auto_tier), quality_score,
+			_quality_tier_name(quality_tier), float(q["scale"]), fps_text,
+			int(q["camera_far"]), int(q["shadow_distance"]),
+			float(q["detail_density"]) * 100.0,
+			str(quality_info.get("os", "")), int(quality_info.get("cores", 0)),
+			ram_text, str(quality_info.get("gpu", "")),
+			"Vulkan" if renderer_current == "vulkan" else "OpenGL",
+			"Web" if bool(quality_info.get("web", false)) else "native"])
+
 
 func _apply_volume() -> void:
 	if AudioServer.get_bus_count() <= 0:
@@ -5663,7 +6866,7 @@ func _toggle_mute() -> void:
 		else _t("音を出します（Mキーでミュート）", "Sound on (M to mute)"))
 
 func _play_sfx(sname: String, vol_db := 0.0, pitch := 1.0) -> void:
-	if not audio_ready or muted or shot_mode > 0 or movie_mode:
+	if not audio_ready or muted or shot_mode > 0:
 		return
 	if not sfx_streams.has(sname):
 		return
@@ -5723,6 +6926,12 @@ func _update_audio(delta: float) -> void:
 		speed = maxf(speed, train2_v * 0.8)
 	if c_lv[1] > 0 and c2_dwell == "":
 		speed = maxf(speed, c2_v * 0.7)
+	if state == State.RUNNING and not riders.is_empty() and train_v > 5.2 \
+			and not in_lift and cheer_cooldown <= 0.0:
+		# riders scream louder on the drop, scaled by speed
+		cheer_cooldown = 3.2
+		_play_sfx("cheer", clampf(-14.0 + train_v * 0.9, -14.0, -3.0),
+			clampf(0.92 + train_v * 0.02, 0.92, 1.18))
 	var run_target := -60.0
 	if speed > 0.4 and phase == Phase.OPEN or (speed > 0.4 and test_run):
 		run_target = clampf(-27.0 + speed * 2.0, -27.0, -10.0)
@@ -5793,17 +7002,17 @@ func _tutorial_body() -> String:
 			return _t("テスト走行OK。料金はZ/Xキーや右のボタンで変えられます。準備ができたらEnterキー（または「開園する」ボタン）で開園しましょう。",
 				"Test run done. Adjust the fare with Z/X or the buttons, then open the park with Enter (or the Open button).")
 		2:
-			return _t("開園しました。お客さまが待ち列に並んでいます。操作盤の「ゲート開」ボタンに照準を合わせてクリック（タッチは直接タップ）して乗車案内しましょう。",
-				"We are open and guests are queuing. Aim at the panel's Gate Open button and click (or tap it) to start boarding.")
+			return _t("開園しました。まず待ち列のグループに照準を合わせてEキー（タッチはタップ）で、何号車のゲート前に入れるか案内しましょう。案内が済んだら操作盤の「ゲート開」で乗車案内です。",
+				"We are open. First aim at a waiting group and press E (or tap it) to guide them to a car's gate lane. Then open the gate from the panel to board them.")
 		3:
-			return _t("乗車中です。全員が座るまで待ちましょう。",
-				"Boarding in progress. Wait until everyone is seated.")
+			return _t("乗車中です。お客さんは座ったら自分で安全バーを降ろします。全員が座るまで待ちましょう。",
+				"Boarding in progress. Guests pull their own lap bars down once seated. Wait until everyone is seated.")
 		4:
 			return _t("全員乗車しました。操作盤で「ゲート閉」ボタンを押しましょう。",
 				"Everyone is aboard. Press Gate Close on the panel.")
 		5:
-			return _t("安全バー確認です。列車の横を歩いて、各席のバーに近づいてEキーで1つずつ確認しましょう（%d / %d）。ランプが緑になればOKです。" % [_bars_done(bars), _capacity()],
-				"Safety-bar check: walk alongside the train and press E at each seat's bar (%d / %d). Green lamp means OK." % [_bars_done(bars), _capacity()])
+			return _t("お客さんがバーを降ろしたら、列車の横を歩いて各席に近づき、Eキーで引っ張って確認しましょう（%d / %d）。ランプが緑になればOKです。" % [_bars_done(bars), _capacity()],
+				"Once guests have lowered their bars, walk alongside the train and press E at each seat to pull-test it (%d / %d). Green lamp means OK." % [_bars_done(bars), _capacity()])
 		6:
 			return _t("全席確認OK。操作盤の「発車」ボタンを押しましょう。アナウンスとブザーが鳴って発車します。",
 				"All bars checked. Press Dispatch on the panel; the chime and buzzer will sound.")
@@ -5814,8 +7023,8 @@ func _tutorial_body() -> String:
 			if in_lift:
 				return _t("巻き上げ中です。登り切るまで漕ぎ続けましょう。",
 					"Hauling up the lift. Keep pedalling to the top.")
-			return _t("発車しました。坂に差し掛かると自転車に自動で乗ります。登り切ったらあとは自動で1周します。",
-				"Dispatched. You will mount the bicycle at the slope; after the crest the train completes the circuit on its own.")
+			return _t("発車しました。坂に差し掛かると自転車に自動で乗ります。登り切ったらあとは自動で1周します。走行中はCキー（タッチは「先頭視点」ボタン）で先頭車両視点にもできます。",
+				"Dispatched. You will mount the bicycle at the slope; after the crest the train completes the circuit on its own. While running, press C (or the Front view button) for a front-car view.")
 		8:
 			if phase == Phase.OPEN and state == State.WAIT_ALIGHT_OPEN:
 				return _t("到着しました。操作盤でゲートを開けて降車案内しましょう。降りたお客さまは出口の探検用品店を通ります。",
@@ -5845,7 +7054,7 @@ func _tutorial_target() -> Vector3:
 			return Vector3(0, PLATFORM_Y + 1.2, 1.2)  # boarding train
 		5:
 			for i in bars.size():
-				if not bars[i]["checked"] and _bar_active(bars[i]):
+				if not bars[i]["checked"] and bars[i]["lowered"] and _bar_active(bars[i]):
 					return Vector3(CAR_OFFSETS[bars[i]["car"]] + SEAT_X[bars[i]["seat"]],
 						PLATFORM_Y + 1.05, 0.0)
 			return PANEL_POS + Vector3(0, 1.15, 0)
@@ -6012,9 +7221,26 @@ func _ov_settings() -> void:
 		_ov_label(_t("再起動で反映（今は %s）" % ("Vulkan" if renderer_current == "vulkan" else "OpenGL"),
 			"Applies on restart (now %s)" % ("Vulkan" if renderer_current == "vulkan" else "OpenGL")),
 			12, Color(0.42, 0.38, 0.32))
+		if renderer_fallback:
+			_ov_label(_t("※Vulkanで起動できなかったためOpenGLで動いています。Vulkan 1.1でもGPU/ドライバが必須機能を満たさない場合があります。ドライバ更新後にVulkanを選び直すと再試行できます",
+				"Vulkan failed to start, so OpenGL is in use. Even with Vulkan 1.1, the GPU/driver may lack required features. Update drivers, then reselect Vulkan to retry"),
+				12, Color(0.72, 0.30, 0.18))
 	else:
 		_ov_label(_t("レンダラー：OpenGL（この機種では固定）", "Renderer: OpenGL (fixed on this platform)"),
 			13, Color(0.42, 0.38, 0.32), row3)
+	var qrow := HBoxContainer.new()
+	qrow.add_theme_constant_override("separation", 6)
+	overlay_box.add_child(qrow)
+	var qlabel := _ov_label(_t("画質", "Quality"), 14, Color(0.16, 0.13, 0.10), qrow)
+	qlabel.custom_minimum_size = Vector2(52, 0)
+	qlabel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	for spec in [["auto", _t("自動", "Auto")], ["low", _t("低", "Low")],
+			["medium", _t("中", "Med")], ["high", _t("高", "High")],
+			["ultra", _t("最高", "Ultra")]]:
+		var tier_id: String = spec[0]
+		_make_button(qrow, ("● " if quality_pref == tier_id else "") + str(spec[1]),
+			func() -> void: _set_quality_pref(tier_id), false, 38, 13)
+	_ov_label(_quality_summary_text(), 12, Color(0.42, 0.38, 0.32))
 
 
 # ---------- HUD ----------
@@ -6087,17 +7313,27 @@ func _build_hud() -> void:
 	hud_message.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	hud_message.add_theme_constant_override("shadow_offset_x", 2)
 	hud_message.add_theme_constant_override("shadow_offset_y", 2)
-	var cross := _hud_label(layer, "+", 26)
+	# Minecraft-style centre crosshair: white plus with a dark outline,
+	# always on in first person so the aim point is never lost. It turns
+	# green when an operable target is under it.
+	var cross := Control.new()
 	hud_cross = cross
 	cross.anchor_left = 0.5
 	cross.anchor_right = 0.5
 	cross.anchor_top = 0.5
 	cross.anchor_bottom = 0.5
-	cross.position = Vector2(-11, -20)
-	cross.modulate = Color(1, 1, 1, 0.85)
-	cross.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
-	cross.add_theme_constant_override("shadow_offset_x", 2)
-	cross.add_theme_constant_override("shadow_offset_y", 2)
+	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(cross)
+	for spec in [[Vector2(-11, -3), Vector2(22, 6), Color(0, 0, 0, 0.72)],
+			[Vector2(-3, -11), Vector2(6, 22), Color(0, 0, 0, 0.72)],
+			[Vector2(-9, -1), Vector2(18, 2), Color(1, 1, 1, 0.95)],
+			[Vector2(-1, -9), Vector2(2, 18), Color(1, 1, 1, 0.95)]]:
+		var cross_bar := ColorRect.new()
+		cross_bar.position = spec[0]
+		cross_bar.size = spec[1]
+		cross_bar.color = spec[2]
+		cross_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cross.add_child(cross_bar)
 	hud_pedal_bg = ColorRect.new()
 	hud_pedal_bg.color = Color(0.05, 0.06, 0.08, 0.75)
 	hud_pedal_bg.anchor_left = 0.5
@@ -6164,6 +7400,28 @@ func _build_hud() -> void:
 	complaint_box = VBoxContainer.new()
 	complaint_box.add_theme_constant_override("separation", 8)
 	complaint_panel.add_child(complaint_box)
+	# group guiding card (right side, opened by aiming at a group)
+	guide_panel = PanelContainer.new()
+	guide_panel.anchor_left = 1.0
+	guide_panel.anchor_right = 1.0
+	guide_panel.offset_left = -392
+	guide_panel.offset_right = -18
+	guide_panel.offset_top = 120
+	var gsb := StyleBoxFlat.new()
+	gsb.bg_color = Color(0.98, 0.96, 0.90, 0.97)
+	gsb.border_color = Color(0.45, 0.34, 0.20)
+	gsb.set_border_width_all(2)
+	gsb.set_corner_radius_all(10)
+	gsb.content_margin_left = 18
+	gsb.content_margin_right = 18
+	gsb.content_margin_top = 14
+	gsb.content_margin_bottom = 14
+	guide_panel.add_theme_stylebox_override("panel", gsb)
+	guide_panel.visible = false
+	layer.add_child(guide_panel)
+	guide_box = VBoxContainer.new()
+	guide_box.add_theme_constant_override("separation", 8)
+	guide_panel.add_child(guide_box)
 	# first-day tutorial guide card (top-left, under the status bar)
 	tutorial_panel = PanelContainer.new()
 	tutorial_panel.offset_left = 14
@@ -6276,6 +7534,11 @@ func _build_touch_ui() -> void:
 		func() -> void:
 			if pedal_active:
 				_pedal_mash())
+	# front-car POV toggle while running (bottom-right; pedal mash
+	# button takes the corner instead during the lift)
+	_touch_button("ride_cam", _t("先頭視点", "Front view"), Vector2(1, 1),
+		Vector4(-226, -150, -34, -78), green, 22,
+		func() -> void: _toggle_ride_cam())
 	# Enter equivalents, bottom-left above the stick (the right side is
 	# covered by the management card in these phases)
 	_touch_button("enter", _t("開園", "Open"), Vector2(0, 1),
@@ -6356,7 +7619,7 @@ func _update_touch_ui() -> void:
 	if not touch_layer.visible:
 		return
 	var walking := (phase == Phase.PREOPEN or phase == Phase.OPEN) \
-		and not pedal_active and not build_mode
+		and not pedal_active and not build_mode and not ride_cam
 	stick_base.visible = walking
 	stick_knob.visible = walking
 	stick_caption.visible = walking
@@ -6366,6 +7629,9 @@ func _update_touch_ui() -> void:
 	stick_caption.position = center + Vector2(-60, STICK_RADIUS + 2)
 	stick_caption.size = Vector2(120, 24)
 	touch_buttons["pedal"].visible = pedal_active
+	touch_buttons["ride_cam"].visible = state == State.RUNNING and not pedal_active
+	touch_buttons["ride_cam"].text = _t("通常視点に戻る", "Back to normal") if ride_cam \
+		else _t("先頭視点", "Front view")
 	var enter_btn: Button = touch_buttons["enter"]
 	enter_btn.visible = phase != Phase.OPEN and not build_mode
 	match phase:
@@ -6503,11 +7769,28 @@ func _tap_pick(screen_pos: Vector2) -> void:
 			interact_kind = best_kind
 			_do_interact()
 			return
+	if _can_guide(0) and not guide_panel.visible:
+		var best_gid := -1
+		var best_gd := 96.0
+		for gid in _guide_candidates(0):
+			var members := _guide_members(0, gid)
+			if members.is_empty():
+				continue
+			var wp: Vector3 = members[0]["node"].global_position + Vector3(0, 1.1, 0)
+			if camera.is_position_behind(wp):
+				continue
+			var d := camera.unproject_position(wp).distance_to(screen_pos)
+			if d < best_gd:
+				best_gd = d
+				best_gid = gid
+		if best_gid >= 0:
+			_open_guide_panel(_guide_members(0, best_gid), 0)
+			return
 	if state == State.BAR_CHECK and not up_auto_bar:
 		var best_i := -1
 		var best_d2 := 84.0
 		for i in bars.size():
-			if bars[i]["checked"] or not _bar_active(bars[i]):
+			if bars[i]["checked"] or not bars[i]["lowered"] or not _bar_active(bars[i]):
 				continue
 			var wp := Vector3(CAR_OFFSETS[bars[i]["car"]] + SEAT_X[bars[i]["seat"]],
 				PLATFORM_Y + 1.05, 0.0)
@@ -6650,7 +7933,7 @@ func _refresh_overlay() -> void:
 		c.queue_free()
 	var show:= phase!= Phase.OPEN and shot_mode!= 1
 	overlay_panel.visible = show and not movie_mode
-	build_mode = phase == Phase.MANAGEMENT and mgmt_tab == 3 and not movie_mode
+	build_mode = (phase == Phase.MANAGEMENT and mgmt_tab == 3 and not movie_mode) or editor_active
 	if build_ghost and not build_mode:
 		build_ghost.visible = false
 	if not show:
@@ -6730,6 +8013,8 @@ func _refresh_overlay() -> void:
 				l.add_theme_font_override("font", font)
 			bubble.add_child(l)
 		_ov_button(_t("管理へ進む（Enter）", "To management (Enter)"), func() -> void: _to_management())
+	elif phase == Phase.MANAGEMENT and editor_active:
+		_ov_editor()
 	elif phase == Phase.MANAGEMENT:
 		_ov_label(_t("閉園後　管理", "After closing - Management"), 24)
 		_ov_label(_t("所持 %d コイン　評判 Lv%d（%d pt）" % [coins, _rep_lv(), int(rep_pt)],
@@ -6806,6 +8091,30 @@ func _ov_mgmt_prices() -> void:
 	_ov_label(_t("走行中に撮影し、出口の探検用品店で販売します。",
 		"Taken during the ride and sold at the exit shop."), 13, Color(0.42, 0.38, 0.32))
 	_ov_settings()
+	_ov_closing_checks()
+
+func _ov_closing_checks() -> void:
+	# after-closing mini work: three checks, once a day, small rep bonus
+	_ov_label(_t("閉園後の清掃・点検", "After-closing cleaning & inspection"), 16)
+	if closing_done_day == day:
+		_ov_label(_t("本日の清掃・点検は完了しています（評判 +3pt）",
+			"Today's checks are done (rep +3pt)"), 13, Color(0.35, 0.50, 0.28))
+		return
+	var tasks := [_t("乗り場の清掃", "Clean the platform"),
+		_t("線路・車両の点検", "Inspect track & train"),
+		_t("ゲートと看板の確認", "Check gates & signs")]
+	for i in tasks.size():
+		var done: bool = closing_checks.has(i)
+		var captured := i
+		_ov_button(("✓ " if done else "") + tasks[i], func() -> void:
+			if not closing_checks.has(captured):
+				closing_checks.append(captured)
+				_play_sfx("click", -10.0)
+			if closing_checks.size() >= 3 and closing_done_day != day:
+				closing_done_day = day
+				rep_pt += 3.0
+				_show_message(_t("清掃・点検完了。評判 +3pt", "Checks complete. Rep +3pt"))
+			_refresh_overlay(), done)
 func _ov_mgmt_upgrades() -> void:
 	for d in _upgrade_defs():
 		var row:= HBoxContainer.new()
@@ -6876,10 +8185,10 @@ func _ov_mgmt_staff() -> void:
 			_make_button(row2, _t("枠なし", "No slot"), func() -> void: pass, true, 40, 14)
 		else:
 			_make_button(row2, _t("雇用する", "Hire"), func() -> void: _hire_candidate(captured2), false, 40, 14)
-	_ov_label(_t("配置の効果：発車オペレーター＝自動発車の補助／案内＝待ち客の忍耐アップ／"
+	_ov_label(_t("配置の効果：発車オペレーター＝自動発車の補助／案内係＝自動案内＋待ち客の忍耐アップ／"
 		+ "クレーム対応＝自動対応／清掃＝満足アップ／物販店員＝物販収入アップ／"
 		+ "整備＝テスト走行不要・トラブル減。配置転換ボタンで順に切り替えます。",
-		"Post effects: operator assists dispatch / guide improves patience / "
+		"Post effects: operator assists dispatch / guide auto-guides groups and improves patience / "
 		+ "complaints auto-handled / cleaning raises satisfaction / shop boosts sales / "
 		+ "maintenance skips the test run and cuts trouble. Reassign cycles posts."),
 		12, Color(0.42, 0.38, 0.32))
@@ -6893,6 +8202,14 @@ func _ov_mgmt_decor() -> void:
 		"Left-click the scene to place, right-click to remove (50 percent refund). "
 		+ "WASD moves, wheel zooms, Q/E rotates camera, R rotates item, Esc exits."),
 		13, Color(0.42, 0.38, 0.32))
+	var geo_counts := [0, 0]
+	_count_geometry(self, geo_counts)
+	var geo_warn := ""
+	if geometry_merge_enabled and geo_counts[1] > 850:
+		geo_warn = _t("　※Web版の部品数上限に近づいています", "  (near the Web part limit)")
+	_ov_label(_t("描画部品数 約%d（表示中 %d）%s" % [geo_counts[0], geo_counts[1], geo_warn],
+		"Geometry parts about %d (visible %d)%s" % [geo_counts[0], geo_counts[1], geo_warn]),
+		13, Color(0.72, 0.30, 0.20) if geo_warn != "" else Color(0.42, 0.38, 0.32))
 	_ov_label(_t("配置済み %d個　満足度ボーナス +%0.1f（1台目）／ +%0.1f（2台目）" % [
 			decor_items.size(), _decor_sat_bonus(0), _decor_sat_bonus(1)],
 		"Placed %d Satisfaction bonus +%0.1f (coaster 1) / +%0.1f (coaster 2)" % [
@@ -7006,9 +8323,21 @@ func _ov_coaster_slot(slot: int) -> void:
 func _ov_mgmt_coasters() -> void:
 	_ov_coaster_slot(0)
 	_ov_coaster_slot(1)
-	_ov_label(_t("自作コースエディタ：評判 Lv5 で解放（現在 Lv%d）。実装は次の段階です。" % unlocked_lv,
-		"Custom coaster editor: unlocks at reputation Lv5 (now Lv%d). Coming in a later stage." % unlocked_lv),
+	_ov_label(_t("自作コースエディタ：評判 Lv5 で解放（現在 Lv%d）%s" % [unlocked_lv,
+		"・自作コース営業中" if custom_active else ""],
+		"Custom coaster editor: unlocks at reputation Lv5 (now Lv%d)" % unlocked_lv),
 		13, Color(0.42, 0.38, 0.32))
+	_ov_button(_t("自作コースエディタを開く", "Open custom course editor"),
+		func() -> void: _editor_open(), unlocked_lv < 5)
+	if custom_active:
+		_ov_button(_t("既製コースに戻す", "Back to prefab course"), func() -> void:
+			custom_active = false
+			_build_track_curve()
+			_build_track_mesh()
+			train_s = station_s
+			_update_train_transform()
+			_save_game()
+			_refresh_overlay())
 	_ov_button(_t("体験版モード：%s（既製 Lv3 以上は製品版で解放）" % ("ON" if demo_mode else "OFF"),
 		"Demo mode: %s (prefab Lv3+ needs the full version)" % ("ON" if demo_mode else "OFF")),
 		func() -> void:
@@ -7032,7 +8361,7 @@ func _gimmick_count(slot: int) -> int:
 
 func _standard_price_of(slot: int) -> int:
 	# 20 + reputation Lv x 10 + gimmicks x 5 + prefab level bonus
-	return 20 + _rep_lv() * 10 + _gimmick_count(slot) * 5 + maxi(0, c_lv[slot] - 1) * 5
+	return 20 + _rep_lv() * 10 + _gimmick_count(slot) * 5 + maxi(0, c_lv[slot] - 1) * 8
 
 func _standard_price() -> int:
 	return _standard_price_of(0)
@@ -7147,8 +8476,8 @@ func _apply_weather_season() -> void:
 		sun_light.shadow_opacity = 0.92 if weather == "sunny" else (0.72 if weather == "cloudy" else 0.55)
 	if sky_mat:
 		if weather == "sunny":
-			sky_mat.sky_top_color = Color(0.28, 0.47, 0.68)
-			sky_mat.sky_horizon_color = Color(0.76, 0.82, 0.87)
+			sky_mat.sky_top_color = Color(0.20, 0.42, 0.66)
+			sky_mat.sky_horizon_color = Color(0.62, 0.74, 0.84)
 		elif weather == "cloudy":
 			sky_mat.sky_top_color = Color(0.52, 0.58, 0.64)
 			sky_mat.sky_horizon_color = Color(0.76, 0.79, 0.81)
@@ -7157,14 +8486,17 @@ func _apply_weather_season() -> void:
 			sky_mat.sky_horizon_color = Color(0.60, 0.65, 0.69)
 	if env_ref:
 		env_ref.fog_density = 0.0014 if weather == "sunny" else (0.0022 if weather == "cloudy" else 0.0040)
-		env_ref.fog_depth_begin = (48.0 if weather == "sunny" else (34.0 if weather == "cloudy" else 22.0)) \
-			if not geometry_merge_enabled else (62.0 if weather == "sunny" else 42.0)
-		env_ref.fog_depth_end = (240.0 if weather == "sunny" else (185.0 if weather == "cloudy" else 135.0)) \
-			if not geometry_merge_enabled else 300.0
-		env_ref.fog_light_color = Color(0.76, 0.82, 0.87) if weather == "sunny" else Color(0.64, 0.68, 0.72)
+		var q := _quality_settings()
+		var fog_scale := 1.0 if weather == "sunny" else (0.74 if weather == "cloudy" else 0.52)
+		env_ref.fog_depth_begin = float(q["fog_begin"]) * fog_scale
+		env_ref.fog_depth_end = float(q["fog_end"]) * fog_scale
+		env_ref.fog_light_color = Color(0.66, 0.76, 0.84) if weather == "sunny" else Color(0.64, 0.68, 0.72)
 		env_ref.ambient_light_energy = 0.82 if weather == "sunny" else 0.74
 	if rain_node:
 		rain_node.visible = weather == "rain"
+	for p in passengers:
+		if p.has("umbrella"):
+			p["umbrella"].visible = weather == "rain" and p["phase"] in ["queue", "walk", "staged"]
 	var fol := {
 		"spring": [Color(0.31, 0.52, 0.24), Color(0.41, 0.59, 0.28), Color(0.24, 0.47, 0.24)],
 		"summer": [Color(0.22, 0.45, 0.19), Color(0.29, 0.52, 0.21), Color(0.17, 0.40, 0.19)],
@@ -7251,6 +8583,9 @@ func _start_day() -> void:
 	last_reviews = []
 	queue.clear()
 	queue2.clear()
+	staged_seats = [{}, {}]
+	closing_checks = []
+	_close_guide_panel()
 	riders.clear()
 	c2_riders = []
 	c2_day_riders = 0
@@ -7261,9 +8596,7 @@ func _start_day() -> void:
 		if g["node"].get_parent() != self:
 			g["node"].reparent(self)
 	for b in bars + train2_bars + c2_bars:
-		b["checked"] = false
-		b["lamp_mat"].albedo_color = Color(0.85, 0.18, 0.15)
-		b["lamp_mat"].emission = Color(0.85, 0.18, 0.15)
+		_reset_bar(b)
 	gate_target = 0.0
 	gate_target_alight = 0.0
 	train_s = station_s
@@ -7327,36 +8660,40 @@ func _update_day(delta: float) -> void:
 			var remaining := planned_visitors - spawned_visitors
 			var interval := day_length * 0.80 / float(maxi(1, planned_visitors - 12))
 			spawn_timer += delta
-			if spawn_timer >= interval and day_elapsed < day_length * 0.88:
+			# no new arrivals from 16:00 (1h before closing = 7/8 of the day)
+			if spawn_timer >= interval and day_elapsed < day_length * 0.875:
 				spawn_timer = 0.0
 				_spawn_burst(mini(remaining, rng.randi_range(1, 2)), false)
 		if day_elapsed >= day_length and not closing:
 			closing = true
-			_show_message(_t("閉園時刻です。今の運行が終わったら閉園します",
-				"Closing time. We close after the current ride"))
+			_show_message(_t("閉園時間を過ぎていますが、最後のお客さままでご案内中です",
+				"Past closing time - guiding the last guests through"))
 		if closing and state == State.WAIT_GATE and not train2_riders.is_empty() \
 				and train2_dwell == "":
 			for i in _active_bar_indices(bars):
-				bars[i]["checked"] = true
-				bars[i]["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
-				bars[i]["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
+				_reset_bar(bars[i], true)
 			state = State.READY
 			_show_message(_t("閉園のため空車を発車し、2編成目を駅に入れます",
 				"Dispatching an empty train so train 2 can enter the station"))
 			_dispatch()
 		if closing and state == State.WAIT_GATE and train2_riders.is_empty() \
 				and train2_dwell != "board" and train2_dwell != "bar" \
-				and c2_riders.is_empty() and c2_dwell != "board" and c2_dwell != "bar":
+				and c2_riders.is_empty() and c2_dwell != "board" and c2_dwell != "bar" \
+				and queue.is_empty() and queue2.is_empty() \
+				and staged_seats[0].is_empty() and staged_seats[1].is_empty() \
+				and riders.is_empty() and not _guests_remaining():
 			_close_day()
+
+func _guests_remaining() -> bool:
+	for g in passengers:
+		if g["phase"] in ["queue", "walk", "staged", "ride", "exit"]:
+			return true
+	return false
 
 func _close_day() -> void:
 	phase = Phase.SUMMARY
 	closing = false
-	# guests still in the queue head home
-	while not queue.is_empty():
-		_guest_give_up(0, false)
-	while not queue2.is_empty():
-		_guest_give_up(0, false, 1)
+	# closing only happens once every guest has been served and left
 	if not complaint.is_empty():
 		complaint = {}
 		_refresh_complaint_panel()
@@ -7530,6 +8867,8 @@ func _save_game() -> void:
 	var data := {
 		"version": 4, "day": save_day, "coins": coins, "rep_pt": rep_pt,
 		"unlocked_lv": unlocked_lv, "ticket_price": ticket_price,
+		"custom_active": custom_active,
+		"custom_pts": custom_pts.map(func(pt: Vector3) -> Array: return [pt.x, pt.y, pt.z]),
 		"up_motor": up_motor, "up_auto_dispatch": up_auto_dispatch,
 		"up_auto_bar": up_auto_bar, "up_extra_car": up_extra_car,
 		"up_second_train": up_second_train, "up_attract_lv": up_attract_lv,
@@ -7564,6 +8903,13 @@ func _load_game() -> void:
 	rep_pt = maxf(0.0, float(parsed.get("rep_pt", 0.0)))
 	unlocked_lv = clampi(int(parsed.get("unlocked_lv", 1)), 1, 10)
 	ticket_price = clampi(int(parsed.get("ticket_price", 30)), 10, 200)
+	custom_active = bool(parsed.get("custom_active", false))
+	custom_pts = []
+	for arr in parsed.get("custom_pts", []):
+		if arr is Array and arr.size() == 3:
+			custom_pts.append(Vector3(float(arr[0]), float(arr[1]), float(arr[2])))
+	if custom_pts.size() != 13:
+		custom_active = false
 	up_motor = bool(parsed.get("up_motor", false))
 	up_auto_dispatch = bool(parsed.get("up_auto_dispatch", false))
 	up_auto_bar = bool(parsed.get("up_auto_bar", false))
@@ -7759,7 +9105,8 @@ func _exit_waypoints(p: Dictionary) -> Array:
 	var cx: float = CAR_OFFSETS[_seat_car(seat)] if slot == 0 else CAR_OFFSETS[seat / 2]
 	var wp: Array = [Vector3(cx, PLATFORM_Y, -2.45) + off, Vector3(cx, PLATFORM_Y, -3.80) + off,
 		Vector3(-10.8, PLATFORM_Y, -3.95) + off, Vector3(-12.9, PLATFORM_Y, -3.4) + off,
-		Vector3(-14.9, 0.0, -3.4) + off, Vector3(-15.6, 0.0, 0.5) + off,
+		Vector3(-16.3, 1.6, -3.4) + off, Vector3(-19.4, 0.0, -3.4) + off,
+		Vector3(-18.6, 0.0, 0.5) + off, Vector3(-15.6, 0.0, 6.0) + off,
 		Vector3(-15.6, 0.0, 11.5) + off, Vector3(-13.9, 0.0, 13.4) + off]
 	if p.get("shop_stop", false):
 		wp.append(Vector3(-13.15, 0.0, 15.8) + off)
@@ -7773,6 +9120,8 @@ func _exit_waypoints(p: Dictionary) -> Array:
 func _open_gate() -> void:
 	if state == State.WAIT_ALIGHT_OPEN:
 		_play_sfx("gate_open", -5.0)
+		for b in bars:
+			_reset_bar(b)
 		gate_target_alight = 1.0
 		state = State.ALIGHTING
 		if not test_run and not riders.is_empty():
@@ -7805,29 +9154,27 @@ func _open_gate() -> void:
 		_play_sfx("denied", -14.0)
 		_show_message(_t("今はゲートを開けられません", "The gate cannot open now"))
 		return
-	if phase != Phase.OPEN or closing:
+	if phase != Phase.OPEN:
 		_play_sfx("denied", -14.0)
 		_show_message(_t("営業時間外です", "Outside opening hours"))
 		return
-	if queue.is_empty():
+	if staged_seats[0].is_empty():
 		_play_sfx("denied", -14.0)
-		_show_message(_t("待ち列にお客さまがいません", "Nobody is waiting in the queue"))
+		_show_message(_t("まだ案内できていません。待ち列のグループに照準を合わせてEキーで号車へ案内してください",
+			"Nobody guided yet. Aim at a waiting group and press E to guide them to a car"))
 		return
+	_close_guide_panel()
 	_play_sfx("gate_open", -5.0)
 	gate_target = 1.0
 	state = State.BOARDING
 	riders.clear()
-	var n := mini(_capacity(), queue.size())
 	var prio_n := 0
-	for i in n:
-		var p: Dictionary = queue[i]
-		p["seat"] = i
+	for p in _take_staged(0):
 		p["train"] = 1
 		if p["priority"]:
 			prio_n += 1
 		riders.append(p)
-	for i in n:
-		queue.remove_at(0)
+	var n := riders.size()
 	ride_priority_count = prio_n
 	if prio_n > 0:
 		_show_message(_t("ゲートを開けました。乗車中…（%d人・優先パス %d人）" % [n, prio_n],
@@ -7839,17 +9186,9 @@ func _open_gate() -> void:
 		var seat: int = p["seat"]
 		var sx := _seat_world_x(seat)
 		var cx: float = CAR_OFFSETS[_seat_car(seat)]
+		var wp := _guest_approach_wp(p, 0, cx)
 		p["phase"] = "walk"
 		p["dest"] = "seat"
-		var wp: Array = []
-		var acc := 0.0
-		for j in QUEUE_PATH.size() - 1:
-			var seg := QUEUE_PATH[j].distance_to(QUEUE_PATH[j + 1])
-			if acc + seg > p["queue_d"] + 0.15:
-				wp.append(QUEUE_PATH[j + 1])
-			acc += seg
-		wp.append(Vector3(cx, PLATFORM_Y, 6.35))
-		wp.append(Vector3(cx, PLATFORM_Y, 3.55))
 		wp.append(Vector3(cx, PLATFORM_Y, 2.45))
 		wp.append(Vector3(sx, PLATFORM_Y, 1.85))
 		p["wp"] = wp
@@ -7867,19 +9206,21 @@ func _close_gate() -> void:
 		return
 	_play_sfx("gate_close", -5.0)
 	gate_target = 0.0
+	_schedule_empty_bars(bars)
 	state = State.BAR_CHECK
 	if up_auto_bar:
 		auto_bar_timer = 0.55
-		_show_message(_t("ゲートを閉めました。自動バー確認中…",
-			"Gate closed. Auto bar check running..."))
+		_show_message(_t("ゲートを閉めました。お客さんが降ろしたバーを自動確認中…",
+			"Gate closed. Auto-checking the bars guests lowered..."))
 	else:
-		_show_message(_t("ゲートを閉めました。安全バーを確認してください",
-			"Gate closed. Please check the safety bars"))
-func _check_bar(idx: int) -> void:
+		_show_message(_t("ゲートを閉めました。お客さんが降ろした安全バーを確認してください",
+			"Gate closed. Please pull-check the bars guests lowered"))
+func _check_bar(idx: int) -> bool:
 	var b: Dictionary = bars[idx]
-	if b["checked"] or not _bar_active(b):
-		return
+	if b["checked"] or not b["lowered"] or not _bar_active(b):
+		return false
 	b["checked"] = true
+	b["tug"] = 0.22  # staff pull-test against the pawl
 	b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
 	b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
 	var done := _bars_done(bars)
@@ -7903,10 +9244,12 @@ func _check_bar(idx: int) -> void:
 	elif not up_auto_bar:
 		_show_message(_t("安全バー確認 %d / %d" % [done, _capacity()],
 			"Bar check %d / %d" % [done, _capacity()]))
+	return true
 
 func _dispatch() -> void:
 	if phase == Phase.PREOPEN and state == State.WAIT_GATE and not test_done:
 		test_run = true
+		ride_cam = false
 		state = State.RUNNING
 		travelled = 0.0
 		train_v = 0.5
@@ -7917,6 +9260,8 @@ func _dispatch() -> void:
 		ride_stop_seconds = 0.0
 		ride_photo_taken = false
 		_play_sfx("dispatch", -5.0)
+		cam_shake = 1.0  # the "gatan" jolt as the train starts moving
+		_play_sfx("bar_ratchet", -8.0, 0.55)
 		_show_message(_t("テスト走行！ モーターで自動巻き上げ" if up_motor
 				else "テスト走行！ 坂に来たら自転車で巻き上げ",
 			"Test run! Motorised lift" if up_motor
@@ -7933,6 +9278,7 @@ func _dispatch() -> void:
 		_show_message(_t("まだ発車できません", "Cannot dispatch yet"))
 		return
 	state = State.RUNNING
+	ride_cam = false
 	travelled = 0.0
 	train_v = 0.5
 	pedal_active = false
@@ -7943,6 +9289,8 @@ func _dispatch() -> void:
 	ride_photo_taken = false
 	auto_dispatch_timer = -1.0
 	_play_sfx("dispatch", -5.0)
+	cam_shake = 1.0  # the "gatan" jolt as the train starts moving
+	_play_sfx("bar_ratchet", -8.0, 0.55)
 	var lift_hint := _t("モーターで自動巻き上げ", "Motorised lift") if up_motor else _t("坂に来たら自転車で巻き上げ", "Pedal at the slope")
 	if not riders.is_empty():
 		var income := _collect_fare(riders)
@@ -7953,6 +9301,7 @@ func _dispatch() -> void:
 
 func _arrive() -> void:
 	_play_sfx("arrive", -6.0)
+	ride_cam = false  # back to the normal view on arrival
 	state = State.WAIT_ALIGHT_OPEN
 	train_v = 0.0
 	train_s = station_s
@@ -7986,10 +9335,13 @@ func _seat_passenger(p: Dictionary) -> void:
 	p["node"].reparent(c2_cars[ci] if int(p.get("coaster", 0)) == 1 else (train2_cars[ci] if int(p.get("train", 1)) == 2 else cars[ci]))
 	p["node"].position = Vector3(SEAT_X[si], 0.78, 0.28)
 	p["node"].rotation = Vector3.ZERO
-	p["stand"].position.y = 0.0
-	p["stand"].visible = false
-	p["sit"].visible = true
+	p["stand"].position.y = -0.12
+	p["stand"].rotation.y = 0.0
+	p["stand"].visible = true
+	p["sit"].visible = false
+	_play_person(p, "drive")
 	p["phase"] = "seated"
+	_schedule_passenger_bar(p)
 
 func _all_seated() -> bool:
 	for p in riders:
@@ -8015,9 +9367,7 @@ func _all_gone() -> bool:
 
 func _reset_cycle() -> void:
 	for b in bars:
-		b["checked"] = false
-		b["lamp_mat"].albedo_color = Color(0.85, 0.18, 0.15)
-		b["lamp_mat"].emission = Color(0.85, 0.18, 0.15)
+		_reset_bar(b)
 	riders.clear()
 	state = State.WAIT_GATE
 	if test_run:
@@ -8026,7 +9376,8 @@ func _reset_cycle() -> void:
 		_refresh_overlay()
 		_show_message(_t("テスト走行OK。開園できます", "Test run OK. Ready to open"))
 		return
-	if closing and phase == Phase.OPEN:
+	if closing and phase == Phase.OPEN and queue.is_empty() and queue2.is_empty() \
+			and not _guests_remaining():
 		_close_day()
 		return
 	if phase == Phase.OPEN:
@@ -8036,6 +9387,28 @@ func _reset_cycle() -> void:
 func _process(delta: float) -> void:
 	if ferris_wheel:
 		ferris_wheel.rotation.z += delta * 0.05
+	if cloud_root:
+		cloud_root.position.x = fmod(cloud_root.position.x + delta * 0.55, 340.0)
+	_update_dynamic_quality(delta)
+	# hired guide post: automatic guiding for the main coaster
+	if phase == Phase.OPEN and _staff_stars("guide") > 0 and shot_mode == 0:
+		guide_auto_timer -= delta
+		if guide_auto_timer <= 0.0:
+			guide_auto_timer = 0.8
+			_auto_guide_batch(0)
+	# people LOD: far guests stop casting shadows and hide small props
+	lod_timer -= delta
+	if lod_timer <= 0.0:
+		lod_timer = 0.5
+		for p in passengers:
+			if p["phase"] == "gone" or not p["node"].visible:
+				continue
+			var far: bool = camera.global_position.distance_to(p["node"].global_position) > 34.0
+			if p.get("lod_far", false) != far:
+				p["lod_far"] = far
+				_set_shadow_recursive(p["node"], not far)
+				if p.has("badge"):
+					p["badge"].visible = p["priority"] and not far
 	# air gates animate: each car's pair of doors swings toward the platform
 	gate_open = move_toward(gate_open, gate_target, delta * 1.4)
 	gate_open_alight = move_toward(gate_open_alight, gate_target_alight, delta * 1.4)
@@ -8058,26 +9431,35 @@ func _process(delta: float) -> void:
 		state = State.WAIT_ALIGHT_CLOSE
 		_show_message(_t("降車完了。操作盤でゲートを閉めてください",
 			"Alighting done. Close the gate at the panel"))
-	# Lap bars: closing clicks through ratchet teeth one step at a time
-	# (the pawl blocks any swing back), then a short tug back against
-	# the pawl, the way staff pull-test a locked bar. Opening is a
-	# smooth powered release swing up/forward.
+	# Lap bars, real flow: the guest pulls the bar down after sitting
+	# (ratchet clicks tooth by tooth, pawl blocks any swing back);
+	# staff then pull-test it (short tug against the pawl) to confirm.
+	# Opening at alighting is a smooth powered release swing up/forward.
 	for b in bars + train2_bars + c2_bars:
 		var piv: Node3D = b["pivot"]
 		if b["checked"]:
-			if piv.rotation.x < BAR_CLOSED - 0.001 and b["tug"] <= 0.0:
-				piv.rotation.x = move_toward(piv.rotation.x, BAR_CLOSED, delta * 2.6)
-				var tooth_now := int(floor((piv.rotation.x - BAR_OPEN) / BAR_TOOTH))
-				if tooth_now != int(b["tooth"]):
-					b["tooth"] = tooth_now
-					_play_sfx("bar_ratchet", -16.0, 1.0 + 0.05 * float(tooth_now))
-				if piv.rotation.x >= BAR_CLOSED - 0.001:
-					b["tug"] = 0.22  # locked: pull-test against the pawl
-					_play_sfx("bar_ratchet", -9.0, 0.8)
-			elif b["tug"] > 0.0:
+			if b["tug"] > 0.0:
 				b["tug"] = maxf(0.0, float(b["tug"]) - delta)
 				var tug_t: float = 1.0 - float(b["tug"]) / 0.22
 				piv.rotation.x = BAR_CLOSED - sin(tug_t * PI) * 0.045
+			else:
+				piv.rotation.x = BAR_CLOSED
+		elif b["lowering"]:
+			piv.rotation.x = move_toward(piv.rotation.x, BAR_CLOSED, delta * 2.35)
+			var tooth_now := int(floor((piv.rotation.x - BAR_OPEN) / BAR_TOOTH))
+			if tooth_now != int(b["tooth"]):
+				b["tooth"] = tooth_now
+				_play_sfx("bar_ratchet", -16.0, 1.0 + 0.05 * float(tooth_now))
+			if piv.rotation.x >= BAR_CLOSED - 0.001:
+				b["lowering"] = false
+				b["lowered"] = true
+				_play_sfx("bar_ratchet", -10.0, 0.82)
+		elif b["lowered"]:
+			piv.rotation.x = BAR_CLOSED
+		elif float(b["lower_delay"]) >= 0.0:
+			b["lower_delay"] = float(b["lower_delay"]) - delta
+			if float(b["lower_delay"]) < 0.0:
+				b["lowering"] = true
 		else:
 			b["tug"] = 0.0
 			b["tooth"] = 0
@@ -8088,7 +9470,7 @@ func _process(delta: float) -> void:
 		if auto_bar_timer <= 0.0:
 			auto_bar_timer = 0.32
 			for i in _active_bar_indices(bars):
-				if not bars[i]["checked"]:
+				if not bars[i]["checked"] and bars[i]["lowered"]:
 					_check_bar(i)
 					break
 	# automatic dispatch (upgrade, or an operator assisting)
@@ -8121,6 +9503,8 @@ func _process(delta: float) -> void:
 			hud_message.text = ""
 	if build_mode and shot_mode == 0 and not autotest:
 		_update_build_camera(delta)
+	elif ride_cam and state == State.RUNNING and not pedal_active and not movie_mode:
+		_update_ride_camera()
 	elif shot_mode == 0 and not autotest and not movie_mode and not pedal_active:
 		_update_player(delta)
 	if pedal_active and not movie_mode:
@@ -8162,7 +9546,12 @@ func _move_passenger(p: Dictionary, delta: float) -> void:
 			p["bag"].visible = true
 			return
 	if wp.is_empty():
-		if p.get("dest", "") == "seat":
+		if p.get("dest", "") == "stage":
+			p["phase"] = "staged"
+			p["dest"] = ""
+			_pose_neutral(p)
+			node.rotation.y = PI  # face the train / gate
+		elif p.get("dest", "") == "seat":
 			_seat_passenger(p)
 		else:
 			p["phase"] = "gone"
@@ -8241,7 +9630,7 @@ func _update_train_step(delta: float) -> void:
 			target_v = LIFT_SPEED * 0.55
 		var rate := 2.6 if target_v > train_v else 7.0
 		train_v = move_toward(train_v, target_v, delta * rate)
-		if autotest and not autotest_pedal_pause and mashing and train_v >= LIFT_SPEED - 0.25 and travelled > lift_a + 3.0:
+		if autotest and not test_run and not autotest_saw_smooth and not autotest_pedal_pause and mashing and train_v >= LIFT_SPEED - 0.25 and travelled > lift_a + 3.0:
 			autotest_saw_smooth = true
 			autotest_pedal_pause = true  # stop mashing now, mid-slope, before this frame's remaining substeps crest the lift
 		pedal_angle += train_v * delta * 2.4
@@ -8259,7 +9648,7 @@ func _update_train_step(delta: float) -> void:
 		train_v = move_toward(train_v, 3.2, delta * 1.5)
 	else:
 		var h := _sample(train_s).y
-		var target_v := sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (5.2 - h) + 9.0))
+		var target_v := sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(0) + 0.2 - h) + 9.0))
 		if remaining < 16.0:
 			target_v = minf(target_v, maxf(0.9, remaining * 0.30))
 		train_v = move_toward(train_v, target_v, delta * 4.5)
@@ -8293,6 +9682,38 @@ func _place_train(car_list: Array, center_s: float) -> void:
 		var up := side.cross(t).normalized()
 		car_list[ci].global_transform = Transform3D(Basis(side, up, -t), p + up * 0.16)
 
+func _toggle_ride_cam() -> void:
+	if state != State.RUNNING or pedal_active:
+		return
+	ride_cam = not ride_cam
+	_show_message(_t("先頭車両視点（Cキー／ボタンで戻る）" if ride_cam else "通常視点に戻りました",
+		"Front-car view (C / button to return)" if ride_cam else "Back to the normal view"))
+
+func _update_ride_camera() -> void:
+	# passenger eye point in the lead car, looking down the track
+	var lead: float = CAR_OFFSETS[0] if up_extra_car else CAR_OFFSETS[1]
+	var s := train_s + lead + 0.45
+	var p := _sample(s)
+	var t := _tangent(s)
+	var side := t.cross(Vector3.UP).normalized()
+	var up := side.cross(t).normalized()
+	camera.global_position = p + up * 1.28
+	if cam_shake > 0.0:
+		cam_shake = maxf(0.0, cam_shake - get_process_delta_time() * 2.4)
+		var amt := cam_shake * 0.06
+		camera.global_position += Vector3(randf_range(-amt, amt),
+			randf_range(-amt, amt), randf_range(-amt, amt))
+	var ahead := _sample(s + 9.0) + Vector3(0, 0.55, 0)
+	camera.look_at(ahead, up)
+
+func _set_shadow_recursive(node: Node, on: bool) -> void:
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).cast_shadow = \
+			GeometryInstance3D.SHADOW_CASTING_SETTING_ON if on \
+			else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for ch in node.get_children():
+		_set_shadow_recursive(ch, on)
+
 func _update_player(delta: float) -> void:
 	var speed := 4.6 if Input.is_key_pressed(KEY_SHIFT) else 2.9
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
@@ -8311,6 +9732,11 @@ func _update_player(delta: float) -> void:
 	player_pos.z = clampf(player_pos.z, 1.95, 8.7)
 	player_pos.y = PLATFORM_Y
 	camera.global_position = player_pos + Vector3(0, 1.62, 0)
+	if cam_shake > 0.0:
+		cam_shake = maxf(0.0, cam_shake - delta * 2.4)
+		var amt := cam_shake * 0.045
+		camera.global_position += Vector3(randf_range(-amt, amt),
+			randf_range(-amt, amt), randf_range(-amt, amt))
 	camera.rotation = Vector3(pitch, yaw, 0)
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -8330,7 +9756,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			and complaint.is_empty() and not build_mode:
 		if mouse_captured:
 			# crosshair click: operate the panel button being aimed at
-			if panel_buttons.has(interact_kind):
+			if panel_buttons.has(interact_kind) or interact_kind == "guide":
 				_do_interact()
 		else:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -8350,8 +9776,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_set_volume(volume_pct + 10)
 		if event.keycode == KEY_Y and _tutorial_active():
 			_skip_tutorial()
-		if event.keycode == KEY_E and interact_kind == "bar":
+		if event.keycode == KEY_E and interact_kind in ["bar", "guide"]:
 			_do_interact()
+		if event.keycode == KEY_C:
+			_toggle_ride_cam()
 		if not complaint.is_empty():
 			if event.keycode == KEY_1:
 				_resolve_complaint(0)
@@ -8402,7 +9830,7 @@ func _update_interact() -> void:
 		var fwd2 := Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
 		var best := 0.55  # aim cone for the crosshair
 		for i in bars.size():
-			if bars[i]["checked"] or not _bar_active(bars[i]):
+			if bars[i]["checked"] or not bars[i]["lowered"] or not _bar_active(bars[i]):
 				continue
 			var ci: int = bars[i]["car"]
 			var seat_pos := Vector3(CAR_OFFSETS[ci] + SEAT_X[bars[i]["seat"]],
@@ -8414,11 +9842,41 @@ func _update_interact() -> void:
 				best = ang
 				interact_kind = "bar"
 				interact_index = i
+	if interact_kind == "":
+		var gid := _guide_interact_target()
+		if gid >= 0:
+			interact_kind = "guide"
+			interact_index = gid
+
+func _guide_interact_target() -> int:
+	# group id of the candidate group under the crosshair, or -1
+	if not _can_guide(0) or guide_panel.visible:
+		return -1
+	var cam := player_pos + Vector3(0, 1.62, 0)
+	var fwd := Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
+	var best := 0.22
+	var best_gid := -1
+	for gid in _guide_candidates(0):
+		var members := _guide_members(0, gid)
+		if members.is_empty():
+			continue
+		var pos: Vector3 = members[0]["node"].global_position + Vector3(0, 1.1, 0)
+		if cam.distance_to(pos) > 26.0:
+			continue
+		var ang := fwd.angle_to((pos - cam).normalized())
+		if ang < best:
+			best = ang
+			best_gid = gid
+	return best_gid
 
 func _do_interact() -> void:
 	if panel_buttons.has(interact_kind):
 		panel_buttons[interact_kind]["press"] = 1.0
 	match interact_kind:
+		"guide":
+			var members := _guide_members(0, interact_index)
+			if not members.is_empty():
+				_open_guide_panel(members, 0)
 		"gate_open": _open_gate()
 		"gate_close": _close_gate()
 		"bar": _check_bar(interact_index)
@@ -8477,16 +9935,22 @@ func _update_hud() -> void:
 	else:
 		match state:
 			State.WAIT_GATE:
-				obj = _t("操作盤でゲートを開けて乗車案内（待ち %d人）" % queue.size(),
-					"Open the gate at the panel (%d waiting)" % queue.size()) if not queue.is_empty() else _t("お客さまの到着を待つ", "Waiting for guests")
+				if staged_seats[0].is_empty() and not queue.is_empty():
+					obj = _t("待ち列のグループに照準を合わせてEキーで号車へ案内（待ち %d人）" % queue.size(),
+						"Aim at a waiting group and press E to guide them to a car (%d waiting)" % queue.size())
+				elif not queue.is_empty():
+					obj = _t("操作盤でゲートを開けて乗車案内（ゲート前 %d人・待ち %d人）" % [staged_seats[0].size(), queue.size()],
+						"Open the gate at the panel (%d at gate, %d waiting)" % [staged_seats[0].size(), queue.size()])
+				else:
+					obj = _t("お客さまの到着を待つ", "Waiting for guests")
 			State.BOARDING: obj = _t("乗車が終わるまで待つ", "Wait for boarding to finish")
 			State.WAIT_CLOSE: obj = _t("操作盤でゲートを閉める", "Close the gate at the panel")
 			State.BAR_CHECK:
 				var done := _bars_done(bars)
-				obj = _t("自動バー確認中 %d / %d" % [done, _capacity()],
-					"Auto bar check %d / %d" % [done, _capacity()]) if up_auto_bar \
-					else _t("列車の横を歩いて安全バー確認 %d / %d" % [done, _capacity()],
-					"Walk the train and check bars %d / %d" % [done, _capacity()])
+				obj = _t("降ろされたバーを自動確認中 %d / %d" % [done, _capacity()],
+					"Auto-checking lowered bars %d / %d" % [done, _capacity()]) if up_auto_bar \
+					else _t("お客さんが降ろしたバーを引っ張って確認 %d / %d" % [done, _capacity()],
+					"Pull-check the bars guests lowered %d / %d" % [done, _capacity()])
 			State.READY:
 				obj = _t("自動発車します", "Auto dispatching") if up_auto_dispatch or auto_dispatch_timer >= 0.0 else _t("操作盤で発車ボタン", "Press Dispatch at the panel")
 			State.RUNNING:
@@ -8499,12 +9963,14 @@ func _update_hud() -> void:
 				elif up_motor and in_lift:
 					obj = _t("モーターで自動巻き上げ中", "Motorised lift climbing")
 				elif up_motor:
-					obj = _t("走行中（モーター化済み）", "Running (motorised)")
+					obj = _t("走行中（モーター化済み）　[C] 先頭車両視点", "Running (motorised)  [C] front-car view")
 				else:
-					obj = _t("走行中　坂に来たら自転車で巻き上げ", "Running - pedal at the slope")
+					obj = _t("走行中　坂に来たら自転車で巻き上げ　[C] 先頭車両視点", "Running - pedal at the slope  [C] front-car view")
 			State.ALIGHTING: obj = _t("降車が終わるまで待つ", "Wait for alighting to finish")
 			State.WAIT_ALIGHT_OPEN: obj = _t("操作盤でゲートを開けて降車案内", "Open the gate for alighting")
 			State.WAIT_ALIGHT_CLOSE: obj = _t("操作盤でゲートを閉める", "Close the gate at the panel")
+	if closing and phase == Phase.OPEN:
+		obj = _t("閉園時間を過ぎていますが、最後のお客さままでご案内中｜", "Past closing - last guests | ") + obj
 	if hud_objective.text != obj:
 		hud_objective.text = obj
 	var key := _t("タップ：", "Tap: ") if touch_mode else _t("[クリック] ", "[Click] ")
@@ -8514,6 +9980,11 @@ func _update_hud() -> void:
 		"gate_close": prompt = key + _t("ゲートを閉める", "Close gate") + ("" if _panel_button_enabled("gate_close") else _t("（今は押せません）", " (not now)"))
 		"bar": prompt = (_t("タップ：", "Tap: ") if touch_mode else "[E] ") \
 			+ _t("安全バーを確認する", "Check safety bar")
+		"guide":
+			var gm := _guide_members(0, interact_index)
+			prompt = (_t("タップ：", "Tap: ") if touch_mode else "[E] ") \
+				+ _t("グループを案内する（%d人）" % gm.size(),
+					"Guide this group (%d guests)" % gm.size())
 		"dispatch":
 			if phase == Phase.PREOPEN:
 				prompt = key + _t("テスト走行する", "Test run")
@@ -8528,10 +9999,12 @@ func _update_hud() -> void:
 	hud_pedal_fill.size.x = clampf(train_v / LIFT_SPEED, 0.0, 1.0) * 334.0
 	hud_pedal_fill.color = Color(0.92, 0.30, 0.24) if lift_stopped else Color(0.38, 0.82, 0.42)
 	if hud_cross:
-		hud_cross.visible = not pedal_active and not build_mode \
+		# first person only: hidden in management / decoration / card UI
+		hud_cross.visible = not pedal_active and not build_mode and not ride_cam \
+			and complaint.is_empty() and not guide_panel.visible \
 			and (phase == Phase.OPEN or phase == Phase.PREOPEN)
-		hud_cross.modulate = Color(0.55, 1.0, 0.6, 0.95) if interact_kind != "" \
-			else Color(1, 1, 1, 0.85)
+		hud_cross.modulate = Color(0.45, 1.0, 0.55, 1.0) if interact_kind != "" \
+			else Color(1, 1, 1, 1)
 	_update_touch_ui()
 func _debug_add_staff(name: String, stars: int, post: String) -> void:
 	staff.append({"name": name, "stars": stars, "post": post, "look": look_counter})
@@ -8552,11 +10025,13 @@ func _setup_seated(bars_closed: bool) -> void:
 	for p in riders:
 		_seat_passenger(p)
 	for b in bars:
-		b["checked"] = bars_closed and _bar_active(b)
-		b["pivot"].rotation.x = BAR_CLOSED if b["checked"] else BAR_OPEN
-		if b["checked"]:
-			b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
-			b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
+		_reset_bar(b, bars_closed and _bar_active(b))
+		if _bar_active(b):
+			b["occupied"] = true
+			b["lowered"] = true
+			b["pivot"].rotation.x = BAR_CLOSED
+		else:
+			b["pivot"].rotation.x = BAR_OPEN
 
 func _setup_shot(n: int) -> void:
 	# sample mid-game values so the status bar reads realistically in shots
@@ -8696,7 +10171,7 @@ func _setup_shot(n: int) -> void:
 			# 9 = mashing smoothly, 10 = stopped on the slope
 			_setup_seated(true)
 			state = State.RUNNING
-			train_s = curve.get_closest_offset(Vector3(15.5, 4.3, -13.5))
+			train_s = curve.get_closest_offset(Vector3(19.5, 4.3, -13.5))
 			travelled = fmod(train_s - station_s + track_length, track_length)
 			in_lift = true
 			pedal_active = true
@@ -8855,7 +10330,7 @@ func _setup_shot(n: int) -> void:
 			up_second_train = true
 			_apply_upgrades_visual()
 			_reset_train2()
-			train2_s = curve.get_closest_offset(Vector3(15.5, 4.3, -13.5))
+			train2_s = curve.get_closest_offset(Vector3(19.5, 4.3, -13.5))
 			_place_train(train2_cars, train2_s)
 			_setup_seated(true)
 			state = State.READY
@@ -8870,7 +10345,7 @@ func _setup_shot(n: int) -> void:
 			_apply_upgrades_visual()
 			_setup_seated(true)
 			state = State.RUNNING
-			train_s = curve.get_closest_offset(Vector3(15.5, 4.3, -13.5))
+			train_s = curve.get_closest_offset(Vector3(19.5, 4.3, -13.5))
 			travelled = fmod(train_s - station_s + track_length, track_length)
 			in_lift = true
 			train_v = 2.5
@@ -9108,31 +10583,252 @@ func _setup_shot(n: int) -> void:
 			state = State.BAR_CHECK
 			for b in bars:
 				if int(b["car"]) == 2:
-					b["checked"] = true
+					_reset_bar(b, true)
+					b["occupied"] = true
 					b["pivot"].rotation.x = BAR_CLOSED
-					b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
-					b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
+				elif int(b["car"]) == 3:
+					_reset_bar(b)
+					b["occupied"] = true
+					b["pivot"].rotation.x = BAR_OPEN
 			camera.global_position = Vector3(2.4, PLATFORM_Y + 2.6, 4.6)
 			camera.look_at(Vector3(2.4, PLATFORM_Y + 0.8, 0.0))
+		34:
+			# settings: renderer + graphics quality auto-detection
+			phase = Phase.PREOPEN
+			test_done = false
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(10.5, 3.6, 14.5)
+			camera.look_at(Vector3(-1.0, 1.4, 2.0))
+			_refresh_overlay()
 		33:
 			# PC realism overview: dense planting/props, no HUD
+			_setup_seated(true)
 			_spawn_burst(22, true)
 			spawned_visitors = 34
 			_update_wait_sign()
-			_setup_seated(true)
 			state = State.RUNNING
-			train_s = curve.get_closest_offset(Vector3(15.5, 4.3, -13.5))
+			train_s = curve.get_closest_offset(Vector3(19.5, 4.3, -13.5))
 			travelled = fmod(train_s - station_s + track_length, track_length)
 			train_v = 2.2
 			in_lift = true
 			_update_train_transform()
-			camera.global_position = Vector3(35, 32, 46)
-			camera.look_at(Vector3(-3, 0, -10))
+			camera.global_position = Vector3(29, 25, 39)
+			camera.look_at(Vector3(-2, 0, -7))
+		35:
+			# first-person crosshair aimed at the panel gate-open button
+			_spawn_burst(12, true)
+			spawned_visitors = 18
+			_update_wait_sign()
+			state = State.WAIT_GATE
+			player_pos = PANEL_POS + Vector3(-0.6, 0, 2.1)
+			var cam_pos := player_pos + Vector3(0, 1.62, 0)
+			var dir: Vector3 = panel_buttons["gate_open"]["pos"] - cam_pos
+			yaw = atan2(-dir.x, -dir.z)
+			pitch = asin(dir.y / dir.length())
+			camera.global_position = cam_pos
+			camera.rotation = Vector3(pitch, yaw, 0)
+			_update_interact()
+		36:
+			# east bend into the lift: curve smoothness close-up
+			_setup_seated(true)
+			state = State.RUNNING
+			train_s = curve.get_closest_offset(Vector3(16.4, 2.0, -7))
+			travelled = fmod(train_s - station_s + track_length, track_length)
+			train_v = 2.2
+			in_lift = true
+			_update_train_transform()
+			camera.global_position = Vector3(24.5, 6.5, 6.5)
+			camera.look_at(Vector3(14.5, 1.8, -8.5))
+		37:
+			# west bend back into the station + alighting platform
+			_setup_seated(true)
+			state = State.RUNNING
+			train_s = curve.get_closest_offset(Vector3(-14.5, 1.3, -12))
+			travelled = fmod(train_s - station_s + track_length, track_length)
+			train_v = 5.0
+			_update_train_transform()
+			camera.global_position = Vector3(-23.5, 7.5, 3.5)
+			camera.look_at(Vector3(-12.5, 1.2, -8.0))
+		38:
+			# front-car POV on the drop after the crest
+			_setup_seated(true)
+			state = State.RUNNING
+			train_s = curve.get_closest_offset(Vector3(13.5, 4.4, -20.5))
+			travelled = fmod(train_s - station_s + track_length, track_length)
+			train_v = 6.0
+			ride_cam = true
+			_update_train_transform()
+			_update_ride_camera()
+		39:
+			# next batch staged at the gate, rest of the queue behind
+			_setup_seated(true)
+			_spawn_burst(20, true)
+			spawned_visitors = 28
+			state = State.RUNNING
+			train_s = curve.get_closest_offset(Vector3(19.5, 4.3, -13.5))
+			travelled = fmod(train_s - station_s + track_length, track_length)
+			train_v = 2.2
+			in_lift = true
+			_update_train_transform()
+			_auto_guide_batch(0)
+			for g in queue:
+				if g.get("dest", "") == "stage":
+					g["node"].global_position = g["wp"][g["wp"].size() - 1]
+					g["node"].rotation = Vector3(0, PI, 0)
+					g["wp"] = []
+					g["dest"] = ""
+					g["phase"] = "staged"
+					_pose_neutral(g)
+			_update_wait_sign()
+			camera.global_position = Vector3(11.5, 5.5, 13.5)
+			camera.look_at(Vector3(-2.0, 1.2, 2.5))
+		40:
+			# player guiding: group card with per-car free seats
+			_spawn_burst(18, true)
+			spawned_visitors = 24
+			state = State.WAIT_GATE
+			_auto_guide_batch(0)
+			# unstage half so the card shows a mix of free seats
+			var cands := _guide_candidates(0)
+			if not cands.is_empty():
+				_open_guide_panel(_guide_members(0, cands[0]), 0)
+			_update_wait_sign()
+			player_pos = Vector3(2.0, PLATFORM_Y, 7.6)
+			camera.global_position = Vector3(6.5, 4.2, 14.5)
+			camera.look_at(Vector3(-3.0, 1.2, 6.0))
+		41:
+			# fast-pass lane: priority guests walking the dedicated lane
+			_spawn_burst(14, true)
+			spawned_visitors = 20
+			state = State.WAIT_GATE
+			var lane_d := [4.0, 7.5, 11.0, 14.5]
+			var li := 0
+			for g in queue:
+				if li < lane_d.size():
+					g["priority"] = true
+					g["badge"].visible = true
+					g["queue_d"] = lane_d[li]
+					g["node"].global_position = _path_pos_at(_fastpass_path(0), lane_d[li])
+					g["node"].rotation = Vector3(0, PI, 0)
+					_pose_walk(g, 0.8 + float(li) * 1.1)
+					li += 1
+			_update_wait_sign()
+			camera.global_position = Vector3(19.5, 5.5, 24.5)
+			camera.look_at(Vector3(11.0, 1.0, 12.0))
+		42:
+			# rainy day: guests with umbrellas in the queue
+			weather = "rain"
+			_apply_weather_season()
+			_spawn_burst(16, true)
+			spawned_visitors = 22
+			state = State.WAIT_GATE
+			for g in queue:
+				if g.has("umbrella"):
+					g["umbrella"].visible = true
+			_update_wait_sign()
+			camera.global_position = Vector3(8.0, 5.0, 22.0)
+			camera.look_at(Vector3(-4.0, 1.0, 10.0))
+		59:
+			# track continuity numeric check for prefab Lv1-5
+			for lv in range(1, 6):
+				c_lv[0] = lv
+				_build_track_curve()
+				var max_gap := 0.0
+				var max_ang := 0.0
+				var prev_p := _sample(0.0)
+				var prev_d := (_sample(0.32) - prev_p).normalized()
+				var s_pos := 0.32
+				while s_pos <= track_length:
+					var pt := _sample(s_pos)
+					max_gap = maxf(max_gap, pt.distance_to(prev_p))
+					var d := (pt - prev_p).normalized()
+					max_ang = maxf(max_ang, rad_to_deg(prev_d.angle_to(d)))
+					prev_p = pt
+					prev_d = d
+					s_pos += 0.32
+				print("[track-check] lv=", lv, " length=", snappedf(track_length, 0.1),
+					" max_step=", snappedf(max_gap, 0.001),
+					" max_angle_deg=", snappedf(max_ang, 0.01))
+			c_lv[0] = 1
+			_build_track_curve()
+			_build_track_mesh()
+			_setup_seated(true)
+			camera.global_position = Vector3(24, 10, 18)
+			camera.look_at(Vector3(10, 3.5, -8))
+		58:
+			# under-platform passage (2.9m clear) + elevated station
+			_setup_seated(true)
+			camera.global_position = Vector3(6.0, 1.7, 14.5)
+			camera.look_at(Vector3(-2, 2.2, 0))
+		57:
+			# platform access / ramp area (obstacle check)
+			_setup_seated(true)
+			player_pos = Vector3(-9.5, PLATFORM_Y, 10.5)
+			camera.global_position = Vector3(-9.5, PLATFORM_Y + 2.2, 12.5)
+			camera.look_at(Vector3(-4, PLATFORM_Y + 0.6, 4))
+		56:
+			# guide mode self-check: guide 3 groups in a row, cancel, reopen
+			_spawn_burst(18, true)
+			spawned_visitors = 24
+			state = State.WAIT_GATE
+			var c0 := _guide_candidates(0)
+			if not c0.is_empty():
+				_open_guide_panel(_guide_members(0, c0[0]), 0)
+			for k in 3:
+				if guide_mode and not guide_members.is_empty():
+					for car_idx in _active_cars(0):
+						if _free_seats_from(0, car_idx).size() >= guide_members.size():
+							_guide_group_to_car(guide_members.duplicate(), 0, car_idx)
+							break
+				print("[guide-check] after group ", k + 1, " mode=", guide_mode,
+					" staged=", staged_seats[0].size(), " next=", guide_members.size())
+			_close_guide_panel()
+			print("[guide-check] after cancel mode=", guide_mode)
+			var c1 := _guide_candidates(0)
+			if not c1.is_empty():
+				_open_guide_panel(_guide_members(0, c1[0]), 0)
+			print("[guide-check] reopened mode=", guide_mode, " members=", guide_members.size())
+			player_pos = Vector3(2.0, PLATFORM_Y, 7.6)
+			camera.global_position = Vector3(6.5, 4.2, 14.5)
+			camera.look_at(Vector3(-1, 1.6, 2))
+		51, 52, 53, 54, 55:
+			# prefab coaster Lv1-5 overview
+			c_lv[0] = n - 50
+			_build_track_curve()
+			_build_track_mesh()
+			_setup_seated(true)
+			state = State.RUNNING
+			train_s = curve.get_closest_offset(Vector3(19.5, 4.3, -13.5))
+			travelled = fmod(train_s - station_s + track_length, track_length)
+			train_v = 2.2
+			in_lift = true
+			_update_train_transform()
+			camera.global_position = Vector3(34, 27, 40)
+			camera.look_at(Vector3(-2, 0, -10))
+		44:
+			# custom course editor with markers
+			phase = Phase.MANAGEMENT
+			unlocked_lv = 5
+			_editor_open()
+			_editor_preset("hill")
+			editor_sel = 3
+			_editor_rebuild_preview()
+			_editor_test_run()
+			_refresh_overlay()
+			camera.global_position = Vector3(0.0, 34.0, 16.0)
+			camera.look_at(Vector3(0.0, 0.0, -11.0))
+		43:
+			# management decor tab: part-count display
+			phase = Phase.MANAGEMENT
+			mgmt_tab = 3
+			_refresh_overlay()
+			camera.global_position = Vector3(24, 22, 30)
+			camera.look_at(Vector3(-2, 0, -4))
 		5:
 			# wide: queue, station, ruins, park attractions
 			_setup_seated(true)
 			state = State.RUNNING
-			train_s = curve.get_closest_offset(Vector3(15.5, 4.3, -13.5))
+			train_s = curve.get_closest_offset(Vector3(19.5, 4.3, -13.5))
 			travelled = fmod(train_s - station_s + track_length, track_length)
 			train_v = 2.2
 			in_lift = true
@@ -9154,6 +10850,11 @@ func _capture_shot() -> void:
 	var err := img.save_png(path)
 	var counts := [0, 0]
 	_count_geometry(self, counts)
+	for ch in get_children():
+		var cc := [0, 0]
+		_count_geometry(ch, cc)
+		if cc[1] > 25:
+			print("[shot-count] ", ch.name, " visible=", cc[1])
 	print("[shot] saved ", path, " err=", err, " size=", img.get_size(),
 		" geometry_merge=", geometry_merge_enabled,
 		" geometry_instances=", counts[0], " visible=", counts[1])
@@ -9322,6 +11023,7 @@ func _run_autotest(delta: float) -> void:
 			if tutorial_step < 2:
 				_autotest_fail("tutorial did not advance to gate step=%d" % tutorial_step)
 				return
+			_auto_guide_batch(0)
 			_press_panel_button("gate_open")
 			if state != State.BOARDING or riders.is_empty():
 				_autotest_fail("boarding did not start riders=%d" % riders.size())
@@ -9331,8 +11033,11 @@ func _run_autotest(delta: float) -> void:
 			if state == State.WAIT_CLOSE:
 				_press_panel_button("gate_close")
 				autotest_step = 6
-		6:  # bar check: dispatch must refuse until all bars checked
+		6:  # guests lower bars, then staff check: dispatch refuses until done
 			if state == State.BAR_CHECK:
+				for k in _active_bar_indices(bars):
+					if not bars[k]["lowered"]:
+						return
 				_press_panel_button("dispatch")
 				if state != State.BAR_CHECK:
 					_autotest_fail("dispatch with unchecked bars")
@@ -9383,6 +11088,10 @@ func _run_autotest(delta: float) -> void:
 						autotest_pedal_pause = false
 						autotest_pedal_phase = 2
 				2:
+					if int(autotest_timer) % 20 == 0 and autotest_timer - floor(autotest_timer) < delta:
+						print("[autotest] ride debug travelled=", snappedf(travelled, 0.1),
+							" lift_b=", snappedf(lift_b, 0.1), " v=", snappedf(train_v, 0.01),
+							" pedal=", pedal_active, " mash=", snappedf(mash_timer, 0.01))
 					if not pedal_active and travelled > lift_b:
 						if player_pos.distance_to(PANEL_POS + Vector3(0, 0, 1.7)) > 0.01:
 							_autotest_fail("player not back at panel pos=%s" % str(player_pos))
@@ -9403,7 +11112,25 @@ func _run_autotest(delta: float) -> void:
 			if state == State.WAIT_ALIGHT_CLOSE:
 				_press_panel_button("gate_close")
 				autotest_step = 10
-		10:  # shortened day ends -> closing summary (finish cycle first)
+		10:  # shortened day ends -> serve remaining guests, then summary
+			if phase == Phase.OPEN and state == State.WAIT_GATE and not queue.is_empty():
+				_auto_guide_batch(0)
+				_press_panel_button("gate_open")
+			elif phase == Phase.OPEN and state == State.WAIT_CLOSE:
+				_press_panel_button("gate_close")
+				for k in _active_bar_indices(bars):
+					if bars[k]["lowered"]:
+						_check_bar(k)
+			elif phase == Phase.OPEN and state == State.BAR_CHECK:
+				for k in _active_bar_indices(bars):
+					if bars[k]["lowered"] and not bars[k]["checked"]:
+						_check_bar(k)
+			elif phase == Phase.OPEN and state == State.READY:
+				_press_panel_button("dispatch")
+			elif phase == Phase.OPEN and state == State.WAIT_ALIGHT_OPEN:
+				_press_panel_button("gate_open")
+			elif phase == Phase.OPEN and state == State.WAIT_ALIGHT_CLOSE:
+				_press_panel_button("gate_close")
 			if phase == Phase.SUMMARY:
 				if last_reviews.is_empty():
 					_autotest_fail("no guest reviews in summary")
@@ -9493,9 +11220,11 @@ func _run_autotest(delta: float) -> void:
 				_open_park()
 				force_priority_next = true
 				_spawn_guest(false, 424242)
+				_spawn_burst(10, true)  # enough groups to fill 12 seats
 				if queue.is_empty() or not queue[0]["priority"]:
 					_autotest_fail("priority guest not at queue front")
 					return
+				_auto_guide_batch(0)
 				_press_panel_button("gate_open")
 				if state != State.BOARDING or riders.size() != 12:
 					_autotest_fail("12-seat boarding failed riders=%d" % riders.size())
@@ -9669,7 +11398,7 @@ func _run_autotest(delta: float) -> void:
 				if not _buy_prefab(0, 3) or c_lv[0] != 3:
 					_autotest_fail("prefab Lv3 buy failed")
 					return
-				if coins != coins_before2 - (12000 - 2250) or _standard_price_of(0) <= std_before:
+				if coins != coins_before2 - (14000 - 2250) or _standard_price_of(0) <= std_before:
 					_autotest_fail("prefab trade-in/standard price wrong coins=%d std=%d" % [coins, _standard_price_of(0)])
 					return
 				if _lift_top_y(0) <= 5.0 or track_length <= 87.0:
@@ -9713,6 +11442,7 @@ func _run_autotest(delta: float) -> void:
 				autotest_step = 27
 		27:  # second coaster carries its own riders, then close the day
 			if state == State.WAIT_GATE and not queue.is_empty() and not closing:
+				_auto_guide_batch(0)
 				_press_panel_button("gate_open")
 			elif state == State.WAIT_CLOSE:
 				_press_panel_button("gate_close")
@@ -9727,7 +11457,16 @@ func _run_autotest(delta: float) -> void:
 			elif day_elapsed > 220.0:
 				_autotest_fail("coasters did not both carry riders total=%d second=%d dwell=%s" % [day_riders, c2_day_riders, c2_dwell])
 				return
-		28:  # closing -> management: save round-trip, then removal refund
+		28:  # closing -> serve remaining guests -> management
+			if phase == Phase.OPEN and state == State.WAIT_GATE and not queue.is_empty():
+				_auto_guide_batch(0)
+				_press_panel_button("gate_open")
+			elif phase == Phase.OPEN and state == State.BAR_CHECK:
+				for k in _active_bar_indices(bars):
+					if bars[k]["lowered"] and not bars[k]["checked"]:
+						_check_bar(k)
+			elif phase == Phase.OPEN and state == State.READY:
+				_press_panel_button("dispatch")
 			if state == State.WAIT_CLOSE:
 				_press_panel_button("gate_close")
 			elif state == State.WAIT_ALIGHT_OPEN:
@@ -9751,7 +11490,7 @@ func _run_autotest(delta: float) -> void:
 					_autotest_fail("stage3 save mismatch coins=%d lv=%s names=%s decor=%d" % [coins, str(c_lv), str(c_name), decor_items.size()])
 					return
 				var coins_before3 := coins
-				if not _remove_coaster(1) or c_lv[1] != 0 or coins != coins_before3 + 2500:
+				if not _remove_coaster(1) or c_lv[1] != 0 or coins != coins_before3 + 3250:
 					_autotest_fail("coaster removal refund wrong coins=%d" % coins)
 					return
 				if stats_history.size() != 3 or total_days != 3 or total_income <= 0 \
@@ -9787,7 +11526,7 @@ func _run_autotest(delta: float) -> void:
 				print("[autotest] PASS stage1+2+3+4 in %.1f game-sec (day=%d coins=%d rep=%.1f staff=%d decor=%d audio_init=%dms)" % [
 					autotest_timer, day, coins, rep_pt, staff.size(), decor_items.size(), audio_init_ms])
 				get_tree().quit()
-	if autotest_timer > 1400.0:
+	if autotest_timer > 2600.0:
 		_autotest_fail("timeout phase=%d state=%d step=%d" % [phase, state, autotest_step])
 
 # ---------- movie capture ----------
@@ -9815,16 +11554,47 @@ func _run_movie() -> void:
 	movie_frame += 1
 	movie_phase_frame += 1
 	match movie_phase:
+		20:  # editor: place points one by one, course reshapes live
+			Engine.time_scale = 1.0
+			_movie_cam(Vector3(0.0, 34.0, 16.0), Vector3(0.0, 0.0, -11.0))
+			var total := 900
+			var prog := clampf(movie_phase_frame / float(total), 0.0, 1.0)
+			for i in custom_pts.size():
+				var local := clampf(prog * 13.0 - float(i), 0.0, 1.0)
+				custom_pts[i] = (editor_movie_from[i] as Vector3).lerp(
+					editor_movie_to[i], local * local * (3.0 - 2.0 * local))
+				if local > 0.0 and local < 1.0:
+					editor_sel = i
+			if movie_phase_frame % 6 == 0:
+				_editor_rebuild_preview()
+			if movie_phase_frame >= total:
+				_editor_rebuild_preview()
+				_movie_next_phase(21)
+		21:  # editor: test run check, then apply
+			_movie_cam(Vector3(16.0, 10.0, 10.0), Vector3(0.0, 2.0, -12.0))
+			if movie_phase_frame == 30:
+				_editor_test_run()
+			if movie_phase_frame >= 240:
+				_editor_close(true)
+				phase = Phase.OPEN
+				day_elapsed = 0.0
+				planned_visitors = 12
+				_spawn_burst(12, true)
+				_auto_guide_batch(0)
+				_refresh_overlay()
+				_movie_next_phase(0)
+				movie_cycle = 2
 		0:  # station wide shot, then open the air gates from the panel
 			Engine.time_scale = 1.0
-			var k := clampf(movie_phase_frame / 54.0, 0.0, 1.0)
+			var hold := 150 if movie_cycle == 0 else 90
+			var k := clampf(movie_phase_frame / float(hold), 0.0, 1.0)
 			_movie_cam(Vector3(13.5, 5.4, 14.5).lerp(Vector3(11.0, 4.3, 12.0), k),
 				Vector3(-1.0, 1.2, 1.5))
-			if movie_phase_frame >= 54:
+			if movie_phase_frame >= hold:
 				_press_panel_button("gate_open")
 				_movie_next_phase(1)
 		1:  # boarding through each car's air gate
-			Engine.time_scale = 2.3
+			Engine.time_scale = 1.15 if movie_cycle == 0 else 1.7
 			var k := clampf(movie_phase_frame / 150.0, 0.0, 1.0)
 			_movie_cam(Vector3(9.0, 3.2, 9.5).lerp(Vector3(4.5, 2.7, 8.5), k),
 				Vector3(-1.5, 1.2, 1.8))
@@ -9834,15 +11604,18 @@ func _run_movie() -> void:
 				movie_bar_list = _active_bar_indices(bars)
 				_movie_next_phase(2)
 		2:  # walk the train checking each safety bar
-			Engine.time_scale = 1.25
+			Engine.time_scale = 0.85 if movie_cycle == 0 else 1.4
 			var idx: int = movie_bar_list[mini(movie_bar_index, movie_bar_list.size() - 1)]
 			var cx: float = CAR_OFFSETS[bars[idx]["car"]]
 			_movie_cam(Vector3(cx + 2.1, 2.35, 3.7), Vector3(cx - 0.2, 1.45, 0.1), 3.2)
 			if movie_phase_frame > 15 and (movie_phase_frame - 15) % 19 == 0 \
-					and movie_bar_index < movie_bar_list.size():
+					and movie_bar_index < movie_bar_list.size() \
+					and bars[movie_bar_list[movie_bar_index]]["lowered"]:
 				_check_bar(movie_bar_list[movie_bar_index])
 				movie_bar_index += 1
-			if state == State.READY and movie_phase_frame > 30:
+			if state == State.RUNNING:
+				_movie_next_phase(4)
+			elif state == State.READY and movie_phase_frame > 30:
 				_movie_next_phase(3)
 		3:  # dispatch from the control panel, watch the train leave
 			Engine.time_scale = 1.0
@@ -9850,19 +11623,25 @@ func _run_movie() -> void:
 			_movie_cam(Vector3(7.7, 2.45, 5.1), btn + Vector3(-0.5, 0.25, -0.4))
 			if movie_phase_frame == 24:
 				_press_panel_button("dispatch")
-			if movie_phase_frame >= 72:
+			if movie_phase_frame >= 72 or state == State.RUNNING and movie_phase_frame > 30:
 				_movie_next_phase(4)
 		4:  # ride: wide shot for the lift, tracking shot for the drop
-			Engine.time_scale = 1.9
+			Engine.time_scale = 1.0 if movie_cycle == 0 else 1.35
 			var tp := _sample(train_s)
 			# elevated wide shot the whole ride (a following camera ends up
 			# behind the station roof on the return leg); push in slightly
 			# and tighten the FOV once the train is over the drop
 			var k := clampf(travelled / track_length, 0.0, 1.0)
-			if k < 0.70:
+			if k >= 0.40 and k < 0.66:
+				# front-car passenger POV for the drop and hill
+				ride_cam = true
+				_update_ride_camera()
+			elif k < 0.70:
+				ride_cam = false
 				_movie_cam(Vector3(25.0, 12.5, 23.0).lerp(Vector3(20.5, 9.5, 16.5), k),
 					tp + Vector3(0, 0.8, 0), 1.8)
 			else:
+				ride_cam = false
 				# return leg passes behind the station roof from the east
 				# camera, so cut to a north-west elevated shot for it
 				if not movie_ride_cut:
@@ -9880,9 +11659,61 @@ func _run_movie() -> void:
 			_movie_cam(Vector3(-15.5, 4.6, 5.5), Vector3(1.5, 1.1, -3.0))
 			if movie_phase_frame == 18:
 				_press_panel_button("gate_open")
-			if movie_phase_frame >= 150:
+			if movie_phase_frame >= 210:
+				if movie_cycle == 0:
+					_movie_next_phase(6)
+				elif movie_cycle == 1:
+					_movie_next_phase(7)
+				else:
+					print("[movie] done frames=%d sec=%.1f" % [movie_frame, movie_frame / 30.0])
+					get_tree().quit()
+		6:  # growth: motorisation, automation, extra cars, decorations
+			Engine.time_scale = 1.0
+			if movie_phase_frame == 1:
+				up_motor = true
+				up_auto_dispatch = true
+				up_auto_bar = true
+				up_extra_car = true
+				_apply_upgrades_visual()
+				_place_decor("statue", Vector3(-6.0, 0, -8.0), 0.4, true)
+				_place_decor("fountain", Vector3(5.0, 0, -9.5), 0.0, true)
+				_place_decor("torch", Vector3(-3.5, 0, -6.0), 0.0, true)
+				_place_decor("flag", Vector3(8.5, 0, -7.0), -0.4, true)
+				_place_decor("lantern", Vector3(11.0, 0, -10.0), 0.0, true)
+				_play_sfx("purchase", -4.0)
+			var k6 := clampf(movie_phase_frame / 270.0, 0.0, 1.0)
+			_movie_cam(Vector3(24.0, 15.0, 26.0).lerp(Vector3(15.0, 7.0, 17.0), k6),
+				Vector3(-1.0, 1.2, -3.0))
+			if movie_phase_frame >= 270:
+				movie_cycle = 1
+				movie_ride_cut = false
+				if state == State.WAIT_ALIGHT_CLOSE:
+					_press_panel_button("gate_close")
+				_spawn_burst(14, true)
+				_auto_guide_batch(0)
+				_movie_next_phase(0)
+		7:  # growth: second coaster built, park overview
+			Engine.time_scale = 1.2
+			if movie_phase_frame == 1:
+				c_lv[1] = 3
+				_build_c2()
+				_reset_c2()
+				_place_decor("statue", Vector3(50.0, 0, -28.0), 0.5, true)
+				_place_decor("fountain", Vector3(58.0, 0, -12.0), 0.0, true)
+				_play_sfx("purchase", -4.0)
+			var k7 := clampf(movie_phase_frame / 420.0, 0.0, 1.0)
+			_movie_cam(Vector3(18.0, 12.0, 24.0).lerp(Vector3(52.0, 20.0, 8.0), k7),
+				Vector3(20.0, 1.0, -14.0).lerp(Vector3(56.0, 2.0, -26.0), k7))
+			if movie_phase_frame >= 420:
+				_movie_next_phase(8)
+		8:  # final pullback over the whole park
+			Engine.time_scale = 1.0
+			var k8 := clampf(movie_phase_frame / 300.0, 0.0, 1.0)
+			_movie_cam(Vector3(52.0, 20.0, 8.0).lerp(Vector3(30.0, 34.0, 52.0), k8),
+				Vector3(22.0, 0.0, -16.0))
+			if movie_phase_frame >= 300:
 				print("[movie] done frames=%d sec=%.1f" % [movie_frame, movie_frame / 30.0])
 				get_tree().quit()
-	if movie_frame > 1800:
+	if movie_frame > 7200:
 		print("[movie] FAIL timeout phase=", movie_phase, " state=", state)
 		get_tree().quit(1)
