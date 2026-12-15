@@ -32,6 +32,16 @@ const PLATFORM_Y := 0.9
 # pair is hidden and covered at the gates, leaving the original 4 cars / 8 seats.
 const CAR_OFFSETS := [6.0, 3.6, 1.2, -1.2, -3.6, -6.0]
 const SEAT_X := [-0.36, 0.36]
+# Individual ratcheting lap bars (researched 2026-12-15): the pivot shaft
+# sits low at the front of the seat base, side arms rise beside the
+# rider's thighs, and the padded crossbar presses the hips / upper
+# thighs when closed. Opening swings the bar up and forward, clear of
+# the lap, so boarding is unobstructed. A ratchet quadrant on the pivot
+# + a spring pawl means the bar can only tighten while closing
+# (clicking through teeth) and cannot swing back until released.
+const BAR_CLOSED := 0.0
+const BAR_OPEN := -1.05
+const BAR_TOOTH := 0.105  # ratchet tooth pitch, radians of pivot travel
 
 enum State { WAIT_GATE, BOARDING, WAIT_CLOSE, BAR_CHECK, READY, RUNNING, ALIGHTING, WAIT_ALIGHT_OPEN, WAIT_ALIGHT_CLOSE }
 
@@ -247,6 +257,14 @@ var wait_sign_text := ""
 var wait_sign_timer := 0.0
 var sun_light: DirectionalLight3D
 var env_ref: Environment
+# Geometry merging is only a workaround for the Web instance limit (and a
+# safety measure on Android). Desktop Windows/Linux keep every part as its
+# own GeometryInstance3D and get the extra PC-only detail layer below.
+var geometry_merge_enabled := true
+var merge_override := 0  # developer override: 1 force merge, -1 force no merge
+var pc_detail_root: Node3D
+var _detail_meshes := {}
+var _detail_shadow_mat: StandardMaterial3D
 var sky_mat: ProceduralSkyMaterial
 var rain_mm: MultiMesh
 var rain_node: MultiMeshInstance3D
@@ -396,12 +414,24 @@ func _ready() -> void:
 			lang_forced = true
 		elif arg == "--touch":
 			touch_forced = true
+		elif arg == "--force-merge":
+			merge_override = 1
+		elif arg == "--force-no-merge":
+			merge_override = -1
 	# touch UI is Web-only: native Windows/Linux builds never show it.
 	# On the web it starts on for mobile browsers and otherwise appears
 	# after the first real touch (see _handle_touch_event).
 	touch_dev_override = touch_forced
 	touch_mode = touch_forced or (OS.has_feature("web") and (OS.has_feature("web_android") \
 		or OS.has_feature("web_ios")))
+	# Web must merge (roughly 512 visible GeometryInstance3D stops all 3D
+	# drawing there); Android merges too for performance safety. Desktop
+	# Windows/Linux do not merge at all.
+	geometry_merge_enabled = OS.has_feature("web") or OS.has_feature("android")
+	if merge_override != 0:
+		geometry_merge_enabled = merge_override > 0
+	print("[render] geometry_merge=", geometry_merge_enabled,
+		" web=", OS.has_feature("web"), " android=", OS.has_feature("android"))
 	if ResourceLoader.exists("res://font.otf"):
 		font = load("res://font.otf")
 	if ResourceLoader.exists("res://font_sign.otf"):
@@ -441,7 +471,7 @@ func _ready() -> void:
 	if shot_mode > 0:
 		_setup_shot(shot_mode)
 		_refresh_overlay()
-		if (shot_mode >= 6 and shot_mode <= 8) or shot_mode == 31:
+		if (shot_mode >= 6 and shot_mode <= 8) or shot_mode == 31 or shot_mode == 33:
 			hud_layer.visible = false
 	if movie_mode:
 		hud_layer.visible = false
@@ -547,13 +577,15 @@ func _noise_img(seed_v: int, freq: float, bright: float, contrast: float, size :
 var _noise_texture_cache: Dictionary = {}
 
 func _noise_tex(seed_v: int, freq: float, bright: float, contrast: float, size := 256) -> ImageTexture:
+	if size == 256 and not geometry_merge_enabled:
+		size = 512
 	var key := [seed_v, freq, bright, contrast, size]
 	if not _noise_texture_cache.has(key):
 		_noise_texture_cache[key] = ImageTexture.create_from_image(_noise_img(seed_v, freq, bright, contrast, size))
 	return _noise_texture_cache[key] as ImageTexture
 
 func _normal_tex(seed_v: int, freq: float, strength: float) -> ImageTexture:
-	var img := _noise_img(seed_v, freq, 0.0, 1.0)
+	var img := _noise_img(seed_v, freq, 0.0, 1.0, 256 if geometry_merge_enabled else 512)
 	img.bump_map_to_normal_map(strength)
 	return ImageTexture.create_from_image(img)
 
@@ -575,7 +607,7 @@ func _tmat(tex: Texture2D, c: Color, rough := 0.9, metal := 0.0, uv := Vector3.O
 	if ntex:
 		m.normal_enabled = true
 		m.normal_texture = ntex
-		m.normal_scale = 0.55
+		m.normal_scale = 0.55 if geometry_merge_enabled else 0.85
 	return m
 
 func _facade_tex(base: Color, win: Color, cols: int, rows: int, seed_v: int) -> ImageTexture:
@@ -618,11 +650,14 @@ func _brick_tex() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 func _paving_tex() -> ImageTexture:
-	var img := _noise_img(4242, 0.055, 0.30, 0.55)
+	var size := 256 if geometry_merge_enabled else 512
+	var img := _noise_img(4242, 0.055, 0.30, 0.55, size)
 	img.convert(Image.FORMAT_RGB8)
-	for i in range(0, 257, 64):
-		img.fill_rect(Rect2i(i - 1, 0, 2, 256), Color(0.70, 0.69, 0.65))
-		img.fill_rect(Rect2i(0, i - 1, 256, 2), Color(0.70, 0.69, 0.65))
+	var step := size / 4
+	var joint := maxi(2, size / 128)
+	for i in range(0, size + 1, step):
+		img.fill_rect(Rect2i(i - joint / 2, 0, joint, size), Color(0.62, 0.61, 0.57))
+		img.fill_rect(Rect2i(0, i - joint / 2, size, joint), Color(0.62, 0.61, 0.57))
 	return ImageTexture.create_from_image(img)
 
 func _wood_tex() -> ImageTexture:
@@ -887,6 +922,16 @@ func _build_materials() -> void:
 	MATS["bronze_dark"] = _pmat(Color(0.30, 0.21, 0.11), 0.45, 0.75)
 	MATS["vermilion_letter"] = _pmat(Color(0.82, 0.30, 0.16), 0.38, 0.55)
 	MATS["brass_plate"] = _pmat(Color(0.72, 0.55, 0.26), 0.32, 0.85)
+	if not geometry_merge_enabled:
+		# finer surface grain on desktop: repeat procedural textures a
+		# little more often (signs/facades keep their authored scale)
+		for key in ["grass", "grass_park", "gravel", "asphalt", "sidewalk",
+				"plaza", "platform_top", "concrete", "concrete_dark", "wood",
+				"wood_dark", "bark", "foliage1", "foliage2", "foliage3",
+				"conifer", "roof", "support", "support_dark", "stone",
+				"stone_dark", "sandstone", "dirt", "canvas", "thatch", "moss"]:
+			var mm := MATS[key] as StandardMaterial3D
+			mm.uv1_scale = Vector3(mm.uv1_scale.x * 1.45, mm.uv1_scale.y * 1.45, 1.0)
 	for live_key in ["foliage1", "foliage2", "foliage3", "grass", "grass_park"]:
 		_mark_live(MATS[live_key])
 
@@ -947,7 +992,8 @@ func beam(parent: Node, p1: Vector3, p2: Vector3, r: float, material: Material, 
 	return mi
 
 # ---------- geometry merging ----------
-# The Compatibility renderer on the web (single-threaded export) stops
+# Web/Android only (see geometry_merge_enabled): desktop builds keep all
+# parts unmerged. The Compatibility renderer on the web stops
 # drawing 3D entirely once roughly 512 GeometryInstance3D are visible in
 # the scene (verified with a minimal scene: 400 boxes draw, 1000 draw
 # nothing, even off-camera; hidden nodes do not count). This scene is
@@ -1024,7 +1070,7 @@ func _relative_transform(root: Node, node: Node) -> Transform3D:
 	return xf
 
 func _merge_subtree(root: Node3D, exclude: Array = []) -> void:
-	if root == null:
+	if root == null or not geometry_merge_enabled:
 		return
 	var excluded := {}
 	for e in exclude:
@@ -1124,7 +1170,7 @@ func _merge_subtree(root: Node3D, exclude: Array = []) -> void:
 func _merge_scene_static() -> void:
 	# merge everything static in the scene; dynamic subtrees are merged
 	# per moving part at build time and excluded here
-	var exclude: Array = [track_root, decor_root, c2_root, ferris_wheel,
+	var exclude: Array = [track_root, decor_root, c2_root, ferris_wheel, pc_detail_root,
 		motor_node, crank_node, drum_node, build_ghost, rain_node,
 		wait_sign_root, wait2_sign_root]
 	if avatar.has("node"):
@@ -1375,48 +1421,84 @@ func _build_environment() -> void:
 	var sun := DirectionalLight3D.new()
 	sun_light = sun
 	sun.rotation_degrees = Vector3(-50, -38, 0)
-	sun.light_color = Color(1.0, 0.96, 0.88)
-	sun.light_energy = 1.10
-	sun.light_angular_distance = 0.7
+	sun.light_color = Color(1.0, 0.95, 0.86)
+	sun.light_energy = 1.16
+	sun.light_angular_distance = 0.45 if not geometry_merge_enabled else 0.7
 	sun.shadow_enabled = not autotest  # logic test: skip shadow pass on llvmpipe
-	sun.directional_shadow_max_distance = 170.0
+	sun.directional_shadow_max_distance = 230.0 if not geometry_merge_enabled else 170.0
 	sun.directional_shadow_blend_splits = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_split_1 = 0.06
+	sun.directional_shadow_split_2 = 0.18
+	sun.directional_shadow_split_3 = 0.45
+	sun.shadow_bias = 0.035
+	sun.shadow_normal_bias = 1.15
+	sun.shadow_blur = 1.15 if not geometry_merge_enabled else 0.85
+	sun.shadow_opacity = 0.92
 	add_child(sun)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
 	var sky := Sky.new()
 	var psm := ProceduralSkyMaterial.new()
 	sky_mat = psm
-	psm.sky_top_color = Color(0.30, 0.50, 0.72)
-	psm.sky_horizon_color = Color(0.78, 0.85, 0.90)
-	psm.sky_curve = 0.09
-	psm.ground_bottom_color = Color(0.32, 0.33, 0.31)
-	psm.ground_horizon_color = Color(0.74, 0.80, 0.84)
+	psm.sky_top_color = Color(0.28, 0.47, 0.68)
+	psm.sky_horizon_color = Color(0.76, 0.82, 0.87)
+	psm.sky_curve = 0.10
+	psm.ground_bottom_color = Color(0.29, 0.30, 0.28)
+	psm.ground_horizon_color = Color(0.70, 0.76, 0.80)
+	psm.energy_multiplier = 1.05
 	psm.sun_angle_max = 18.0
 	psm.sun_curve = 0.06
 	sky.sky_material = psm
 	env.sky = sky
 	env.background_mode = Environment.BG_SKY
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.64, 0.68, 0.72)
-	env.ambient_light_energy = 0.90
+	# sky-sourced ambient gives the soft blue/grey bounce of an overcast
+	# edge to the sunlight; a fixed colour is kept as the sky contribution
+	# base so Compatibility and Forward+ grade alike
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_color = Color(0.62, 0.67, 0.72)
+	env.ambient_light_energy = 0.82
+	env.ambient_light_sky_contribution = 0.72
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.02
-	env.tonemap_white = 1.1
+	env.tonemap_exposure = 0.99
+	env.tonemap_white = 1.12
 	env.adjustment_enabled = true
-	env.adjustment_brightness = 1.01
-	env.adjustment_contrast = 1.06
-	env.adjustment_saturation = 0.94
+	env.adjustment_brightness = 1.0
+	env.adjustment_contrast = 1.08
+	env.adjustment_saturation = 0.88
 	env.glow_enabled = true
-	env.glow_intensity = 0.35
-	env.glow_strength = 0.7
-	env.glow_bloom = 0.04
+	env.glow_intensity = 0.28
+	env.glow_strength = 0.62
+	env.glow_bloom = 0.03
+	# depth haze for aerial perspective: nearby park stays clear, the
+	# far tree line and attractions melt into the sky colour
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.78, 0.84, 0.89)
-	env.fog_light_energy = 0.9
-	env.fog_sun_scatter = 0.25
-	env.fog_density = 0.0011
+	env.fog_mode = Environment.FOG_MODE_DEPTH
+	env.fog_light_color = Color(0.76, 0.82, 0.87)
+	env.fog_light_energy = 0.92
+	env.fog_sun_scatter = 0.22
+	env.fog_density = 0.0014
+	env.fog_depth_begin = 48.0 if not geometry_merge_enabled else 62.0
+	env.fog_depth_end = 240.0 if not geometry_merge_enabled else 300.0
+	env.fog_depth_curve = 1.15
+	env.fog_height = 18.0
+	env.fog_height_density = 0.0012
+	if RenderingServer.get_current_rendering_method() == "forward_plus":
+		# Vulkan desktop: real screen-space AO/SSIL and volumetric haze.
+		# Compatibility (OpenGL/Web/Android) ignores these, so contact
+		# shadow discs in the PC detail layer carry the grounding there.
+		env.ssao_enabled = true
+		env.ssao_radius = 1.35
+		env.ssao_intensity = 1.15
+		env.ssao_power = 1.25
+		env.ssil_enabled = true
+		env.ssil_radius = 3.2
+		env.ssil_intensity = 0.55
+		env.volumetric_fog_enabled = true
+		env.volumetric_fog_density = 0.0035
+		env.volumetric_fog_albedo = Color(0.78, 0.84, 0.89)
+		env.volumetric_fog_length = 190.0
 	we.environment = env
 	env_ref = env
 	add_child(we)
@@ -1445,6 +1527,8 @@ func _build_environment() -> void:
 	_build_queue()
 	_build_shop_exit()
 	_build_rain()
+	if not geometry_merge_enabled:
+		_build_pc_detail()
 func _street_lamp(pos: Vector3) -> void:
 	cylm(self, pos + Vector3(0, 2.6, 0), 0.055, 0.075, 5.2, MATS["steel_dark"])
 	var dir := 1.0 if pos.z < 30.5 else -1.0
@@ -1631,6 +1715,405 @@ func _build_trees() -> void:
 	# palms flanking the promenade
 	for tx in range(-40, 41, 10):
 		_palm(Vector3(tx + rng.randf_range(-1, 1), 0, 27.6), rng.randf_range(0.95, 1.2))
+# ---------- PC-only detail layer ----------
+# Desktop builds do not merge geometry, so they can afford the density
+# that makes Cities: Skylines read as real from above: layered planting,
+# ground variation, props and background buildings filling every gap.
+# This whole layer is skipped on Web/Android (merged builds), where the
+# visible-instance limit and phone GPUs set the budget instead. Small
+# items fade out with distance via visibility ranges.
+func _detail_mesh(kind: String) -> Mesh:
+	if _detail_meshes.has(kind):
+		return _detail_meshes[kind]
+	var mesh: Mesh
+	match kind:
+		"sphere":
+			var sm := SphereMesh.new()
+			sm.radius = 0.5
+			sm.height = 1.0
+			sm.radial_segments = 14
+			sm.rings = 8
+			mesh = sm
+		"cyl":
+			var cm := CylinderMesh.new()
+			cm.top_radius = 0.5
+			cm.bottom_radius = 0.5
+			cm.height = 1.0
+			cm.radial_segments = 12
+			mesh = cm
+		"cone":
+			var km := CylinderMesh.new()
+			km.top_radius = 0.03
+			km.bottom_radius = 0.5
+			km.height = 1.0
+			km.radial_segments = 12
+			mesh = km
+		_:
+			var bm := BoxMesh.new()
+			bm.size = Vector3.ONE
+			mesh = bm
+	_detail_meshes[kind] = mesh
+	return mesh
+
+func _detail_part(kind: String, pos: Vector3, size: Vector3, material: Material,
+		rot := Vector3.ZERO, cast := true, vis_end := 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = _detail_mesh(kind)
+	mi.material_override = material
+	mi.position = pos
+	mi.scale = size
+	mi.rotation = rot
+	if not cast:
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if vis_end > 0.0:
+		mi.visibility_range_end = vis_end
+		mi.visibility_range_end_margin = 8.0
+		mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+	pc_detail_root.add_child(mi)
+	return mi
+
+func _contact_shadow(pos: Vector3, radius: float, squash := 0.72) -> void:
+	# soft dark disc grounding trees/props where Compatibility has no AO
+	_detail_part("cyl", pos + Vector3(0.18, 0.055, 0.12),
+		Vector3(radius * 2.0, 0.012, radius * 2.0 * squash),
+		_detail_shadow_mat, Vector3.ZERO, false, 95.0)
+
+func _detail_tree(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
+	_contact_shadow(pos, 1.55 * sc)
+	var trunk_h := 2.7 * sc
+	_detail_part("cyl", pos + Vector3(0, trunk_h * 0.5, 0),
+		Vector3(0.42 * sc, trunk_h, 0.42 * sc), MATS["bark"])
+	if r.randf() < 0.24:
+		for i in 4:
+			var rad := (3.3 - i * 0.62) * sc
+			_detail_part("cone", pos + Vector3(0, trunk_h + (0.75 + i * 0.92) * sc, 0),
+				Vector3(rad, 2.15 * sc, rad), MATS["conifer"])
+		return
+	for i in 4:
+		var a := r.randf() * TAU
+		var from := pos + Vector3(0, trunk_h * 0.80, 0)
+		var to := pos + Vector3(cos(a) * 1.05 * sc, trunk_h + 0.85 * sc, sin(a) * 1.05 * sc)
+		var dir := to - from
+		var branch := _detail_part("cyl", (from + to) * 0.5,
+			Vector3(0.15 * sc, dir.length(), 0.15 * sc), MATS["bark"])
+		branch.basis = Basis(Quaternion(Vector3.UP, dir.normalized())) * Basis.from_scale(branch.scale)
+	var keys := ["foliage1", "foliage2", "foliage3"]
+	for i in r.randi_range(6, 9):
+		var off := Vector3(r.randf_range(-1.25, 1.25), r.randf_range(-0.25, 1.05),
+			r.randf_range(-1.25, 1.25)) * sc
+		var rad := r.randf_range(1.15, 1.85) * sc
+		_detail_part("sphere", pos + Vector3(0, trunk_h + 1.25 * sc, 0) + off,
+			Vector3(rad * 2.1, rad * 1.65, rad * 2.1), MATS[keys[r.randi_range(0, 2)]],
+			Vector3(0, r.randf() * TAU, 0))
+
+func _detail_palm(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
+	_contact_shadow(pos, 1.25 * sc)
+	var top := pos + Vector3(r.randf_range(-0.45, 0.45) * sc, 4.35 * sc,
+		r.randf_range(-0.35, 0.35) * sc)
+	var dir := top - pos
+	var trunk := _detail_part("cyl", (pos + top) * 0.5,
+		Vector3(0.30 * sc, dir.length(), 0.30 * sc), MATS["bark"])
+	trunk.basis = Basis(Quaternion(Vector3.UP, dir.normalized())) * Basis.from_scale(trunk.scale)
+	for i in 9:
+		var a := TAU * float(i) / 9.0 + r.randf_range(-0.16, 0.16)
+		var mid := top + Vector3(cos(a) * 1.25 * sc, 0.58 * sc, sin(a) * 1.25 * sc)
+		var tip := top + Vector3(cos(a) * 2.45 * sc, -0.62 * sc, sin(a) * 2.45 * sc)
+		_detail_part("sphere", mid.lerp(tip, 0.42),
+			Vector3(2.15 * sc, 0.20 * sc, 0.58 * sc), MATS["foliage2"],
+			Vector3(0.16, -a, 0.10))
+		_detail_part("sphere", mid.lerp(tip, 0.84),
+			Vector3(1.55 * sc, 0.16 * sc, 0.46 * sc), MATS["foliage3"],
+			Vector3(0.34, -a, 0.16))
+	for i in 3:
+		_detail_part("sphere", top + Vector3(r.randf_range(-0.24, 0.24), -0.24,
+			r.randf_range(-0.24, 0.24)), Vector3.ONE * 0.30 * sc, MATS["wood_dark"])
+
+func _detail_bush(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
+	_contact_shadow(pos, 0.85 * sc)
+	var keys := ["foliage1", "foliage2", "foliage3", "moss"]
+	for i in r.randi_range(3, 5):
+		var rad := r.randf_range(0.42, 0.78) * sc
+		_detail_part("sphere", pos + Vector3(r.randf_range(-0.45, 0.45) * sc,
+			rad * 0.62, r.randf_range(-0.4, 0.4) * sc),
+			Vector3(rad * 2.15, rad * 1.45, rad * 2.0),
+			MATS[keys[r.randi_range(0, 3)]], Vector3(0, r.randf() * TAU, 0),
+			true, 110.0)
+
+func _detail_rock(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
+	_contact_shadow(pos, 0.8 * sc)
+	_detail_part("sphere", pos + Vector3(0, sc * 0.34, 0),
+		Vector3(sc * r.randf_range(1.7, 2.5), sc * r.randf_range(0.9, 1.3),
+			sc * r.randf_range(1.5, 2.2)), MATS["stone_dark"],
+		Vector3(r.randf_range(-0.12, 0.12), r.randf() * TAU, r.randf_range(-0.12, 0.12)),
+		true, 120.0)
+	_detail_part("sphere", pos + Vector3(sc * 0.32, sc * 0.72, sc * 0.18),
+		Vector3(sc * 1.05, sc * 0.42, sc * 0.9), MATS["moss"],
+		Vector3.ZERO, false, 90.0)
+
+func _detail_grass(r: RandomNumberGenerator, pos: Vector3) -> void:
+	for i in 3:
+		var h := r.randf_range(0.34, 0.62)
+		_detail_part("box", pos + Vector3(r.randf_range(-0.14, 0.14), h * 0.5,
+			r.randf_range(-0.14, 0.14)), Vector3(0.045, h, 0.10),
+			MATS["foliage2"] if i % 2 == 0 else MATS["foliage3"],
+			Vector3(r.randf_range(-0.28, 0.28), r.randf() * TAU,
+				r.randf_range(-0.28, 0.28)), false, 58.0)
+
+func _detail_flower(r: RandomNumberGenerator, pos: Vector3) -> void:
+	var cols := [Color(0.72, 0.34, 0.32), Color(0.84, 0.66, 0.30),
+		Color(0.84, 0.80, 0.72), Color(0.66, 0.42, 0.58), Color(0.78, 0.48, 0.28)]
+	var h := r.randf_range(0.30, 0.52)
+	_detail_part("box", pos + Vector3(0, h * 0.5, 0), Vector3(0.035, h, 0.035),
+		MATS["foliage3"], Vector3.ZERO, false, 52.0)
+	_detail_part("sphere", pos + Vector3(0, h + 0.06, 0),
+		Vector3(0.20, 0.15, 0.20), _pmat(cols[r.randi_range(0, 4)], 0.9),
+		Vector3.ZERO, false, 52.0)
+
+func _detail_hedge(r: RandomNumberGenerator, pos: Vector3, length: float, rot_y: float) -> void:
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation.y = rot_y
+	pc_detail_root.add_child(root)
+	# hedge parts are placed in world space through the same helper, so
+	# build them along the rotated axis manually
+	var axis := Vector3(cos(rot_y), 0, -sin(rot_y))
+	_detail_part("box", pos + Vector3(0, 0.38, 0), Vector3(length, 0.76, 0.72),
+		MATS["foliage3"], Vector3(0, rot_y, 0), true, 120.0)
+	var n := maxi(2, int(length / 0.85))
+	for i in n:
+		var t := -length * 0.5 + length * (float(i) + 0.5) / float(n)
+		var rad := r.randf_range(0.42, 0.58)
+		_detail_part("sphere", pos + axis * t + Vector3(0, 0.78, 0),
+			Vector3(rad * 2.0, rad * 1.25, rad * 1.8),
+			MATS["foliage1"] if i % 2 == 0 else MATS["foliage2"],
+			Vector3.ZERO, true, 120.0)
+	root.queue_free()
+
+func _detail_building(r: RandomNumberGenerator, pos: Vector3, w: float,
+		h: float, d: float, rot_y: float) -> void:
+	_contact_shadow(pos, maxf(w, d) * 0.62, 0.85)
+	var keys := ["facade1", "facade2", "facade3", "brick"]
+	var base: StandardMaterial3D = MATS[keys[r.randi_range(0, 3)]]
+	var m := base.duplicate() as StandardMaterial3D
+	m.uv1_scale = Vector3(maxf(1.0, w / 15.0), maxf(1.0, h / 15.0), 1)
+	_detail_part("box", pos + Vector3(0, h * 0.5, 0), Vector3(w, h, d), m,
+		Vector3(0, rot_y, 0))
+	_detail_part("box", pos + Vector3(0, h + 0.28, 0),
+		Vector3(w + 0.55, 0.55, d + 0.55), MATS["concrete_dark"], Vector3(0, rot_y, 0))
+	# roof clutter: the small boxes/tanks that sell a skyline from above
+	for i in r.randi_range(2, 5):
+		var off := Vector3(r.randf_range(-w * 0.32, w * 0.32), 0,
+			r.randf_range(-d * 0.32, d * 0.32)).rotated(Vector3.UP, rot_y)
+		if r.randf() < 0.35:
+			_detail_part("cyl", pos + off + Vector3(0, h + 1.05, 0),
+				Vector3(1.5, 1.5, 1.5), MATS["concrete"], Vector3.ZERO, true, 190.0)
+		else:
+			_detail_part("box", pos + off + Vector3(0, h + 0.95, 0),
+				Vector3(r.randf_range(1.2, 2.6), r.randf_range(0.8, 1.7),
+					r.randf_range(1.2, 2.4)), MATS["concrete"],
+				Vector3(0, rot_y, 0), true, 190.0)
+	if r.randf() < 0.55:
+		_detail_part("cyl", pos + Vector3(0, h + 2.6, 0), Vector3(0.12, 4.4, 0.12),
+			MATS["steel_dark"], Vector3.ZERO, false, 210.0)
+
+func _detail_clear(pos: Vector3, track_margin := 3.4) -> bool:
+	# keep planting/props out of operations: station, queue, shop, exit
+	# path, promenade and both coaster footprints (local coords per slot)
+	for slot in 2:
+		var off := C2_OFFSET if slot == 1 else Vector3.ZERO
+		var lx := pos.x - off.x
+		var lz := pos.z - off.z
+		if absf(lx) < 14.2 and lz > -5.8 and lz < 9.9:
+			return false
+		if lx > -13.8 and lx < 13.8 and lz > 9.3 and lz < 19.7:
+			return false
+		if lx > -21.5 and lx < -11.6 and lz > -5.2 and lz < 20.2:
+			return false
+	if pos.z > 19.2 and pos.z < 27.2 and absf(pos.x) < 49.0:
+		return false  # promenade
+	if pos.x > 34.0 and pos.x < 78.0 and pos.z > -44.0 and pos.z < 2.0:
+		# second-coaster grounds: only the far perimeter may plant
+		if not (pos.x < 37.5 or pos.x > 74.5 or pos.z < -40.5):
+			return false
+	if absf(pos.x - 1.0) < 6.4 and absf(pos.z + 12.5) < 5.4:
+		return false  # pyramid temple
+	if Vector2(pos.x + 40.0, pos.z - 34.0).length() < 8.6:
+		return false  # carousel
+	if Vector2(pos.x + 58.0, pos.z + 64.0).length() < 9.0:
+		return false  # ferris wheel
+	if Vector2(pos.x - 88.0, pos.z + 48.0).length() < 6.0:
+		return false  # drop tower
+	if absf(pos.x - 17.5) < 3.6 and absf(pos.z - 15.5) < 2.8:
+		return false  # food stall
+	var cp := curve.get_closest_point(Vector3(pos.x, 1, pos.z))
+	if Vector2(cp.x - pos.x, cp.z - pos.z).length() < track_margin:
+		return false
+	return true
+
+func _build_pc_detail() -> void:
+	pc_detail_root = Node3D.new()
+	pc_detail_root.name = "PCDetail"
+	add_child(pc_detail_root)
+	_detail_shadow_mat = StandardMaterial3D.new()
+	_detail_shadow_mat.albedo_color = Color(0.05, 0.07, 0.05, 0.20)
+	_detail_shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_detail_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_detail_shadow_mat.no_depth_test = false
+	var r := RandomNumberGenerator.new()
+	r.seed = 20261215
+
+	# --- ground variation: worn dirt, moss and grass patches everywhere
+	var patch_mats: Array = [MATS["dirt"], MATS["moss"], MATS["grass_park"],
+		MATS["gravel"], MATS["stone_dark"]]
+	var placed := 0
+	var guard := 0
+	while placed < 340 and guard < 2600:
+		guard += 1
+		var pos := Vector3(r.randf_range(-86, 94), 0, r.randf_range(-70, 46))
+		if not _detail_clear(pos, 2.0):
+			continue
+		var rad := r.randf_range(0.9, 3.4)
+		_detail_part("cyl", pos + Vector3(0, 0.058 + r.randf() * 0.018, 0),
+			Vector3(rad * 2.0, 0.025, rad * r.randf_range(1.1, 1.9)),
+			patch_mats[r.randi_range(0, patch_mats.size() - 1)],
+			Vector3(0, r.randf() * TAU, 0), false, 125.0)
+		placed += 1
+
+	# --- trees and palms: jungle inside the loop, parkland outside,
+	# and a dense backdrop tree line so no horizon is empty
+	placed = 0
+	guard = 0
+	while placed < 150 and guard < 2400:
+		guard += 1
+		var pos: Vector3
+		var sc: float
+		var roll := r.randf()
+		if roll < 0.34:
+			pos = Vector3(r.randf_range(-19, 19), 0, r.randf_range(-25, -1))
+			sc = r.randf_range(0.62, 1.0)
+		elif roll < 0.78:
+			pos = Vector3(r.randf_range(-84, 94), 0, r.randf_range(-66, 42))
+			sc = r.randf_range(0.9, 1.65)
+		else:
+			# backdrop ring
+			var side := r.randi_range(0, 3)
+			if side == 0:
+				pos = Vector3(r.randf_range(-110, 115), 0, r.randf_range(-92, -68))
+			elif side == 1:
+				pos = Vector3(r.randf_range(-110, 115), 0, r.randf_range(44, 68))
+			elif side == 2:
+				pos = Vector3(r.randf_range(-112, -86), 0, r.randf_range(-70, 46))
+			else:
+				pos = Vector3(r.randf_range(96, 120), 0, r.randf_range(-70, 46))
+			sc = r.randf_range(1.25, 2.05)
+		if not _detail_clear(pos, 3.8):
+			continue
+		if r.randf() < 0.26:
+			_detail_palm(r, pos, sc)
+		else:
+			_detail_tree(r, pos, sc)
+		placed += 1
+
+	# --- bushes, rocks and rubble filling the mid layer
+	placed = 0
+	guard = 0
+	while placed < 300 and guard < 2400:
+		guard += 1
+		var pos := Vector3(r.randf_range(-62, 82), 0, r.randf_range(-54, 40))
+		if r.randf() < 0.45:
+			pos = Vector3(r.randf_range(-19.5, 19.5), 0, r.randf_range(-25.5, 0.5))
+		if not _detail_clear(pos, 2.7):
+			continue
+		if r.randf() < 0.68:
+			_detail_bush(r, pos, r.randf_range(0.75, 1.45))
+		else:
+			_detail_rock(r, pos, r.randf_range(0.32, 0.95))
+		placed += 1
+
+	# --- grass tufts and flowers: the close-range texture layer
+	placed = 0
+	guard = 0
+	while placed < 760 and guard < 4200:
+		guard += 1
+		var pos := Vector3(r.randf_range(-58, 78), 0, r.randf_range(-50, 40))
+		if r.randf() < 0.5:
+			pos = Vector3(r.randf_range(-19.5, 19.5), 0, r.randf_range(-25.5, 1.0))
+		if not _detail_clear(pos, 2.15):
+			continue
+		_detail_grass(r, pos)
+		placed += 1
+	placed = 0
+	guard = 0
+	while placed < 300 and guard < 2400:
+		guard += 1
+		var pos := Vector3(r.randf_range(-52, 66), 0, r.randf_range(-44, 38))
+		if not _detail_clear(pos, 2.0):
+			continue
+		_detail_flower(r, pos)
+		placed += 1
+
+	# --- hedges and planters along the promenade and queue edges,
+	# leaving the entrance/exit gaps open
+	for hx in range(-44, 45, 8):
+		if hx > 4 and hx < 16:
+			continue
+		if hx > -18 and hx < -8:
+			continue
+		_detail_hedge(r, Vector3(hx + r.randf_range(-0.6, 0.6), 0, 19.0), 6.4, 0.0)
+		_detail_hedge(r, Vector3(hx + r.randf_range(-0.6, 0.6), 0, 27.6), 6.4, 0.0)
+	for hz in [11.0, 13.0, 15.0, 17.0]:
+		_detail_bush(r, Vector3(-10.9, 0, hz), 1.05)
+		_detail_bush(r, Vector3(11.2, 0, hz), 1.05)
+	for px in range(-11, 12, 3):
+		if px < -8:
+			continue  # platform ramp
+		_detail_part("box", Vector3(px, PLATFORM_Y + 0.24, 9.62),
+			Vector3(1.7, 0.48, 0.55), MATS["stone_dark"], Vector3.ZERO, true, 90.0)
+		_detail_bush(r, Vector3(px, PLATFORM_Y + 0.42, 9.62), 0.62)
+
+	# --- crates, barrels and excavation props near paths and ruins
+	var prop_spots: Array = []
+	for i in 46:
+		var pos := Vector3(r.randf_range(-30, 34), 0, r.randf_range(-28, 20))
+		if _detail_clear(pos, 2.5):
+			prop_spots.append(pos)
+	for pos in prop_spots:
+		_contact_shadow(pos, 0.75)
+		if r.randf() < 0.5:
+			var sc := r.randf_range(0.5, 0.8)
+			_detail_part("box", pos + Vector3(0, sc * 0.5, 0),
+				Vector3.ONE * sc, MATS["wood"],
+				Vector3(0, r.randf() * TAU, 0), true, 100.0)
+			if r.randf() < 0.45:
+				_detail_part("box", pos + Vector3(0.08, sc + sc * 0.36, -0.05),
+					Vector3.ONE * sc * 0.72, MATS["wood_dark"],
+					Vector3(0, r.randf() * TAU, 0), true, 100.0)
+		else:
+			_detail_part("cyl", pos + Vector3(0, 0.42, 0),
+				Vector3(0.66, 0.84, 0.66), MATS["wood"], Vector3.ZERO, true, 100.0)
+			_detail_part("cyl", pos + Vector3(0, 0.68, 0),
+				Vector3(0.69, 0.06, 0.69), MATS["steel_dark"], Vector3.ZERO, false, 100.0)
+
+	# --- background park buildings and attraction sheds: layered
+	# rooftops behind the tree line, like the reference skyline
+	for i in 15:
+		var bx := -104.0 + i * 14.5 + r.randf_range(-3.0, 3.0)
+		_detail_building(r, Vector3(bx, 0, r.randf_range(-104, -84)),
+			r.randf_range(10, 17), r.randf_range(11, 30), r.randf_range(10, 15),
+			r.randf_range(-0.08, 0.08))
+	for i in 11:
+		var bx2 := -88.0 + i * 17.0 + r.randf_range(-3.0, 3.0)
+		_detail_building(r, Vector3(bx2, 0, r.randf_range(58, 82)),
+			r.randf_range(10, 16), r.randf_range(9, 24), r.randf_range(10, 14),
+			r.randf_range(-0.08, 0.08))
+	for i in 7:
+		_detail_building(r, Vector3(r.randf_range(-104, -88), 0, -58.0 + i * 17.0),
+			r.randf_range(10, 15), r.randf_range(9, 22), r.randf_range(10, 14), 0.05)
+		_detail_building(r, Vector3(r.randf_range(104, 120), 0, -58.0 + i * 17.0),
+			r.randf_range(10, 15), r.randf_range(9, 22), r.randf_range(10, 14), -0.05)
+	print("[render] PC detail layer built")
+
+
 const GATE_Z := 3.1
 const GATE_HALF := 0.75  # half width of each car's boarding opening
 
@@ -3296,27 +3779,61 @@ func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 				for wx in [-0.45, 0.45]:
 					cylm(car, Vector3(wx, 0.05, bz + wz), 0.16, 0.16, 0.07, MATS["steel_dark"], Vector3(0, 0, PI / 2), 20)
 					cylm(car, Vector3(wx * 0.92, 0.05, bz + wz), 0.185, 0.185, 0.03, MATS["steel"], Vector3(0, 0, PI / 2), 20)
-		# per-seat padded lap bars + indicator lamps
+		# per-seat ratcheting lap bars + indicator lamps.
+		# Pivot shaft low at the front of the seat base (below the seat
+		# front edge, ahead of the rider's shins); arms rise beside the
+		# thighs and the padded crossbar lands on the hips / upper
+		# thighs. Open = swung up/forward, clear of the lap.
 		for si in 2:
 			var sx: float = SEAT_X[si]
 			var pivot := Node3D.new()
-			pivot.position = Vector3(sx, 0.72, 0.12)
-			pivot.rotation.x = 1.85  # open: raised up/back, lowers onto the lap
+			pivot.position = Vector3(sx, 0.62, -0.22)
+			pivot.rotation.x = BAR_OPEN
 			car.add_child(pivot)
+			# padded crossbar (paint shell + dark cushion on the rider side)
 			var pad := MeshInstance3D.new()
 			var cap := CapsuleMesh.new()
-			cap.radius = 0.095
-			cap.height = 0.68
+			cap.radius = 0.09
+			cap.height = 0.72
 			cap.radial_segments = 14
 			cap.material = paint
 			pad.mesh = cap
-			pad.position = Vector3(0, 0.28, -0.28)
+			pad.position = Vector3(0, 0.40, 0.30)
 			pad.rotation.z = PI / 2
 			pivot.add_child(pad)
-			beam(pivot, Vector3(-0.31, 0.0, 0.0), Vector3(-0.31, 0.28, -0.28), 0.038, MATS["steel"])
-			beam(pivot, Vector3(0.31, 0.0, 0.0), Vector3(0.31, 0.28, -0.28), 0.038, MATS["steel"])
-			cylm(car, Vector3(sx - 0.34, 0.72, 0.12), 0.07, 0.07, 0.08, MATS["steel_dark"], Vector3(0, 0, PI / 2), 14)
-			cylm(car, Vector3(sx + 0.34, 0.72, 0.12), 0.07, 0.07, 0.08, MATS["steel_dark"], Vector3(0, 0, PI / 2), 14)
+			var cushion := MeshInstance3D.new()
+			var ccap := CapsuleMesh.new()
+			ccap.radius = 0.075
+			ccap.height = 0.62
+			ccap.radial_segments = 12
+			ccap.material = MATS["leather"]
+			cushion.mesh = ccap
+			cushion.position = Vector3(0, 0.375, 0.345)
+			cushion.rotation.z = PI / 2
+			pivot.add_child(cushion)
+			# grab grips on top of the crossbar
+			for gx in [-0.17, 0.17]:
+				beam(pivot, Vector3(gx - 0.07, 0.475, 0.27), Vector3(gx + 0.07, 0.475, 0.27), 0.026, MATS["steel_dark"])
+				beam(pivot, Vector3(gx - 0.07, 0.43, 0.29), Vector3(gx - 0.07, 0.475, 0.27), 0.02, MATS["steel_dark"])
+				beam(pivot, Vector3(gx + 0.07, 0.43, 0.29), Vector3(gx + 0.07, 0.475, 0.27), 0.02, MATS["steel_dark"])
+			# side arms from the pivot shaft up to the crossbar ends
+			for ax in [-0.33, 0.33]:
+				beam(pivot, Vector3(ax, 0.0, 0.0), Vector3(ax, 0.40, 0.30), 0.04, MATS["steel"])
+				spherem(pivot, Vector3(ax, 0.40, 0.30), 0.055, MATS["steel_dark"])
+				# ratchet quadrant: teeth on a disc that turns with the bar
+				cylm(pivot, Vector3(ax * 1.06, 0, 0), 0.105, 0.105, 0.035, MATS["steel_dark"], Vector3(0, 0, PI / 2), 18)
+				for ti in 9:
+					var ta := -0.55 + ti * BAR_TOOTH
+					var tooth := boxm(pivot, Vector3(ax * 1.06, cos(ta) * 0.115, sin(ta) * 0.115),
+						Vector3(0.038, 0.045, 0.03), MATS["steel"])
+					tooth.rotation.x = -ta
+			# pivot housings + spring pawls fixed to the car (the pawl drops
+			# into the ratchet teeth, so the bar cannot swing back open)
+			for ax2 in [-0.35, 0.35]:
+				cylm(car, Vector3(sx + ax2, 0.62, -0.22), 0.075, 0.075, 0.07, MATS["steel_dark"], Vector3(0, 0, PI / 2), 14)
+				boxm(car, Vector3(sx + ax2, 0.52, -0.22), Vector3(0.09, 0.14, 0.16), MATS["steel_dark"])
+				var pawl := boxm(car, Vector3(sx + ax2 * 1.0, 0.745, -0.285), Vector3(0.045, 0.11, 0.04), MATS["gold"])
+				pawl.rotation.x = 0.5
 			var lamp_mat := mat(Color(0.85, 0.18, 0.15))
 			lamp_mat.emission_enabled = true
 			lamp_mat.emission = Color(0.85, 0.18, 0.15)
@@ -3330,7 +3847,7 @@ func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 			lamp.position = Vector3(0.80, 0.94, 0.02 + si * 0.26)
 			car.add_child(lamp)
 			cylm(car, Vector3(0.78, 0.94, 0.02 + si * 0.26), 0.09, 0.09, 0.05, MATS["black"], Vector3(0, 0, PI / 2), 14)
-			bar_list.append({"pivot": pivot, "lamp_mat": lamp_mat, "checked": false, "car": ci, "seat": si})
+			bar_list.append({"pivot": pivot, "lamp_mat": lamp_mat, "checked": false, "car": ci, "seat": si, "tooth": 0, "tug": 0.0})
 			car_bar_pivots.append(pivot)
 			_mark_live(lamp_mat)
 
@@ -4963,6 +5480,7 @@ func _build_audio() -> void:
 		"gate_close": _synth_tones([[0, 0.0, 0.34, 0.16, 3], [120, 0.32, 0.14, 0.34, 0],
 			[180, 0.32, 0.10, 0.18, 1]], 0.50),
 		"bar_check": _synth_tones([[0, 0.0, 0.035, 0.20, 7], [1318, 0.02, 0.09, 0.15, 0]], 0.16),
+		"bar_ratchet": _synth_tones([[0, 0.0, 0.022, 0.30, 7], [2400, 0.0, 0.03, 0.10, 0]], 0.05),
 		"bar_all": _synth_tones([[880, 0.0, 0.12, 0.16, 0], [1318, 0.12, 0.22, 0.16, 0]], 0.40),
 		"dispatch": _synth_tones([[659, 0.0, 0.34, 0.20, 4], [523, 0.30, 0.44, 0.20, 4],
 			[740, 0.82, 0.18, 0.13, 2], [740, 1.08, 0.30, 0.13, 2]], 1.45),
@@ -6624,12 +7142,13 @@ func _roll_weather() -> void:
 func _apply_weather_season() -> void:
 	# lighting / sky / fog per weather; foliage and grass tint per season
 	if sun_light:
-		sun_light.light_energy = 1.10 if weather == "sunny" else (0.78 if weather == "cloudy" else 0.58)
-		sun_light.light_color = Color(1.0, 0.96, 0.88) if weather == "sunny" else Color(0.88, 0.90, 0.94)
+		sun_light.light_energy = 1.16 if weather == "sunny" else (0.80 if weather == "cloudy" else 0.56)
+		sun_light.light_color = Color(1.0, 0.95, 0.86) if weather == "sunny" else Color(0.86, 0.89, 0.93)
+		sun_light.shadow_opacity = 0.92 if weather == "sunny" else (0.72 if weather == "cloudy" else 0.55)
 	if sky_mat:
 		if weather == "sunny":
-			sky_mat.sky_top_color = Color(0.30, 0.50, 0.72)
-			sky_mat.sky_horizon_color = Color(0.78, 0.85, 0.90)
+			sky_mat.sky_top_color = Color(0.28, 0.47, 0.68)
+			sky_mat.sky_horizon_color = Color(0.76, 0.82, 0.87)
 		elif weather == "cloudy":
 			sky_mat.sky_top_color = Color(0.52, 0.58, 0.64)
 			sky_mat.sky_horizon_color = Color(0.76, 0.79, 0.81)
@@ -6637,20 +7156,24 @@ func _apply_weather_season() -> void:
 			sky_mat.sky_top_color = Color(0.36, 0.42, 0.48)
 			sky_mat.sky_horizon_color = Color(0.60, 0.65, 0.69)
 	if env_ref:
-		env_ref.fog_density = 0.0011 if weather == "sunny" else (0.0018 if weather == "cloudy" else 0.0032)
-		env_ref.fog_light_color = Color(0.78, 0.84, 0.89) if weather == "sunny" else Color(0.66, 0.70, 0.74)
-		env_ref.ambient_light_energy = 0.90 if weather == "sunny" else 0.78
+		env_ref.fog_density = 0.0014 if weather == "sunny" else (0.0022 if weather == "cloudy" else 0.0040)
+		env_ref.fog_depth_begin = (48.0 if weather == "sunny" else (34.0 if weather == "cloudy" else 22.0)) \
+			if not geometry_merge_enabled else (62.0 if weather == "sunny" else 42.0)
+		env_ref.fog_depth_end = (240.0 if weather == "sunny" else (185.0 if weather == "cloudy" else 135.0)) \
+			if not geometry_merge_enabled else 300.0
+		env_ref.fog_light_color = Color(0.76, 0.82, 0.87) if weather == "sunny" else Color(0.64, 0.68, 0.72)
+		env_ref.ambient_light_energy = 0.82 if weather == "sunny" else 0.74
 	if rain_node:
 		rain_node.visible = weather == "rain"
 	var fol := {
-		"spring": [Color(0.34, 0.58, 0.24), Color(0.46, 0.66, 0.28), Color(0.26, 0.52, 0.24)],
-		"summer": [Color(0.24, 0.50, 0.19), Color(0.32, 0.58, 0.21), Color(0.18, 0.44, 0.19)],
-		"autumn": [Color(0.72, 0.42, 0.16), Color(0.80, 0.55, 0.18), Color(0.62, 0.30, 0.14)],
-		"winter": [Color(0.42, 0.52, 0.44), Color(0.50, 0.58, 0.48), Color(0.36, 0.48, 0.42)],
+		"spring": [Color(0.31, 0.52, 0.24), Color(0.41, 0.59, 0.28), Color(0.24, 0.47, 0.24)],
+		"summer": [Color(0.22, 0.45, 0.19), Color(0.29, 0.52, 0.21), Color(0.17, 0.40, 0.19)],
+		"autumn": [Color(0.65, 0.40, 0.18), Color(0.72, 0.50, 0.20), Color(0.56, 0.30, 0.16)],
+		"winter": [Color(0.39, 0.48, 0.41), Color(0.46, 0.53, 0.45), Color(0.34, 0.44, 0.40)],
 	}
 	var grass_c := {
-		"spring": Color(0.34, 0.58, 0.24), "summer": Color(0.29, 0.53, 0.21),
-		"autumn": Color(0.48, 0.50, 0.24), "winter": Color(0.62, 0.66, 0.62),
+		"spring": Color(0.31, 0.52, 0.24), "summer": Color(0.26, 0.47, 0.21),
+		"autumn": Color(0.44, 0.46, 0.25), "winter": Color(0.57, 0.61, 0.58),
 	}
 	var season := _season()
 	for i in 3:
@@ -7535,10 +8058,30 @@ func _process(delta: float) -> void:
 		state = State.WAIT_ALIGHT_CLOSE
 		_show_message(_t("降車完了。操作盤でゲートを閉めてください",
 			"Alighting done. Close the gate at the panel"))
-	# bars animate down when checked
+	# Lap bars: closing clicks through ratchet teeth one step at a time
+	# (the pawl blocks any swing back), then a short tug back against
+	# the pawl, the way staff pull-test a locked bar. Opening is a
+	# smooth powered release swing up/forward.
 	for b in bars + train2_bars + c2_bars:
-		var target := 0.0 if b["checked"] else 1.85
-		b["pivot"].rotation.x = move_toward(b["pivot"].rotation.x, target, delta * 3.0)
+		var piv: Node3D = b["pivot"]
+		if b["checked"]:
+			if piv.rotation.x < BAR_CLOSED - 0.001 and b["tug"] <= 0.0:
+				piv.rotation.x = move_toward(piv.rotation.x, BAR_CLOSED, delta * 2.6)
+				var tooth_now := int(floor((piv.rotation.x - BAR_OPEN) / BAR_TOOTH))
+				if tooth_now != int(b["tooth"]):
+					b["tooth"] = tooth_now
+					_play_sfx("bar_ratchet", -16.0, 1.0 + 0.05 * float(tooth_now))
+				if piv.rotation.x >= BAR_CLOSED - 0.001:
+					b["tug"] = 0.22  # locked: pull-test against the pawl
+					_play_sfx("bar_ratchet", -9.0, 0.8)
+			elif b["tug"] > 0.0:
+				b["tug"] = maxf(0.0, float(b["tug"]) - delta)
+				var tug_t: float = 1.0 - float(b["tug"]) / 0.22
+				piv.rotation.x = BAR_CLOSED - sin(tug_t * PI) * 0.045
+		else:
+			b["tug"] = 0.0
+			b["tooth"] = 0
+			piv.rotation.x = move_toward(piv.rotation.x, BAR_OPEN, delta * 2.2)
 	# automatic bar check: one seat at a time so the lamps walk along the train
 	if state == State.BAR_CHECK and up_auto_bar and shot_mode == 0:
 		auto_bar_timer -= delta
@@ -8010,7 +8553,7 @@ func _setup_seated(bars_closed: bool) -> void:
 		_seat_passenger(p)
 	for b in bars:
 		b["checked"] = bars_closed and _bar_active(b)
-		b["pivot"].rotation.x = 0.0 if b["checked"] else 1.85
+		b["pivot"].rotation.x = BAR_CLOSED if b["checked"] else BAR_OPEN
 		if b["checked"]:
 			b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
 			b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
@@ -8559,6 +9102,32 @@ func _setup_shot(n: int) -> void:
 				p["node"].rotation = Vector3(0, PI, 0)
 			camera.global_position = Vector3(15.5, 6.8, 17.5)
 			camera.look_at(Vector3(-2.5, 1.2, 1.5))
+		32:
+			# lap-bar close-up: near car locked on the lap, next car open
+			_setup_seated(false)
+			state = State.BAR_CHECK
+			for b in bars:
+				if int(b["car"]) == 2:
+					b["checked"] = true
+					b["pivot"].rotation.x = BAR_CLOSED
+					b["lamp_mat"].albedo_color = Color(0.25, 0.85, 0.35)
+					b["lamp_mat"].emission = Color(0.25, 0.85, 0.35)
+			camera.global_position = Vector3(2.4, PLATFORM_Y + 2.6, 4.6)
+			camera.look_at(Vector3(2.4, PLATFORM_Y + 0.8, 0.0))
+		33:
+			# PC realism overview: dense planting/props, no HUD
+			_spawn_burst(22, true)
+			spawned_visitors = 34
+			_update_wait_sign()
+			_setup_seated(true)
+			state = State.RUNNING
+			train_s = curve.get_closest_offset(Vector3(15.5, 4.3, -13.5))
+			travelled = fmod(train_s - station_s + track_length, track_length)
+			train_v = 2.2
+			in_lift = true
+			_update_train_transform()
+			camera.global_position = Vector3(35, 32, 46)
+			camera.look_at(Vector3(-3, 0, -10))
 		5:
 			# wide: queue, station, ruins, park attractions
 			_setup_seated(true)
@@ -8570,12 +9139,24 @@ func _setup_shot(n: int) -> void:
 			_update_train_transform()
 			camera.global_position = Vector3(31, 27, 37)
 			camera.look_at(Vector3(-4, 0, -9))
+func _count_geometry(node: Node, counts: Array) -> void:
+	if node is GeometryInstance3D:
+		counts[0] += 1
+		if (node as GeometryInstance3D).is_visible_in_tree():
+			counts[1] += 1
+	for ch in node.get_children():
+		_count_geometry(ch, counts)
+
 func _capture_shot() -> void:
 	await RenderingServer.frame_post_draw
 	var img := get_viewport().get_texture().get_image()
 	var path := shot_out if shot_out != "" else "user://shot%d.png" % shot_mode
 	var err := img.save_png(path)
-	print("[shot] saved ", path, " err=", err, " size=", img.get_size())
+	var counts := [0, 0]
+	_count_geometry(self, counts)
+	print("[shot] saved ", path, " err=", err, " size=", img.get_size(),
+		" geometry_merge=", geometry_merge_enabled,
+		" geometry_instances=", counts[0], " visible=", counts[1])
 	get_tree().quit()
 
 var _autotest_prev_state := -1
