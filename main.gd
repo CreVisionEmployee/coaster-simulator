@@ -313,7 +313,7 @@ var wait2_sign_text := ""
 var shop2_price_label: Label3D
 var remove_armed := -1          # coaster slot whose removal is armed
 # --- stage 4: audio / tutorial / statistics / language ---
-var lang := "ja"                 # "ja" / "en" (main UI; 3D signs stay Japanese)
+var lang := "ja"                 # "ja" / "en" (main UI and 3D signs)
 var lang_forced := false         # --lang= given on the command line
 var volume_pct := 80             # master volume 0..100
 var muted := false
@@ -425,6 +425,39 @@ var _detail_shadow_mat: StandardMaterial3D
 var sky_mat: ProceduralSkyMaterial
 var rain_mm: MultiMesh
 var rain_node: MultiMeshInstance3D
+# --- batch 3: guest personality / seasons / circulation / live reviews ---
+# Personality is assigned to every guest and used by patience, satisfaction,
+# merchandise, priority-pass, coaster choice, circulation and review code.
+const PERSONALITIES := {
+	"thrill": {"ja": "スリル好き", "en": "thrill-seeker", "weight": 18.0,
+		"patience": 0.92, "priority": 1.35, "goods": 0.85, "photo": 1.25,
+		"review": 1.25, "reride": 1.65, "other": 1.25, "stroll": 0.55},
+	"scared": {"ja": "怖がり", "en": "nervous rider", "weight": 14.0,
+		"patience": 1.18, "priority": 0.55, "goods": 1.05, "photo": 0.75,
+		"review": 1.10, "reride": 0.35, "other": 0.45, "stroll": 1.25},
+	"impatient": {"ja": "せっかち", "en": "impatient", "weight": 16.0,
+		"patience": 0.52, "priority": 2.15, "goods": 0.75, "photo": 0.80,
+		"review": 1.45, "reride": 0.80, "other": 1.55, "stroll": 0.35},
+	"relaxed": {"ja": "のんびり", "en": "easy-going", "weight": 18.0,
+		"patience": 1.55, "priority": 0.45, "goods": 1.10, "photo": 1.00,
+		"review": 0.75, "reride": 0.75, "other": 0.80, "stroll": 1.75},
+	"photo": {"ja": "写真好き", "en": "photo lover", "weight": 16.0,
+		"patience": 1.08, "priority": 0.85, "goods": 0.90, "photo": 2.35,
+		"review": 1.55, "reride": 0.95, "other": 1.05, "stroll": 1.35},
+	"shopper": {"ja": "買い物好き", "en": "shopper", "weight": 18.0,
+		"patience": 1.05, "priority": 0.90, "goods": 2.25, "photo": 1.10,
+		"review": 1.15, "reride": 0.70, "other": 0.95, "stroll": 1.45},
+}
+var snow_mm: MultiMesh
+var snow_node: MultiMeshInstance3D
+var snow_ground_root: Node3D
+var dynamic_signs: Array = []  # {parent,pos,height,rot,ja,en,node,material}
+var panel_sign_labels: Array = []  # {label,ja,en}
+var review_overlay_enabled := true
+var review_overlay_box: VBoxContainer
+var live_reviews: Array = []  # newest last; {text,age}
+var day_review_posts := 0
+var day_circulations := 0
 const REP_THRESHOLDS := [0, 80, 220, 420, 700, 1100, 1650, 2300, 3100, 4000]
 # --- batch 2 pace design (2026-12-16 decisions) ---
 # One game day = 6 real minutes; progression targets are in REAL days at
@@ -446,7 +479,7 @@ func _prefab_price(lv: int) -> int:
 func _decor_lv_price(slot: int) -> int:
 	return _pace_price(DECOR_LV_PRICES[clampi(c_decor_lv[slot], 0, 2)])
 func _second_coaster_cost() -> int:
-	return _pace_price(_second_coaster_cost())
+	return _pace_price(4500)  # SECOND_COASTER_COST base price
 var avatar: Dictionary = {}
 var crank_node: Node3D
 var pedal_nodes: Array[Node3D] = []
@@ -693,6 +726,7 @@ func _ready() -> void:
 	_rebuild_staff_visuals()
 	_build_audio()
 	_start_day()
+	_refresh_dynamic_signs()  # saved language may differ from build time
 	_merge_scene_static()
 	if shot_mode > 0:
 		_setup_shot(shot_mode)
@@ -1023,6 +1057,63 @@ func _carved_text(parent: Node, pos: Vector3, text: String, height: float,
 			mi.position = Vector3(0, -height * 0.035, -depth * 0.62)
 		root.add_child(mi)
 	return root
+
+func _sign_text(parent: Node, pos: Vector3, ja: String, en: String, height: float,
+		rot_y := 0.0, material: Material = null, group := "") -> Node3D:
+	# Registered carved sign: language switching rebuilds the extruded
+	# lettering in English (Latin glyphs verified in both Noto subsets).
+	# Long English words shrink to fit the same board.
+	var text := en if lang == "en" else ja
+	var h := height
+	if lang == "en":
+		h *= clampf(float(ja.length()) / (float(en.length()) * 0.58), 0.42, 1.0)
+	var node := _carved_text(parent, pos, text, h, rot_y, material)
+	dynamic_signs.append({"parent": parent, "pos": pos, "height": height,
+		"rot": rot_y, "ja": ja, "en": en, "node": node, "material": material,
+		"group": group})
+	return node
+
+func _refresh_dynamic_signs() -> void:
+	var kept: Array = []
+	for e in dynamic_signs:
+		if not is_instance_valid(e["parent"]):
+			continue
+		if is_instance_valid(e["node"]):
+			e["node"].queue_free()
+		var text: String = e["en"] if lang == "en" else e["ja"]
+		var h: float = float(e["height"])
+		if lang == "en":
+			h *= clampf(float(str(e["ja"]).length())
+				/ (float(str(e["en"]).length()) * 0.58), 0.42, 1.0)
+		e["node"] = _carved_text(e["parent"], e["pos"], text, h,
+			float(e["rot"]), e["material"])
+		kept.append(e)
+	dynamic_signs = kept
+	for e in panel_sign_labels:
+		if is_instance_valid(e["label"]):
+			e["label"].text = e["en"] if lang == "en" else e["ja"]
+	_refresh_name_signs()
+	wait_sign_text = ""
+	wait2_sign_text = ""
+	_update_wait_sign()
+	_update_wait2_sign()
+	_apply_upgrades_visual()
+
+func _coaster_name_disp(slot: int) -> String:
+	# Preset names translate; a name the player typed stays as entered.
+	if lang != "en":
+		return c_name[slot]
+	var presets := {
+		"遺跡探検トロッコ": "Ruins Expedition Trolley",
+		"神殿トロッコ": "Temple Trolley",
+		"ジャングル探検号": "Jungle Expedition",
+		"黄金遺跡号": "Golden Ruins Express",
+		"石像トロッコ": "Stone Statue Trolley",
+		"探検トロッコ": "Expedition Trolley",
+		"遺跡急行": "Ruins Express",
+		"トロッコ探検隊": "Trolley Expedition Team",
+	}
+	return str(presets.get(c_name[slot], c_name[slot]))
 
 func _sign_board(parent: Node, pos: Vector3, w: float, h: float, rot_y := 0.0,
 		dark := false) -> Node3D:
@@ -1425,6 +1516,15 @@ func _merge_scene_static() -> void:
 		exclude.append(panel_buttons[kind]["node"])
 	for e in name_signs:
 		exclude.append(e["node"])
+	# dynamic signs are rebuilt on language switch and snow cover toggles
+	# by season: neither may be baked into the static merged geometry
+	for e in dynamic_signs:
+		if is_instance_valid(e["node"]):
+			exclude.append(e["node"])
+	if snow_ground_root:
+		exclude.append(snow_ground_root)
+	if snow_node:
+		exclude.append(snow_node)
 	for p in passengers:
 		exclude.append(p["node"])
 	for st in staff:
@@ -1835,6 +1935,7 @@ func _build_environment() -> void:
 	_build_queue()
 	_build_shop_exit()
 	_build_rain()
+	_build_snow()
 	_build_kenney_nature()
 	if not geometry_merge_enabled:
 		_build_pc_detail()
@@ -2740,7 +2841,7 @@ func _build_park() -> void:
 	for i in 5:
 		boxm(self, fs + Vector3(-2.1 + i * 1.05, 2.79, 0.7), Vector3(0.52, 0.10, 3.4), MATS["cream"]).rotation.x = 0.22
 	_sign_board(self, fs + Vector3(0, 3.30, 1.55), 1.7, 0.66)
-	_carved_text(self, fs + Vector3(0, 3.30, 1.64), "軽食", 0.48)
+	_sign_text(self, fs + Vector3(0, 3.30, 1.64), "軽食", "SNACKS", 0.48)
 	_sign_chains(self, 3.86, fs + Vector3(0, 3.66, 1.55), 0.62)
 	for i in 6:
 		cylm(self, fs + Vector3(-1.8 + i * 0.72, 1.32, 1.35), 0.13, 0.13, 0.42,
@@ -2858,7 +2959,7 @@ func _build_fastpass_lane(parent: Node, off: Vector3) -> void:
 	cylm(parent, Vector3(12.6, 3.55, 21.3) + off, 0.10, 0.10, 2.6, MATS["wood_dark"],
 		Vector3(0, 0, PI / 2), 12)
 	_sign_board(parent, Vector3(12.6, 2.78, 21.3) + off, 2.35, 0.78)
-	_carved_text(parent, Vector3(12.6, 2.78, 21.40) + off, "優先パス入口", 0.46)
+	_sign_text(parent, Vector3(12.6, 2.78, 21.40) + off, "優先パス入口", "PRIORITY ENTRANCE", 0.46)
 	_sign_chains(parent, 3.50 + off.y, Vector3(12.6, 3.20, 21.3) + off, 0.85)
 	_sign_glow(Vector3(12.6, 2.7, 23.0) + off, 0.5, 6.0)
 	_lantern_post(Vector3(13.7, 0, 18.0) + off, 2.5, parent)
@@ -2866,7 +2967,7 @@ func _build_fastpass_lane(parent: Node, off: Vector3) -> void:
 	# merge sign on the platform
 	cylm(parent, Vector3(11.55, PLATFORM_Y + 0.85, 7.75) + off, 0.05, 0.06, 1.7, MATS["wood_dark"])
 	_sign_board(parent, Vector3(11.55, PLATFORM_Y + 2.0, 7.75) + off, 1.9, 0.62, 0.0, true)
-	_carved_text(parent, Vector3(11.55, PLATFORM_Y + 2.0, 7.85) + off, "優先パス合流", 0.38)
+	_sign_text(parent, Vector3(11.55, PLATFORM_Y + 2.0, 7.85) + off, "優先パス合流", "PRIORITY MERGE", 0.38)
 
 func _build_queue() -> void:
 	# dirt queue yard south of the station
@@ -2892,7 +2993,7 @@ func _build_queue() -> void:
 	_register_name_sign(0, self, Vector3(10.5, 4.02, 18.90), 0.58, 0.0)
 	_sign_chains(self, 4.86, Vector3(10.5, 4.64, 18.8), 1.75)
 	_sign_board(self, Vector3(10.5, 3.12, 18.8), 1.55, 0.60, 0.0, true)
-	_carved_text(self, Vector3(10.5, 3.12, 18.90), "入口", 0.40)
+	_sign_text(self, Vector3(10.5, 3.12, 18.90), "入口", "ENTRANCE", 0.40)
 	_sign_chains(self, 3.40, Vector3(10.5, 3.46, 18.8), 0.55)
 	_sign_glow(Vector3(10.5, 3.9, 20.6), 0.6, 7.0)
 	_lantern_post(Vector3(8.9, 0, 18.8), 2.7)
@@ -2900,14 +3001,14 @@ func _build_queue() -> void:
 	var wb := Vector3(12.6, 0, 17.6)
 	cylm(self, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["wood_dark"])
 	_sign_board(self, wb + Vector3(0, 2.02, 0), 1.45, 1.12)
-	_carved_text(self, wb + Vector3(0, 2.30, 0.10), "待ち時間", 0.30)
+	_sign_text(self, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30)
 	wait_sign_root = _carved_text(self, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"])
 	_lantern_post(wb + Vector3(1.05, 0, 0.55), 2.3)
 	# second wait-time board halfway through the switchbacks
 	var wb2 := Vector3(-10.35, 0, 12.55)
 	cylm(self, wb2 + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["wood_dark"])
 	_sign_board(self, wb2 + Vector3(0, 2.02, 0), 1.45, 1.12, PI / 2)
-	_carved_text(self, wb2 + Vector3(0.10, 2.30, 0), "待ち時間", 0.30, PI / 2)
+	_sign_text(self, wb2 + Vector3(0.10, 2.30, 0), "待ち時間", "WAIT TIME", 0.30, PI / 2)
 	wait_sign_mid_root = _carved_text(self, wb2 + Vector3(0.10, 1.78, 0), "約0分", 0.40, PI / 2, MATS["vermilion_letter"])
 	# themed dressing inside the queue islands
 	_stone_tablet(Vector3(-4.0, 0, 14.45), 0.12)
@@ -2983,7 +3084,7 @@ func _build_shop_exit() -> void:
 	var awn := boxm(self, sp + Vector3(3.95, 2.85, 0), Vector3(1.9, 0.09, 5.2), MATS["canvas"])
 	awn.rotation.z = -0.28
 	_sign_board(self, sp + Vector3(3.42, 3.32, 0), 4.3, 0.92, PI / 2)
-	_carved_text(self, sp + Vector3(3.53, 3.32, 0), "探検用品店", 0.66, PI / 2)
+	_sign_text(self, sp + Vector3(3.53, 3.32, 0), "探検用品店", "EXPEDITION SHOP", 0.66, PI / 2)
 	_sign_glow(sp + Vector3(5.2, 3.1, 0), 0.5, 6.0)
 	_crate(Vector3(-13.2, 0, 12.9), 0.66, 0.4)
 	_crate(Vector3(-13.2, 0.66, 12.9), 0.5, -0.15)
@@ -2997,7 +3098,7 @@ func _build_shop_exit() -> void:
 	for ax3 in [-14.1, -11.5]:
 		cylm(self, Vector3(ax3, 3.95, 18.4), 0.10, 0.13, 1.0, MATS["wood_dark"])
 	_sign_board(self, Vector3(-12.8, 3.58, 18.4), 2.5, 0.92)
-	_carved_text(self, Vector3(-12.8, 3.58, 18.50), "出口", 0.58)
+	_sign_text(self, Vector3(-12.8, 3.58, 18.50), "出口", "EXIT", 0.58)
 	_sign_chains(self, 4.36, Vector3(-12.8, 4.10, 18.4), 0.95)
 	_sign_glow(Vector3(-12.8, 3.5, 20.0), 0.5, 6.0)
 	_lantern_post(Vector3(-15.6, 0, 6.0), 2.5)
@@ -3020,7 +3121,7 @@ func _build_alight_platform() -> void:
 	canopy.rotation.x = -0.05
 	boxm(self, Vector3(0, PLATFORM_Y + 3.78, -1.38), Vector3(25.2, 0.42, 0.12), MATS["wood_dark"])
 	_sign_board(self, Vector3(0, PLATFORM_Y + 2.62, -4.42), 3.1, 1.0)
-	_carved_text(self, Vector3(0, PLATFORM_Y + 2.62, -4.32), "降り場", 0.72)
+	_sign_text(self, Vector3(0, PLATFORM_Y + 2.62, -4.32), "降り場", "ALIGHTING", 0.72)
 	for lx in [-8.0, 0.0, 8.0]:
 		cylm(self, Vector3(lx, PLATFORM_Y + 3.55, -3.1), 0.02, 0.02, 0.45, MATS["steel_dark"])
 		var glow := _pmat(Color(1.0, 0.82, 0.52), 0.4)
@@ -3034,7 +3135,7 @@ func _build_alight_platform() -> void:
 	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -4.1), Vector3(-19.6, 0.85, -4.1), 0.04, MATS["wood_dark"])
 	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -2.7), Vector3(-19.6, 0.85, -2.7), 0.04, MATS["wood_dark"])
 	_sign_board(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.42), 1.8, 0.62, 0.0, true)
-	_carved_text(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.32), "出口 →", 0.40)
+	_sign_text(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.32), "出口 →", "EXIT →", 0.40)
 func _platform_slab(parent: Node, center: Vector3, size: Vector3) -> void:
 	# elevated slab on pillars: people can walk underneath (2.9m clear)
 	boxm(parent, Vector3(center.x, PLATFORM_Y - 0.16, center.z),
@@ -3110,7 +3211,7 @@ func _build_station() -> void:
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.55, 8.45), Vector3(1.5, 1.9, 0.10), MATS["steel_dark"])
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.38), Vector3(1.3, 1.55, 0.04), MATS["white_paint"])
 	_sign_board(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.40), 1.55, 0.58, PI, true)
-	_carved_text(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.30), "探検案内", 0.33, PI)
+	_sign_text(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.30), "探検案内", "EXPEDITION GUIDE", 0.33, PI)
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.52), Vector3(1.3, 1.55, 0.04), MATS["cream"])
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.95, 8.55), Vector3(1.1, 0.5, 0.03), MATS["wood_dark"])
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.25, 8.55), Vector3(1.1, 0.65, 0.03), _pmat(Color(0.72, 0.58, 0.36), 0.85))
@@ -3118,8 +3219,10 @@ func _build_station() -> void:
 	_build_alight_platform()
 	_build_panel()
 
-func _panel_label(parent: Node, pos: Vector3, text: String, size: int, c: Color, slope: float) -> Label3D:
-	var l := label3d(parent, pos, text, size, c)
+func _panel_label(parent: Node, pos: Vector3, text: String, size: int, c: Color, slope: float, en := "") -> Label3D:
+	var l := label3d(parent, pos, en if lang == "en" and en != "" else text, size, c)
+	if en != "":
+		panel_sign_labels.append({"label": l, "ja": text, "en": en})
 	if sign_font:
 		l.font = sign_font  # themed serif, still flat for readability
 	l.rotation.x = -(PI / 2.0 - slope)
@@ -3148,7 +3251,7 @@ func _build_panel() -> void:
 	for bx2 in [-0.42, 0.42]:
 		cylm(root, Vector3(bx2, 0.94, 0.41), 0.022, 0.022, 0.03, MATS["bronze_dark"],
 			Vector3(PI / 2, 0, 0), 10)
-	_carved_text(root, Vector3(0, 0.94, 0.41), "操作盤", 0.19, 0.0, MATS["bronze_dark"])
+	_sign_text(root, Vector3(0, 0.94, 0.41), "操作盤", "CONTROL PANEL", 0.19, 0.0, MATS["bronze_dark"])
 	# cable conduit down to the platform
 	cylm(root, Vector3(-0.68, 0.30, -0.30), 0.045, 0.045, 0.62, MATS["steel_dark"])
 	# sloped console top
@@ -3163,10 +3266,10 @@ func _build_panel() -> void:
 	disp.rotation.x = slope
 	panel_display = _panel_label(root, disp_c + normal * 0.03, "乗車案内", 20, Color(0.55, 0.95, 0.62), slope)
 	# indicator lamps: gate / bar-check / ready
-	var lamp_defs := [["gate", -0.62, Color(0.85, 0.30, 0.20), "ゲート"],
-		["signal", -0.62, Color(0.95, 0.55, 0.15), "合図"],
-		["check", 0.62, Color(0.95, 0.70, 0.20), "確認"],
-		["ready", 0.62, Color(0.30, 0.90, 0.40), "発車可"]]
+	var lamp_defs := [["gate", -0.62, Color(0.85, 0.30, 0.20), "ゲート", "Gate"],
+		["signal", -0.62, Color(0.95, 0.55, 0.15), "合図", "Signal"],
+		["check", 0.62, Color(0.95, 0.70, 0.20), "確認", "Check"],
+		["ready", 0.62, Color(0.30, 0.90, 0.40), "発車可", "Ready"]]
 	# gate/signal lamps left of the display, check/ready right (stacked)
 	var lamp_pos := {"gate": Vector3(-0.74, 0.07, -0.40), "signal": Vector3(-0.74, 0.07, -0.18),
 		"check": Vector3(0.74, 0.07, -0.40), "ready": Vector3(0.74, 0.07, -0.18)}
@@ -3180,12 +3283,12 @@ func _build_panel() -> void:
 		spherem(root, lp + normal * 0.028, 0.042, lm, Vector3(1, 0.72, 1))
 		panel_lamps[d[0]] = lm
 		_mark_live(lm)
-		_panel_label(root, lp + basis * Vector3(0, 0.012, 0.08), d[3], 13, Color(0.96, 0.97, 0.94), slope)
+		_panel_label(root, lp + basis * Vector3(0, 0.012, 0.08), d[3], 13, Color(0.96, 0.97, 0.94), slope, d[4])
 	# buttons: gate open / gate close / signal / dispatch (big)
-	var btn_defs := [["gate_open", -0.66, 0.095, Color(0.90, 0.58, 0.14), "ゲート開"],
-		["gate_close", -0.22, 0.095, Color(0.78, 0.30, 0.22), "ゲート閉"],
-		["signal", 0.22, 0.11, Color(0.92, 0.72, 0.16), "合図"],
-		["dispatch", 0.66, 0.13, Color(0.22, 0.68, 0.34), "発車"]]
+	var btn_defs := [["gate_open", -0.66, 0.095, Color(0.90, 0.58, 0.14), "ゲート開", "Open"],
+		["gate_close", -0.22, 0.095, Color(0.78, 0.30, 0.22), "ゲート閉", "Close"],
+		["signal", 0.22, 0.11, Color(0.92, 0.72, 0.16), "合図", "Signal"],
+		["dispatch", 0.66, 0.13, Color(0.22, 0.68, 0.34), "発車", "Go"]]
 	for d in btn_defs:
 		var bp: Vector3 = console_c + basis * Vector3(d[1], 0.05, 0.17)
 		cylm(root, bp, d[2] + 0.035, d[2] + 0.045, 0.04, MATS["black"], Vector3(slope, 0, 0), 22)
@@ -3194,7 +3297,7 @@ func _build_panel() -> void:
 		bm.emission = d[3]
 		bm.emission_energy_multiplier = 0.15
 		var btn := cylm(root, bp + normal * 0.045, d[2], d[2] * 1.06, 0.075, bm, Vector3(slope, 0, 0), 22)
-		_panel_label(root, bp + basis * Vector3(0, 0.02, -0.16), d[4], 16, Color(0.95, 0.95, 0.92), slope)
+		_panel_label(root, bp + basis * Vector3(0, 0.02, -0.16), d[4], 16, Color(0.95, 0.95, 0.92), slope, d[5])
 		_mark_live(bm)
 		panel_buttons[d[0]] = {"pos": PANEL_POS + bp + normal * 0.08, "base": btn.position,
 			"normal": normal, "mat": bm, "node": btn, "press": 0.0, "color": d[3]}
@@ -3237,19 +3340,20 @@ func _update_panel_visuals(delta: float) -> void:
 	elif phase == Phase.SUMMARY or phase == Phase.MANAGEMENT:
 		txt = "閉園"
 	match state:
-		State.WAIT_GATE: txt = "乗車案内"
-		State.BOARDING: txt = "乗車中"
-		State.WAIT_CLOSE: txt = "ゲート閉"
-		State.BAR_CHECK: txt = "安全バー確認 %d/%d" % [done, _capacity()]
-		State.READY: txt = "発車可能" if signal_done else "合図待ち"
-		State.RUNNING: txt = "巻き上げ中" if pedal_active else ("モーター巻き上げ" if up_motor and in_lift else "走行中")
-		State.WAIT_ALIGHT_OPEN: txt = "降車案内"
-		State.ALIGHTING: txt = "降車中"
-		State.WAIT_ALIGHT_CLOSE: txt = "ゲート閉"
+		State.WAIT_GATE: txt = _t("乗車案内", "Boarding guide")
+		State.BOARDING: txt = _t("乗車中", "Boarding")
+		State.WAIT_CLOSE: txt = _t("ゲート閉", "Close gate")
+		State.BAR_CHECK: txt = _t("安全バー確認 %d/%d" % [done, _capacity()],
+			"Bar check %d/%d" % [done, _capacity()])
+		State.READY: txt = _t("発車可能", "Ready") if signal_done else _t("合図待ち", "Signal?")
+		State.RUNNING: txt = _t("巻き上げ中", "Winding") if pedal_active else (_t("モーター巻き上げ", "Motor lift") if up_motor and in_lift else _t("走行中", "Running"))
+		State.WAIT_ALIGHT_OPEN: txt = _t("降車案内", "Alighting")
+		State.ALIGHTING: txt = _t("降車中", "Alighting")
+		State.WAIT_ALIGHT_CLOSE: txt = _t("ゲート閉", "Close gate")
 	if phase == Phase.PREOPEN and state == State.WAIT_GATE:
-		txt = "開園前"
+		txt = _t("開園前", "Before open")
 	elif phase == Phase.SUMMARY or phase == Phase.MANAGEMENT:
-		txt = "閉園"
+		txt = _t("閉園", "Closed")
 	if panel_display and panel_display.text != txt:
 		panel_display.text = txt
 
@@ -3423,6 +3527,7 @@ func _build_bicycle() -> void:
 	avatar = _make_person(Color(0.22, 0.64, 0.60), Color(0.46, 0.36, 0.26),
 		Color(0.94, 0.74, 0.58), Color(0.14, 0.11, 0.09), 2, 1.0)
 	add_child(avatar["node"])
+	_attach_seasonal_outfit(avatar, 0, true)
 	avatar["node"].visible = false
 	_pose_avatar()
 
@@ -3557,12 +3662,12 @@ func _build_stage2_props() -> void:
 	photo_flash.omni_range = 16.0
 	add_child(photo_flash)
 	_sign_board(self, cam_pos + Vector3(-0.85, 1.05, 0.55), 1.05, 0.52, 0.5, true)
-	_carved_text(self, cam_pos + Vector3(-0.80, 1.05, 0.62), "写真", 0.34, 0.5)
+	_sign_text(self, cam_pos + Vector3(-0.80, 1.05, 0.62), "写真", "PHOTO", 0.34, 0.5)
 	# priority-pass lane sign + gold carpet at the queue entrance
 	boxm(self, Vector3(11.85, 0.035, 20.6), Vector3(1.05, 0.05, 3.6), _pmat(Color(0.72, 0.55, 0.22), 0.9))
 	cylm(self, Vector3(12.75, 1.05, 19.6), 0.055, 0.07, 2.1, MATS["wood_dark"])
 	_sign_board(self, Vector3(12.75, 2.45, 19.6), 1.85, 0.68)
-	_carved_text(self, Vector3(12.75, 2.45, 19.70), "優先パス", 0.44)
+	_sign_text(self, Vector3(12.75, 2.45, 19.70), "優先パス", "PRIORITY PASS", 0.44)
 	_sign_chains(self, 3.05, Vector3(12.75, 2.80, 19.6), 0.70)
 	# merchandise display in front of the expedition shop: goods table,
 	# ride-photo board and a live price sign
@@ -3595,7 +3700,7 @@ func _build_stage2_props() -> void:
 			boxm(self, pb + Vector3(0.09, 1.86 - r * 0.42, -0.78 + c * 0.52),
 				Vector3(0.02, 0.20, 0.32), _pmat(goods_cols[(r * 4 + c) % 6], 0.6))
 	_sign_board(self, pb + Vector3(0.05, 2.42, 0), 1.7, 0.58, PI / 2, true)
-	_carved_text(self, pb + Vector3(0.16, 2.42, 0), "ライド写真", 0.36, PI / 2)
+	_sign_text(self, pb + Vector3(0.16, 2.42, 0), "ライド写真", "RIDE PHOTO", 0.36, PI / 2)
 	shop_price_label = label3d(self, Vector3(-13.75, 2.25, 15.8), "", 56,
 		Color(0.99, 0.93, 0.72), PI / 2)
 
@@ -3609,9 +3714,9 @@ func _apply_upgrades_visual() -> void:
 	for cover in gate_covers:
 		cover.visible = not up_extra_car
 	if shop_price_label:
-		shop_price_label.text = "%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]]
+		shop_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]], "%s %d / Photo %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]])
 	if shop2_price_label and is_instance_valid(shop2_price_label):
-		shop2_price_label.text = "%s %d / 写真 %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]]
+		shop2_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]], "%s %d / Photo %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]])
 	_update_train_transform()
 
 func _upgrade_defs() -> Array:
@@ -3776,6 +3881,7 @@ func _rebuild_staff_visuals() -> void:
 		_merge_subtree(stand, [person["joints"]["sh_l"],
 			person["joints"]["sh_r"], person["joints"]["hip_l"],
 			person["joints"]["hip_r"]])
+		_attach_seasonal_outfit(person, look, true)
 		var def: Array = STAFF_POST_POS.get(post, STAFF_POST_POS[""])
 		var base_pos: Vector3 = def[0]
 		var rot_y: float = def[1]
@@ -4128,7 +4234,9 @@ func _train2_start_alight() -> void:
 		_reset_bar(b)
 	var sat := _ride_satisfaction(train2_riders, 0, 0.0, train2_priority_count)
 	_award_ride(train2_riders, sat)
+	_plan_after_ride(train2_riders, 0)
 	_merch_roll(train2_riders, train2_photo_taken)
+	_maybe_post_ride_reviews(train2_riders, 0)
 	gate_target_alight = 1.0
 	train2_dwell = "alight"
 	train2_timer = 0.0
@@ -4140,7 +4248,7 @@ func _train2_start_alight() -> void:
 		p["node"].global_position = Vector3(sx, PLATFORM_Y, -1.85)
 		p["node"].rotation = Vector3(0, PI, 0)
 		p["phase"] = "walk"
-		p["dest"] = "gone"
+		p["dest"] = _after_dest(p)
 		p["wp"] = _exit_waypoints(p)
 
 func _train2_dispatch() -> void:
@@ -4159,9 +4267,11 @@ func _update_train2(delta: float) -> void:
 		train2_timer += delta
 		match train2_dwell:
 			"alight":
+				# circulating guests stay in the park; the gate only needs
+				# everyone off the train and through the alighting gate
 				var gone := true
 				for p in train2_riders:
-					if p["phase"] != "gone":
+					if p["phase"] != "gone" and p["node"].global_position.z > -2.75:
 						gone = false
 				if gone or train2_timer > 16.0:
 					gate_target_alight = 0.0
@@ -4789,6 +4899,125 @@ func _schedule_empty_bars(bar_list: Array, slot := 0) -> void:
 func _seat_world_x(seat: int) -> float:
 	return CAR_OFFSETS[_seat_car(seat)] - 0.30
 
+# ---------- batch 3 guest personality / seasonal clothing ----------
+func _roll_personality() -> String:
+	var total := 0.0
+	for key in PERSONALITIES:
+		total += float(PERSONALITIES[key]["weight"])
+	var roll := rng.randf() * total
+	for key in PERSONALITIES:
+		roll -= float(PERSONALITIES[key]["weight"])
+		if roll <= 0.0:
+			return key
+	return "relaxed"
+
+func _personality_of(g: Dictionary) -> Dictionary:
+	return PERSONALITIES.get(str(g.get("personality", "relaxed")), PERSONALITIES["relaxed"])
+
+func _personality_name(g: Dictionary) -> String:
+	var p := _personality_of(g)
+	return _t(str(p["ja"]), str(p["en"]))
+
+func _personality_factor(g: Dictionary, key: String) -> float:
+	return float(_personality_of(g).get(key, 1.0))
+
+func _seasonal_outfit(parent: Node, seed_v: int, uniform: bool) -> Dictionary:
+	# Four merged accessory sets attached to the person's stand/sit nodes.
+	# Keeping this independent of the body model makes it transferable if
+	# the Quaternius prototype is adopted later: attach the same nodes to
+	# that rig's stand node and toggle by _season().
+	var palettes := {
+		"spring": [Color(0.96, 0.72, 0.78), Color(0.62, 0.82, 0.66), Color(0.72, 0.80, 0.96)],
+		"summer": [Color(0.98, 0.82, 0.25), Color(0.25, 0.78, 0.86), Color(0.98, 0.48, 0.36)],
+		"autumn": [Color(0.62, 0.34, 0.18), Color(0.48, 0.42, 0.20), Color(0.58, 0.24, 0.22)],
+		"winter": [Color(0.72, 0.20, 0.24), Color(0.20, 0.36, 0.68), Color(0.30, 0.55, 0.48)],
+	}
+	if uniform:
+		palettes = {
+			"spring": [Color(0.55, 0.82, 0.70)], "summer": [Color(0.98, 0.82, 0.25)],
+			"autumn": [Color(0.85, 0.48, 0.20)], "winter": [Color(0.72, 0.20, 0.24)],
+		}
+	var out := {}
+	for season in ["spring", "summer", "autumn", "winter"]:
+		var cols: Array = palettes[season]
+		var main_m := _pmat(cols[absi(seed_v) % cols.size()], 0.88)
+		var trim_m := _pmat(Color(0.96, 0.93, 0.86), 0.9)
+		var root := Node3D.new()
+		parent.add_child(root)
+		match season:
+			"spring":
+				# light cardigan front/sides + pastel scarf
+				boxm(root, Vector3(-0.20, 1.16, 0.205), Vector3(0.20, 0.62, 0.035), main_m)
+				boxm(root, Vector3(0.20, 1.16, 0.205), Vector3(0.20, 0.62, 0.035), main_m)
+				boxm(root, Vector3(0, 1.16, -0.205), Vector3(0.58, 0.62, 0.035), main_m)
+				cylm(root, Vector3(0, 1.52, 0), 0.145, 0.165, 0.10, trim_m, Vector3.ZERO, 14)
+				boxm(root, Vector3(0.13, 1.34, 0.22), Vector3(0.13, 0.28, 0.03), trim_m)
+			"summer":
+				# bright short-sleeve tee panel, cap and sunglasses
+				boxm(root, Vector3(0, 1.18, 0.205), Vector3(0.56, 0.58, 0.035), main_m)
+				boxm(root, Vector3(0, 1.18, -0.205), Vector3(0.56, 0.58, 0.035), main_m)
+				for sx in [-1.0, 1.0]:
+					cylm(root, Vector3(sx * 0.34, 1.34, 0), 0.105, 0.115, 0.20, main_m,
+						Vector3(0, 0, sx * 0.18), 12)
+				cylm(root, Vector3(0, 1.93, 0), 0.175, 0.195, 0.11, main_m, Vector3.ZERO, 16)
+				boxm(root, Vector3(0, 1.875, 0.25), Vector3(0.30, 0.025, 0.20), main_m)
+				boxm(root, Vector3(0, 1.76, 0.205), Vector3(0.34, 0.075, 0.025), MATS["black"])
+			"autumn":
+				# long jacket, scarf and sleeve cuffs
+				boxm(root, Vector3(-0.20, 1.10, 0.215), Vector3(0.21, 0.78, 0.04), main_m)
+				boxm(root, Vector3(0.20, 1.10, 0.215), Vector3(0.21, 0.78, 0.04), main_m)
+				boxm(root, Vector3(0, 1.10, -0.215), Vector3(0.60, 0.78, 0.04), main_m)
+				cylm(root, Vector3(0, 1.53, 0), 0.15, 0.17, 0.12, trim_m, Vector3.ZERO, 14)
+				for sx in [-1.0, 1.0]:
+					cylm(root, Vector3(sx * 0.36, 1.08, 0), 0.085, 0.095, 0.34, main_m,
+						Vector3(0, 0, sx * 0.10), 12)
+			"winter":
+				# padded coat, knit hat, scarf and mittens
+				boxm(root, Vector3(0, 1.12, 0.225), Vector3(0.64, 0.82, 0.055), main_m)
+				boxm(root, Vector3(0, 1.12, -0.225), Vector3(0.64, 0.82, 0.055), main_m)
+				for yy in [0.88, 1.12, 1.36]:
+					boxm(root, Vector3(0, yy, 0.258), Vector3(0.60, 0.035, 0.018), trim_m)
+				cylm(root, Vector3(0, 1.54, 0), 0.16, 0.185, 0.16, trim_m, Vector3.ZERO, 14)
+				boxm(root, Vector3(0.14, 1.32, 0.27), Vector3(0.15, 0.34, 0.035), trim_m)
+				cylm(root, Vector3(0, 1.94, 0), 0.185, 0.205, 0.16, main_m, Vector3.ZERO, 16)
+				spherem(root, Vector3(0, 2.06, 0), 0.075, trim_m)
+				for sx in [-1.0, 1.0]:
+					cylm(root, Vector3(sx * 0.37, 1.10, 0), 0.095, 0.105, 0.38, main_m,
+						Vector3(0, 0, sx * 0.10), 12)
+					spherem(root, Vector3(sx * 0.40, 0.86, 0.02), 0.085, trim_m)
+		root.visible = season == _season()
+		_merge_subtree(root)
+		out[season] = root
+	return out
+
+func _attach_seasonal_outfit(person: Dictionary, seed_v: int, uniform := false) -> void:
+	var sets: Array = [_seasonal_outfit(person["stand"], seed_v, uniform)]
+	# Procedural fallback has a separate seated body 0.82m lower.
+	if person.has("sit") and person["sit"].get_child_count() > 0:
+		var sit_set := _seasonal_outfit(person["sit"], seed_v, uniform)
+		for season in sit_set:
+			sit_set[season].position.y = -0.82
+		sets.append(sit_set)
+	person["season_outfits"] = sets
+	_apply_person_season(person)
+
+func _apply_person_season(person: Dictionary) -> void:
+	if not person.has("season_outfits"):
+		return
+	var season := _season()
+	for outfit_set in person["season_outfits"]:
+		for key in outfit_set:
+			outfit_set[key].visible = key == season
+
+func _apply_all_season_outfits() -> void:
+	for p in passengers:
+		_apply_person_season(p)
+	for st in staff:
+		if st.has("person"):
+			_apply_person_season(st["person"])
+	if avatar is Dictionary and not avatar.is_empty():
+		_apply_person_season(avatar)
+
 func _build_passengers() -> void:
 	# guest pool, created on demand and reused across the day
 	passengers = []
@@ -4836,6 +5065,18 @@ func _obtain_guest() -> Dictionary:
 	g["shop_stop"] = false
 	g["shop_done"] = false
 	g["dwell"] = 0.0
+	g["personality"] = "relaxed"
+	g["age_group"] = "child" if roll < 0.22 else ("senior" if roll > 0.88 else "adult")
+	g["last_sat"] = 0.0
+	g["rides_today"] = 0
+	g["roam_count"] = 0
+	g["review_posted"] = false
+	g["after_plan"] = ""
+	g["after_target"] = -1
+	g["stroll_then"] = ""
+	g["bought_goods"] = false
+	g["bought_photo"] = false
+	_attach_seasonal_outfit(g, idx)
 	# gold priority-pass badge on the chest + shopping bag (toggled later)
 	var badge := Node3D.new()
 	g["stand"].add_child(badge)
@@ -4867,7 +5108,7 @@ func _obtain_guest() -> Dictionary:
 	passengers.append(g)
 	return g
 
-func _choose_coaster() -> int:
+func _choose_coaster(personality := "relaxed") -> int:
 	# guests pick by appeal (prefab level + decorations), price and queue
 	if c_lv[1] <= 0:
 		return 0
@@ -4878,17 +5119,27 @@ func _choose_coaster() -> int:
 			+ _decor_sat_bonus(slot) * 0.05 \
 			- float(c_price[slot]) / float(maxi(10, _standard_price_of(slot))) * 0.85 \
 			- float(_queue_of(slot).size()) * 0.16
+	# personality bends the choice: thrill-seekers chase the bigger ride,
+	# nervous guests prefer the gentler one, impatient guests hate queues
+	for slot in 2:
+		match personality:
+			"thrill": score[slot] += float(c_lv[slot]) * 0.34
+			"scared": score[slot] -= float(c_lv[slot]) * 0.38
+			"impatient": score[slot] -= float(_queue_of(slot).size()) * 0.22
+			"photo": score[slot] += float(c_decor_lv[slot]) * 0.16
+			"shopper": score[slot] += 0.10
 	var p2 := clampf(0.5 + (score[1] - score[0]) * 0.22, 0.08, 0.92)
 	return 1 if rng.randf() < p2 else 0
 
 func _spawn_guest(at_slot: bool, group_id: int, force_slot := -1,
-		group_patience := -1.0, group_priority := -1) -> bool:
+		group_patience := -1.0, group_priority := -1, personality := "") -> bool:
 	var g := _obtain_guest()
 	if g.is_empty():
 		return false
 	if g["node"].get_parent() != self:
 		g["node"].reparent(self)
-	var slot := force_slot if force_slot >= 0 else _choose_coaster()
+	g["personality"] = personality if personality != "" else _roll_personality()
+	var slot := force_slot if force_slot >= 0 else _choose_coaster(str(g["personality"]))
 	g["coaster"] = slot
 	g["node"].visible = true
 	g["stand"].visible = true
@@ -4901,20 +5152,33 @@ func _spawn_guest(at_slot: bool, group_id: int, force_slot := -1,
 	g["shop_stop"] = false
 	g["shop_done"] = false
 	g["dwell"] = 0.0
+	g["last_sat"] = 0.0
+	g["rides_today"] = 0
+	g["roam_count"] = 0
+	g["review_posted"] = false
+	g["after_plan"] = ""
+	g["after_target"] = -1
+	g["stroll_then"] = ""
+	g["bought_goods"] = false
+	g["bought_photo"] = false
+	_apply_person_season(g)
 	g["bag"].visible = false
 	if g.has("umbrella"):
 		g["umbrella"].visible = weather == "rain"
 	g["wait_time"] = 0.0
-	# patience and priority pass are decided per group, never per guest,
-	# so a group waits, boards and gives up together
+	# The group's base patience is shared, then each guest's personality
+	# scales it; the least patient member can still take the whole group
+	# home together (groups never split).
 	var q := _queue_of(slot)
-	g["patience"] = group_patience if group_patience > 0.0 else \
+	var base_patience := group_patience if group_patience > 0.0 else \
 		rng.randf_range(150.0, 280.0) * (1.0 + 0.28 * _staff_power("guide"))
+	g["patience"] = base_patience * _personality_factor(g, "patience")
 	g["group"] = group_id
 	if group_priority >= 0:
 		g["priority"] = group_priority == 1
 	else:
-		var prio_rate := 0.12 + minf(0.10, float(q.size()) * 0.004)
+		var prio_rate := (0.12 + minf(0.10, float(q.size()) * 0.004)) \
+			* _personality_factor(g, "priority")
 		g["priority"] = priority_enabled and (force_priority_next or rng.randf() < prio_rate)
 		force_priority_next = false
 	g["badge"].visible = g["priority"]
@@ -4953,11 +5217,20 @@ func _spawn_burst(n: int, at_slot: bool) -> void:
 		var patience := rng.randf_range(150.0, 280.0) \
 			* (1.0 + 0.28 * _staff_power("guide"))
 		var qlen := queue.size() + queue2.size()
-		var prio_rate := 0.12 + minf(0.10, float(qlen) * 0.004)
+		# roll the members first so their personalities set the group's
+		# priority-pass appetite (an impatient member pushes for it)
+		var personalities: Array = []
+		var prio_factor := 0.0
+		for i in gsize:
+			var pers := _roll_personality()
+			personalities.append(pers)
+			prio_factor += float(PERSONALITIES[pers]["priority"])
+		prio_factor /= float(maxi(1, gsize))
+		var prio_rate := (0.12 + minf(0.10, float(qlen) * 0.004)) * prio_factor
 		var prio := 1 if priority_enabled and (force_priority_next or rng.randf() < prio_rate) else 0
 		force_priority_next = false
 		for i in gsize:
-			if not _spawn_guest(at_slot, gid, -1, patience, prio):
+			if not _spawn_guest(at_slot, gid, -1, patience, prio, personalities[i]):
 				return
 		left -= gsize
 
@@ -5281,12 +5554,23 @@ func _update_queue(delta: float, slot: int) -> void:
 				j -= 1
 			if members.is_empty():
 				continue
-			day_gave_up += members.size()
-			_add_rep(-1.0, slot)
+			var other := 1 - slot
+			var wants_transfer := false
 			for g4 in members:
-				_guest_leave(g4, slot)
-			_show_message(_t("%d人のグループが待ちきれず帰ってしまいました（評判 -1 pt）" % members.size(),
-				"A group of %d gave up waiting and left (rep -1 pt)" % members.size()))
+				if str(g4.get("personality", "")) in ["impatient", "thrill"]:
+					wants_transfer = true
+			if _circulation_allowed() and c_lv[other] > 0 and wants_transfer \
+					and int(members[0].get("roam_count", 0)) < 1 \
+					and _queue_of(other).size() + 4 <= q.size():
+				_transfer_group(members, slot)
+			else:
+				day_gave_up += members.size()
+				_add_rep(-1.0, slot)
+				for g4 in members:
+					_maybe_post_giveup_review(g4, slot)
+					_guest_leave(g4, slot)
+				_show_message(_t("%d人のグループが待ちきれず帰ってしまいました（評判 -1 pt）" % members.size(),
+					"A group of %d gave up waiting and left (rep -1 pt)" % members.size()))
 			_update_wait_sign()
 			_update_wait2_sign()
 
@@ -5322,7 +5606,7 @@ func _update_wait2_sign() -> void:
 	var mins := 0
 	if not queue2.is_empty():
 		mins = int(ceil(float(queue2.size()) / float(_capacity_of(1)))) * 2
-	var txt := "約%d分" % mins
+	var txt := _t("約%d分" % mins, "~%d min" % mins)
 	if txt == wait2_sign_text or wait2_sign_root == null:
 		return
 	wait2_sign_text = txt
@@ -5335,7 +5619,7 @@ func _update_wait_sign() -> void:
 	var mins := 0
 	if not queue.is_empty():
 		mins = int(ceil(float(queue.size()) / float(_capacity()))) * 2
-	var txt := "約%d分" % mins
+	var txt := _t("約%d分" % mins, "~%d min" % mins)
 	if txt == wait_sign_text or wait_sign_root == null:
 		return
 	wait_sign_text = txt
@@ -5352,7 +5636,7 @@ func _fully_automated() -> bool:
 	return up_motor and up_auto_dispatch and up_auto_bar
 
 func _register_name_sign(slot: int, parent: Node, pos: Vector3, height: float, rot_y: float) -> void:
-	var node := _carved_text(parent, pos, c_name[slot], height, rot_y)
+	var node := _carved_text(parent, pos, _coaster_name_disp(slot), height, rot_y)
 	name_signs.append({"slot": slot, "parent": parent, "pos": pos,
 		"height": height, "rot": rot_y, "node": node})
 
@@ -5364,10 +5648,11 @@ func _refresh_name_signs(slot := -1) -> void:
 			continue
 		if is_instance_valid(e["node"]):
 			e["node"].queue_free()
-		var nm: String = c_name[int(e["slot"])]
+		var nm: String = _coaster_name_disp(int(e["slot"]))
 		var h: float = float(e["height"])
-		if nm.length() > 8:
-			h *= clampf(8.0 / float(nm.length()), 0.55, 1.0)
+		var eff_len := float(nm.length()) * (0.58 if lang == "en" else 1.0)
+		if eff_len > 8.0:
+			h *= clampf(8.0 / eff_len, 0.45, 1.0)
 		e["node"] = _carved_text(e["parent"], e["pos"], nm, h, float(e["rot"]))
 
 func _set_coaster_name(slot: int, nm: String) -> bool:
@@ -5479,7 +5764,7 @@ func _build_decor_node(id: String) -> Node3D:
 			for px in [-0.55, 0.55]:
 				cylm(root, Vector3(px, 0.65, 0), 0.05, 0.07, 1.3, MATS["wood_dark"])
 			_sign_board(root, Vector3(0, 1.55, 0), 1.7, 0.72)
-			_carved_text(root, Vector3(0, 1.55, 0.10), "探検", 0.48)
+			_sign_text(root, Vector3(0, 1.55, 0.10), "探検", "EXPEDITION", 0.48)
 		"fountain":
 			cylm(root, Vector3(0, 0.35, 0), 1.55, 1.70, 0.70, MATS["stone"], Vector3.ZERO, 22)
 			var water := _pmat(Color(0.30, 0.58, 0.72), 0.15, 0.1)
@@ -5850,7 +6135,7 @@ func _apply_stage3() -> void:
 	_refresh_name_signs()
 	_apply_car_colors()
 	if shop2_price_label and is_instance_valid(shop2_price_label):
-		shop2_price_label.text = "%s %d / 写真 %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]]
+		shop2_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]], "%s %d / Photo %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]])
 
 func _c2_gate_leaf(hinge: Vector3, dir_sign: float, side: float) -> void:
 	var pivot := Node3D.new()
@@ -5875,6 +6160,8 @@ func _build_c2() -> void:
 		if int(e["slot"]) != 1:
 			kept.append(e)
 	name_signs = kept
+	dynamic_signs = dynamic_signs.filter(func(e: Dictionary) -> bool:
+		return str(e.get("group", "")) != "c2")
 	c2_gate_pivots = []
 	wait2_sign_root = null
 	wait2_sign_text = ""
@@ -5930,7 +6217,7 @@ func _build_c2() -> void:
 	for px2 in [-11.0, -5.5, 0.0, 5.5, 11.0]:
 		boxm(c2_root, Vector3(px2, PLATFORM_Y + 1.85, -4.35) + off, Vector3(0.22, 3.7, 0.22), MATS["wood_dark"])
 	_sign_board(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.42) + off, 3.1, 1.0)
-	_carved_text(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.32) + off, "降り場", 0.72)
+	_sign_text(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.32) + off, "降り場", "ALIGHTING", 0.72, 0.0, null, "c2")
 	var ramp := boxm(c2_root, Vector3(-16.3, PLATFORM_Y * 0.5, -3.1) + off, Vector3(7.2, 0.13, 1.6), MATS["wood"])
 	ramp.rotation.z = 0.33
 	# air gates for the four cars in use (both sides) + fence runs
@@ -5978,14 +6265,14 @@ func _build_c2() -> void:
 	_register_name_sign(1, c2_root, Vector3(10.5, 4.02, 18.90) + off, 0.58, 0.0)
 	_sign_chains(c2_root, 4.86 + off.y, Vector3(10.5, 4.64, 18.8) + off, 1.75)
 	_sign_board(c2_root, Vector3(10.5, 3.12, 18.8) + off, 1.55, 0.60, 0.0, true)
-	_carved_text(c2_root, Vector3(10.5, 3.12, 18.90) + off, "入口", 0.40)
+	_sign_text(c2_root, Vector3(10.5, 3.12, 18.90) + off, "入口", "ENTRANCE", 0.40, 0.0, null, "c2")
 	_sign_glow(Vector3(10.5, 3.9, 20.6) + off, 0.6, 7.0)
 	_lantern_post(Vector3(8.9, 0, 18.8) + off, 2.7, c2_root)
 	_lantern_post(Vector3(12.1, 0, 18.8) + off, 2.7, c2_root)
 	var wb := Vector3(12.6, 0, 17.6) + off
 	cylm(c2_root, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["wood_dark"])
 	_sign_board(c2_root, wb + Vector3(0, 2.02, 0), 1.45, 1.12)
-	_carved_text(c2_root, wb + Vector3(0, 2.30, 0.10), "待ち時間", 0.30)
+	_sign_text(c2_root, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30, 0.0, null, "c2")
 	wait2_sign_root = _carved_text(c2_root, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"])
 	# queue dressing + ramp to the platform
 	_crate_at(c2_root, Vector3(6.6, 0, 14.45) + off)
@@ -6013,9 +6300,9 @@ func _build_c2() -> void:
 	var roof_r := boxm(c2_root, sp + Vector3(1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch"])
 	roof_r.rotation.z = -0.42
 	_sign_board(c2_root, sp + Vector3(3.42, 3.32, 0), 4.3, 0.92, PI / 2)
-	_carved_text(c2_root, sp + Vector3(3.53, 3.32, 0), "探検用品店", 0.66, PI / 2)
+	_sign_text(c2_root, sp + Vector3(3.53, 3.32, 0), "探検用品店", "EXPEDITION SHOP", 0.66, PI / 2, null, "c2")
 	shop2_price_label = label3d(c2_root, Vector3(-13.75, 2.25, 15.8) + off,
-		"%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]], 56, Color(0.99, 0.93, 0.72), PI / 2)
+		_t("%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]], "%s %d / Photo %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]]), 56, Color(0.99, 0.93, 0.72), PI / 2)
 	_lantern_post(Vector3(-13.1, 0, 15.8) + off, 2.6, c2_root)
 	# a few ruins inside the new loop so it reads as the same park
 	_statue(Vector3(7.0, 0, -6.2) + off, -0.15, 1.05, c2_root)
@@ -6094,7 +6381,9 @@ func _c2_start_alight() -> void:
 		_reset_bar(b)
 	var sat := _ride_satisfaction(c2_riders, 0, 0.0, c2_priority_count, 1)
 	_award_ride(c2_riders, sat, 1)
+	_plan_after_ride(c2_riders, 1)
 	_merch_roll(c2_riders, c2_photo_taken, 1)
+	_maybe_post_ride_reviews(c2_riders, 1)
 	c2_gate_target_alight = 1.0
 	c2_dwell = "alight"
 	c2_timer = 0.0
@@ -6105,7 +6394,7 @@ func _c2_start_alight() -> void:
 		p["node"].global_position = Vector3(_c2_seat_x(int(p["seat"])), PLATFORM_Y, -1.85 + C2_OFFSET.z)
 		p["node"].rotation = Vector3(0, PI, 0)
 		p["phase"] = "walk"
-		p["dest"] = "gone"
+		p["dest"] = _after_dest(p)
 		p["wp"] = _exit_waypoints(p)
 
 func _c2_dispatch() -> void:
@@ -6127,7 +6416,8 @@ func _update_c2(delta: float) -> void:
 			"alight":
 				var gone := true
 				for p in c2_riders:
-					if p["phase"] != "gone":
+					if p["phase"] != "gone" \
+							and p["node"].global_position.z > -2.75 + C2_OFFSET.z:
 						gone = false
 				if gone or c2_timer > 20.0:
 					c2_gate_target_alight = 0.0
@@ -6570,8 +6860,10 @@ func _toggle_lang() -> void:
 	_play_sfx("click", -10.0)
 	if phase != Phase.OPEN:
 		_save_game()
+	_refresh_dynamic_signs()
 	_refresh_overlay()
 	_refresh_complaint_panel()
+	_refresh_review_overlay()
 	tutorial_cache = ""
 
 func _price_label_disp(slot := 0) -> String:
@@ -7573,6 +7865,9 @@ func _ov_settings() -> void:
 		func() -> void: _toggle_mute(), false, 38, 14)
 	_make_button(row, "English" if lang == "ja" else "日本語",
 		func() -> void: _toggle_lang(), false, 38, 14)
+	_make_button(row, _t("口コミ表示：ON", "Reviews: ON") if review_overlay_enabled
+		else _t("口コミ表示：OFF", "Reviews: OFF"),
+		func() -> void: _toggle_review_overlay(), false, 38, 14)
 	var row2 := HBoxContainer.new()
 	row2.add_theme_constant_override("separation", 8)
 	overlay_box.add_child(row2)
@@ -7766,6 +8061,17 @@ func _build_hud() -> void:
 	overlay_box.add_theme_constant_override("separation", 9)
 	overlay_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(overlay_box)
+	# live review chat: transparent, text only, white with black outline
+	review_overlay_box = VBoxContainer.new()
+	review_overlay_box.anchor_left = 1.0
+	review_overlay_box.anchor_right = 1.0
+	review_overlay_box.offset_left = -452
+	review_overlay_box.offset_right = -18
+	review_overlay_box.offset_top = 14
+	review_overlay_box.add_theme_constant_override("separation", 5)
+	review_overlay_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	review_overlay_box.visible = false
+	layer.add_child(review_overlay_box)
 	# complaint card (event UI during opening hours, right side)
 	complaint_panel = PanelContainer.new()
 	complaint_panel.anchor_left = 1.0
@@ -9064,20 +9370,27 @@ func _apply_weather_season() -> void:
 		env_ref.fog_depth_end = float(q["fog_end"]) * fog_scale
 		env_ref.fog_light_color = Color(0.66, 0.76, 0.84) if weather == "sunny" else Color(0.64, 0.68, 0.72)
 		env_ref.ambient_light_energy = 0.82 if weather == "sunny" else 0.74
+	var season_now := _season()
 	if rain_node:
-		rain_node.visible = weather == "rain"
+		rain_node.visible = weather == "rain" and season_now != "winter"
+	if snow_node:
+		snow_node.visible = season_now == "winter"
+	if snow_ground_root:
+		snow_ground_root.visible = season_now == "winter"
+	_apply_all_season_outfits()
 	for p in passengers:
 		if p.has("umbrella"):
-			p["umbrella"].visible = weather == "rain" and p["phase"] in ["queue", "walk", "staged"]
+			p["umbrella"].visible = weather == "rain" and season_now != "winter" \
+				and p["phase"] in ["queue", "walk", "staged"]
 	var fol := {
 		"spring": [Color(0.31, 0.52, 0.24), Color(0.41, 0.59, 0.28), Color(0.24, 0.47, 0.24)],
 		"summer": [Color(0.22, 0.45, 0.19), Color(0.29, 0.52, 0.21), Color(0.17, 0.40, 0.19)],
 		"autumn": [Color(0.65, 0.40, 0.18), Color(0.72, 0.50, 0.20), Color(0.56, 0.30, 0.16)],
-		"winter": [Color(0.39, 0.48, 0.41), Color(0.46, 0.53, 0.45), Color(0.34, 0.44, 0.40)],
+		"winter": [Color(0.72, 0.78, 0.76), Color(0.80, 0.84, 0.80), Color(0.62, 0.72, 0.68)],
 	}
 	var grass_c := {
 		"spring": Color(0.31, 0.52, 0.24), "summer": Color(0.26, 0.47, 0.21),
-		"autumn": Color(0.44, 0.46, 0.25), "winter": Color(0.57, 0.61, 0.58),
+		"autumn": Color(0.44, 0.46, 0.25), "winter": Color(0.88, 0.91, 0.94),
 	}
 	var season := _season()
 	for i in 3:
@@ -9119,6 +9432,61 @@ func _update_rain(t: float) -> void:
 		var fy := 14.0 - fmod(float(i) * 7.13 + t * 11.0, 14.0)
 		rain_mm.set_instance_transform(i, Transform3D(basis, Vector3(fx, fy, fz)))
 
+func _build_snow() -> void:
+	# Winter: falling snow (one MultiMesh) + snow cover patches on the
+	# ground, promenade edges and station roofs. Both toggle by season.
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.045
+	mesh.height = 0.09
+	mesh.radial_segments = 6
+	mesh.rings = 3
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.98, 0.99, 1.0, 0.92)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mesh.material = m
+	snow_mm = MultiMesh.new()
+	snow_mm.transform_format = MultiMesh.TRANSFORM_3D
+	snow_mm.mesh = mesh
+	snow_mm.instance_count = 650
+	snow_node = MultiMeshInstance3D.new()
+	snow_node.multimesh = snow_mm
+	snow_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	snow_node.visible = false
+	add_child(snow_node)
+	_update_snow(0.0)
+	snow_ground_root = Node3D.new()
+	add_child(snow_ground_root)
+	var snow_m := _pmat(Color(0.94, 0.96, 0.99), 0.96)
+	var r := RandomNumberGenerator.new()
+	r.seed = 20261216
+	for i in 90:
+		var x := r.randf_range(-30.0, 82.0)
+		var z := r.randf_range(-34.0, 26.0)
+		var rad := r.randf_range(0.8, 2.6)
+		var patch := cylm(snow_ground_root, Vector3(x, 0.055, z), rad, rad * 1.08,
+			0.055, snow_m, Vector3.ZERO, 14)
+		patch.scale.z = r.randf_range(0.55, 0.9)
+		patch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# snow strips on the station / shop roofs and queue arch
+	for spec in [[Vector3(0, PLATFORM_Y + 3.62, 5.4), Vector3(19.0, 0.10, 2.4)],
+			[Vector3(-14.6, 3.15, 15.8), Vector3(3.4, 0.09, 4.6)],
+			[Vector3(41.4, 3.15, -4.2), Vector3(3.4, 0.09, 4.6)],
+			[Vector3(10.5, 3.55, 18.8), Vector3(4.6, 0.09, 0.7)]]:
+		var strip := boxm(snow_ground_root, spec[0], spec[1], snow_m)
+		strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	snow_ground_root.visible = _season() == "winter"
+	_merge_subtree(snow_ground_root)
+
+func _update_snow(t: float) -> void:
+	if snow_node == null or not snow_node.visible:
+		return
+	for i in 650:
+		var fx := fmod(float(i) * 41.73 + sin(t * 0.7 + float(i)) * 1.4, 112.0) - 36.0
+		var fz := fmod(float(i) * 57.31, 68.0) - 36.0
+		var fy := 15.0 - fmod(float(i) * 6.17 + t * 1.55, 15.0)
+		snow_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(fx, fy, fz)))
+
 func _start_day() -> void:
 	phase = Phase.PREOPEN
 	state = State.WAIT_GATE
@@ -9146,6 +9514,10 @@ func _start_day() -> void:
 	day_complaints = 0
 	day_complaints_resolved = 0
 	day_sat_penalty = 0.0
+	day_review_posts = 0
+	day_circulations = 0
+	live_reviews = []
+	_refresh_review_overlay()
 	complaint = {}
 	complaint_timer = 42.0
 	auto_bar_timer = 0.0
@@ -9380,8 +9752,124 @@ func _request_newgame() -> void:
 	_play_sfx("open_jingle", -6.0)
 	_show_message(_t("ニューゲームを始めました", "New game started"))
 
+# ---------- batch 3 live review chat ----------
+func _stars_text(sat: float) -> String:
+	var stars := clampi(int(round(sat / 20.0)), 1, 5)
+	var out := ""
+	for i in 5:
+		out += "★" if i < stars else "☆"
+	return out
+
+func _post_live_review(text: String) -> void:
+	live_reviews.append({"text": text, "age": 0.0})
+	while live_reviews.size() > 5:
+		live_reviews.pop_front()
+	day_review_posts += 1
+	_refresh_review_overlay()
+
+func _refresh_review_overlay() -> void:
+	if review_overlay_box == null:
+		return
+	for child in review_overlay_box.get_children():
+		child.queue_free()
+	review_overlay_box.visible = review_overlay_enabled and phase == Phase.OPEN \
+		and not live_reviews.is_empty()
+	if not review_overlay_box.visible:
+		return
+	for entry in live_reviews:
+		var l := _hud_label(review_overlay_box, str(entry["text"]), 16)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		l.add_theme_color_override("font_color", Color(1, 1, 1, 0.96))
+		l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.92))
+		l.add_theme_constant_override("outline_size", 4)
+		l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.75))
+		l.add_theme_constant_override("shadow_offset_x", 1)
+		l.add_theme_constant_override("shadow_offset_y", 1)
+
+func _update_live_reviews(delta: float) -> void:
+	if live_reviews.is_empty():
+		return
+	var changed := false
+	for i in range(live_reviews.size() - 1, -1, -1):
+		live_reviews[i]["age"] = float(live_reviews[i]["age"]) + delta
+		if float(live_reviews[i]["age"]) > 18.0:
+			live_reviews.remove_at(i)
+			changed = true
+	if changed:
+		_refresh_review_overlay()
+
+func _toggle_review_overlay() -> void:
+	review_overlay_enabled = not review_overlay_enabled
+	_play_sfx("click", -10.0)
+	if phase != Phase.OPEN:
+		_save_game()
+	_refresh_review_overlay()
+	_refresh_overlay()
+
+func _ride_review_text(p: Dictionary, slot: int) -> String:
+	var sat := float(p.get("last_sat", 70.0))
+	var who := _personality_name(p)
+	var stars := _stars_text(sat)
+	var body := ""
+	match str(p.get("personality", "relaxed")):
+		"thrill":
+			body = _t("坂の落ち方が最高！もっと速くてもいいくらい" if sat >= 65.0 else "悪くないけど、もっとスリルがほしい",
+				"The drop was great! It could even be faster" if sat >= 65.0 else "Not bad, but I want more thrill")
+		"scared":
+			body = _t("怖かったけど、無事に帰ってこられてほっとした" if sat >= 55.0 else "思ったより怖くて、しばらく座ってたい…",
+				"Scary, but I was relieved to make it back" if sat >= 55.0 else "Scarier than expected; I need to sit down")
+		"impatient":
+			body = _t("優先パスで待たずに乗れて満足" if p.get("priority", false) else ("待ち時間のわりに楽しかった" if sat >= 65.0 else "待ち時間が長く感じた"),
+				"Priority pass meant no waiting" if p.get("priority", false) else ("Fun for the wait" if sat >= 65.0 else "The wait felt long"))
+		"relaxed":
+			body = _t("遺跡の景色を眺めながらのんびり楽しめた", "Relaxing ride with lovely ruins scenery")
+		"photo":
+			body = _t("ライド写真の表情が最高だった" if p.get("bought_photo", false) else "写真映えする景色！次は写真も買いたい",
+				"My ride-photo expression was priceless" if p.get("bought_photo", false) else "Very photogenic! Next time I will buy the photo")
+		"shopper":
+			body = _t("出口のお店でいい買い物ができた" if p.get("bought_goods", false) else "出口のお店も見て回るのが楽しい",
+				"Found something nice at the exit shop" if p.get("bought_goods", false) else "Browsing the exit shop was fun too")
+		_:
+			body = _t("楽しかった", "That was fun")
+	match str(p.get("after_plan", "leave")):
+		"reride": body += _t("。もう一回並ぶ！", ". Queueing again!")
+		"other": body += _t("。次はもう1台へ", ". Trying the other coaster next")
+		"stroll": body += _t("。少し園内を歩いてから帰る", ". Taking a stroll before heading home")
+	if _season() == "winter":
+		body += _t("（雪景色もきれい）", " (the snow was pretty too)")
+	return "%s %s「%s」" % [who, stars, body]
+
+func _maybe_post_ride_reviews(riders_list: Array, slot: int) -> void:
+	var posted := 0
+	for p in riders_list:
+		if posted >= 2:
+			break
+		var sat := float(p.get("last_sat", 70.0))
+		var chance := 0.16 * _personality_factor(p, "review")
+		if sat >= 88.0 or sat <= 45.0:
+			chance *= 1.6
+		if p.get("review_posted", false):
+			chance *= 0.35
+		if rng.randf() < chance:
+			p["review_posted"] = true
+			_post_live_review(_ride_review_text(p, slot))
+			posted += 1
+
+func _maybe_post_giveup_review(p: Dictionary, slot: int) -> void:
+	if rng.randf() >= 0.30 * _personality_factor(p, "review"):
+		return
+	var body := _t("待ちきれず帰ることにした。次は空いてる日に来たい",
+		"Gave up waiting. I will try a quieter day")
+	if str(p.get("personality", "")) == "impatient":
+		body = _t("待つのが苦手なので今日はあきらめる。優先パスにすればよかった",
+			"I hate waiting, so I am giving up today. Should have bought priority")
+	_post_live_review("%s %s「%s」" % [_personality_name(p), _stars_text(35.0), body])
+
 func _make_reviews() -> Array:
 	var out: Array = []
+	for entry in live_reviews.slice(maxi(0, live_reviews.size() - 3)):
+		out.append(str(entry["text"]))
 	var sat := day_sat_sum / float(maxi(1, day_sat_count)) if day_sat_count > 0 else 0.0
 	sat = clampf(sat - day_sat_penalty, 0.0, 100.0)
 	var stars := clampi(int(round(sat / 20.0)), 1, 5)
@@ -9465,7 +9953,7 @@ func _save_game() -> void:
 		var pos: Vector3 = it["pos"]
 		decor_data.append({"type": it["type"], "x": pos.x, "z": pos.z, "rot": float(it["rot"])})
 	var data := {
-		"version": 6, "day": save_day, "coins": coins, "rep_pt": rep_pt,
+		"version": 7, "day": save_day, "coins": coins, "rep_pt": rep_pt,
 		"c_rep_pt": c_rep_pt,
 		"unlocked_lv": unlocked_lv, "ticket_price": ticket_price,
 		"custom_active": custom_active,
@@ -9488,6 +9976,7 @@ func _save_game() -> void:
 		"c_color": c_color, "c_price": c_price, "c_decor_lv": c_decor_lv,
 		"c_cost": c_cost, "decor": decor_data,
 		"lang": lang, "volume_pct": volume_pct, "muted": muted,
+		"review_overlay_enabled": review_overlay_enabled,
 		"tutorial_done": tutorial_done, "stats_history": stats_history,
 		"total_income": total_income, "total_visitors": total_visitors,
 		"total_riders": total_riders, "total_days": total_days,
@@ -9623,6 +10112,8 @@ func _load_game() -> void:
 		lang = "en" if str(parsed.get("lang", lang)) == "en" else "ja"
 	volume_pct = clampi(int(parsed.get("volume_pct", 80)), 0, 100)
 	muted = bool(parsed.get("muted", false))
+	# batch 3 (absent in v1-v6 saves): live reviews default to ON
+	review_overlay_enabled = bool(parsed.get("review_overlay_enabled", true))
 	tutorial_done = bool(parsed.get("tutorial_done", day > 1))
 	stats_history = []
 	for entry in parsed.get("stats_history", []):
@@ -9683,20 +10174,26 @@ func _merch_roll(riders_list: Array, photo_taken: bool, slot := 0) -> Array:
 	for p in riders_list:
 		var goods_p := clampf(0.30 * float(item["pop"])
 			* pow(float(item["base"]) / float(maxi(5, g_price)), 0.7)
-			+ 0.05 * shop_power + 0.02 * float(up_shop_lv), 0.02, 0.85)
+			* _personality_factor(p, "goods")
+			+ 0.05 * shop_power + 0.02 * float(up_shop_lv), 0.02, 0.92)
 		var photo_p := clampf((0.22 if photo_taken else 0.04)
 			* pow(25.0 / float(maxi(5, p_price)), 0.7)
-			+ 0.04 * shop_power + 0.02 * float(up_shop_lv), 0.0, 0.80)
+			* _personality_factor(p, "photo")
+			+ 0.04 * shop_power + 0.02 * float(up_shop_lv), 0.0, 0.90)
 		var bought := false
+		p["bought_goods"] = false
+		p["bought_photo"] = false
 		if autotest_force_merch or rng.randf() < goods_p:
 			var gain := int(round(float(g_price) * _shop_factor()))
 			goods_total += gain
 			bought = true
+			p["bought_goods"] = true
 		if autotest_force_merch or rng.randf() < photo_p:
 			var gain2 := int(round(float(p_price) * _shop_factor()))
 			photo_total += gain2
 			photo_buyers += 1
 			bought = true
+			p["bought_photo"] = true
 		p["shop_stop"] = bought
 		p["shop_done"] = false
 		if bought:
@@ -9735,7 +10232,36 @@ func _ride_satisfaction(riders_list: Array, stop_count: int, stop_seconds: float
 	# prefab thrill + placed decorations + decoration level + speed
 	sat += float(maxi(0, c_lv[slot] - 1)) * 3.0 + _decor_sat_bonus(slot) + 2.0 * float(up_speed_lv)
 	sat += rng.randf_range(-4.0, 4.0)
-	return clampf(sat, 10.0, 100.0)
+	sat = clampf(sat, 10.0, 100.0)
+	if riders_list.is_empty():
+		return sat
+	# Individual satisfaction: the same ride delights a thrill-seeker and
+	# rattles a nervous guest; impatient guests feel their own wait more.
+	var total := 0.0
+	for p in riders_list:
+		var own := sat
+		var lv_extra := float(maxi(0, c_lv[slot] - 1))
+		match str(p.get("personality", "relaxed")):
+			"thrill":
+				own += lv_extra * 4.0 + float(up_speed_lv) * 2.0 - (3.0 if c_lv[slot] <= 1 else 0.0)
+			"scared":
+				own += -lv_extra * 5.0 - float(up_speed_lv) * 2.0 + (4.0 if c_lv[slot] <= 1 else 0.0)
+			"impatient":
+				own += -clampf(float(p.get("wait_time", 0.0)) / 60.0 * 5.0, 0.0, 14.0) \
+					+ (7.0 if p.get("priority", false) else 0.0)
+			"relaxed":
+				own += 4.0 + wait_pen * 0.45
+			"photo":
+				own += 2.0 + _decor_sat_bonus(slot) * 0.8
+			"shopper":
+				own += 2.0 + float(up_shop_lv) * 1.5 + _staff_power("shop") * 1.5
+		if str(p.get("age_group", "adult")) == "child":
+			own += 2.0
+		elif str(p.get("age_group", "adult")) == "senior":
+			own -= lv_extra * 1.5
+		p["last_sat"] = clampf(own, 5.0, 100.0)
+		total += float(p["last_sat"])
+	return total / float(riders_list.size())
 
 func _add_rep(gain: float, slot := -1) -> bool:
 	# Park points move by `gain` (negative allowed, floored at 0). Ride
@@ -9758,6 +10284,8 @@ func _award_ride(riders_list: Array, sat: float, slot := 0) -> float:
 	# formula (see _award_daily_rep); a ride only records satisfaction.
 	day_sat_sum += sat * float(riders_list.size())
 	day_sat_count += riders_list.size()
+	for p in riders_list:
+		p["rides_today"] = int(p.get("rides_today", 0)) + 1
 	if sat >= 75.0 and riders_list.size() >= 4 and cheer_cooldown <= 0.0:
 		cheer_cooldown = 7.0
 		_play_sfx("cheer", -6.0)
@@ -9787,6 +10315,152 @@ func _award_daily_rep() -> float:
 		_add_rep(gain * float(riders2) / float(total), 1)
 	return gain
 
+# ---------- batch 3 post-ride circulation ----------
+func _circulation_allowed() -> bool:
+	# No re-queueing once the last-hour cutoff has passed: guests already
+	# inside are served through, but circulation must not extend the day.
+	return phase == Phase.OPEN and not closing and day_elapsed < day_length * 0.875
+
+func _queue_entrance(slot: int, priority: bool) -> Vector3:
+	var off := C2_OFFSET if slot == 1 else Vector3.ZERO
+	return (Vector3(12.6, 0, 21.8) if priority else Vector3(10.5, 0, 18.8)) + off
+
+func _promenade_route(from_pos: Vector3, from_slot: int, target_slot: int, priority: bool) -> Array:
+	var entrance := _queue_entrance(target_slot, priority)
+	var lane_z := 21.8 if from_slot == 0 or target_slot == 0 else 1.8
+	return [Vector3(from_pos.x, 0, lane_z), Vector3(entrance.x, 0, lane_z), entrance]
+
+func _plan_after_ride(riders_list: Array, slot: int) -> void:
+	# Decide per group so companions stay together: leave / ride again /
+	# move to the other coaster / stroll the park and then decide.
+	var groups := {}
+	for p in riders_list:
+		var gid := int(p.get("group", 0))
+		if not groups.has(gid):
+			groups[gid] = []
+		groups[gid].append(p)
+	for gid in groups:
+		var members: Array = groups[gid]
+		var plan := "leave"
+		var target := slot
+		if _circulation_allowed() and int(members[0].get("roam_count", 0)) < 2:
+			var reride_f := 0.0
+			var other_f := 0.0
+			var stroll_f := 0.0
+			var sat := 0.0
+			for p in members:
+				reride_f += _personality_factor(p, "reride")
+				other_f += _personality_factor(p, "other")
+				stroll_f += _personality_factor(p, "stroll")
+				sat += float(p.get("last_sat", 70.0))
+			var n := float(maxi(1, members.size()))
+			sat /= n
+			var sat_f := clampf((sat - 35.0) / 55.0, 0.08, 1.25)
+			var weights := {
+				"leave": 0.46 + (0.35 if sat < 50.0 else 0.0),
+				"reride": 0.20 * (reride_f / n) * sat_f
+					/ (1.0 + float(_queue_of(slot).size()) * 0.035),
+				"stroll": 0.22 * (stroll_f / n),
+			}
+			if c_lv[1 - slot] > 0:
+				weights["other"] = 0.18 * (other_f / n) * sat_f \
+					/ (1.0 + float(_queue_of(1 - slot).size()) * 0.035)
+			if int(members[0].get("rides_today", 0)) >= 3:
+				weights["reride"] *= 0.25
+				if weights.has("other"):
+					weights["other"] *= 0.4
+			var total := 0.0
+			for key in weights:
+				total += float(weights[key])
+			var roll := rng.randf() * total
+			for key in weights:
+				roll -= float(weights[key])
+				if roll <= 0.0:
+					plan = key
+					break
+			if plan == "other":
+				target = 1 - slot
+		for p in members:
+			p["after_plan"] = plan
+			p["after_target"] = target
+			p["stroll_then"] = ""
+			if plan == "stroll":
+				var then_roll := rng.randf()
+				p["stroll_then"] = "leave" if then_roll < 0.5 else \
+					("reride" if then_roll < 0.82 or c_lv[1 - slot] <= 0 else "other")
+
+func _after_dest(p: Dictionary) -> String:
+	match str(p.get("after_plan", "leave")):
+		"reride", "other": return "requeue"
+		"stroll": return "stroll"
+	return "gone"
+
+func _join_queue_after_roam(p: Dictionary) -> void:
+	var target := int(p.get("after_target", p.get("coaster", 0)))
+	if not _circulation_allowed() or c_lv[target] <= 0:
+		p["after_plan"] = "leave"
+		p["dest"] = "gone"
+		p["wp"] = [Vector3(10.5, 0, 21.5) if target == 0 else Vector3(40.5, 0, 21.5)]
+		return
+	p["coaster"] = target
+	p["phase"] = "queue"
+	p["dest"] = ""
+	p["wp"] = []
+	p["seat"] = -1
+	p["train"] = 1
+	p["wait_time"] = 0.0
+	p["patience"] = rng.randf_range(150.0, 280.0) \
+		* (1.0 + 0.28 * _staff_power("guide")) * _personality_factor(p, "patience")
+	p["shop_stop"] = false
+	p["shop_done"] = false
+	p["dwell"] = 0.0
+	p["queue_d"] = 0.0
+	p["roam_count"] = int(p.get("roam_count", 0)) + 1
+	p["after_plan"] = ""
+	p["node"].global_position = _queue_entrance(target, bool(p.get("priority", false)))
+	var q := _queue_of(target)
+	if p.get("priority", false):
+		var insert_at := 0
+		while insert_at < q.size() and q[insert_at]["priority"]:
+			insert_at += 1
+		q.insert(insert_at, p)
+	else:
+		q.append(p)
+	day_circulations += 1
+	_update_wait_sign()
+	_update_wait2_sign()
+
+func _finish_stroll(p: Dictionary) -> void:
+	var slot := int(p.get("coaster", 0))
+	var then := str(p.get("stroll_then", "leave"))
+	if then in ["reride", "other"] and _circulation_allowed():
+		p["after_plan"] = then
+		p["after_target"] = slot if then == "reride" else 1 - slot
+		if c_lv[int(p["after_target"])] > 0:
+			p["dest"] = "requeue"
+			p["wp"] = _promenade_route(p["node"].global_position, slot,
+				int(p["after_target"]), bool(p.get("priority", false)))
+			return
+	p["after_plan"] = "leave"
+	p["dest"] = "gone"
+	p["wp"] = [Vector3(10.5, 0, 21.5) if slot == 0 else Vector3(40.5, 0, 21.5)]
+
+func _transfer_group(members: Array, from_slot: int) -> void:
+	# Guests who cannot wait any longer try the other coaster instead of
+	# going home (only when it is actually shorter over there).
+	var target := 1 - from_slot
+	for p in members:
+		_guest_leave(p, from_slot)
+		p["after_plan"] = "other"
+		p["after_target"] = target
+		p["dest"] = "requeue"
+		var wp: Array = p["wp"]
+		wp.append_array(_promenade_route(wp[wp.size() - 1], from_slot, target,
+			bool(p.get("priority", false))))
+		p["wp"] = wp
+	_show_message(_t("%d人のグループが待ちきれず、%sへ移動しました" % [members.size(), c_name[target]],
+		"A group of %d gave up here and moved to %s" % [members.size(), c_name[target]]))
+
 func _exit_waypoints(p: Dictionary) -> Array:
 	var seat: int = p["seat"]
 	var slot: int = int(p.get("coaster", 0))
@@ -9801,8 +10475,18 @@ func _exit_waypoints(p: Dictionary) -> Array:
 		wp.append(Vector3(-13.15, 0.0, 15.8) + off)
 	wp.append(Vector3(-12.8, 0.0, 16.6) + off)
 	wp.append(Vector3(-12.8, 0.0, 19.2) + off)
-	if slot == 1:
-		wp.append(Vector3(40.5, 0.0, 21.5))
+	match str(p.get("after_plan", "leave")):
+		"reride", "other":
+			wp.append_array(_promenade_route(wp[wp.size() - 1], slot,
+				int(p.get("after_target", slot)), bool(p.get("priority", false))))
+		"stroll":
+			for pt in [Vector3(-12.8, 0, 21.8), Vector3(-2.0, 0, 22.6),
+					Vector3(12.0, 0, 22.6), Vector3(18.0, 0, 21.8),
+					Vector3(2.0, 0, 23.2), Vector3(-10.0, 0, 22.2)]:
+				wp.append(pt + off)
+		_:
+			if slot == 1:
+				wp.append(Vector3(40.5, 0.0, 21.5))
 	return wp
 
 # ---------- flow ----------
@@ -9814,7 +10498,9 @@ func _open_gate() -> void:
 		gate_target_alight = 1.0
 		state = State.ALIGHTING
 		if not test_run and not riders.is_empty():
+			_plan_after_ride(riders, 0)
 			var merch := _merch_roll(riders, ride_photo_taken)
+			_maybe_post_ride_reviews(riders, 0)
 			if int(merch[0]) + int(merch[1]) > 0:
 				_show_message(_t("降車中… 物販 +%d コイン（グッズ %d / 写真 %d）" % [
 						int(merch[0]) + int(merch[1]), int(merch[0]), int(merch[1])],
@@ -9836,7 +10522,7 @@ func _open_gate() -> void:
 			p["node"].global_position = Vector3(sx, PLATFORM_Y, -1.85)
 			p["node"].rotation = Vector3(0, PI, 0)
 			p["phase"] = "walk"
-			p["dest"] = "gone"
+			p["dest"] = _after_dest(p)
 			p["wp"] = _exit_waypoints(p)
 		return
 	if state != State.WAIT_GATE:
@@ -10200,7 +10886,9 @@ func _process(delta: float) -> void:
 			_move_passenger(p, delta)
 	_update_guests(delta)
 	_update_day(delta)
+	_update_live_reviews(delta)
 	_update_rain(Time.get_ticks_msec() / 1000.0)
+	_update_snow(Time.get_ticks_msec() / 1000.0)
 	if state == State.BOARDING and _all_seated():
 		state = State.WAIT_CLOSE
 		_show_message(_t("全員乗車しました。ゲートを閉めてください",
@@ -10344,6 +11032,10 @@ func _move_passenger(p: Dictionary, delta: float) -> void:
 			node.rotation.y = PI  # face the train / gate
 		elif p.get("dest", "") == "seat":
 			_seat_passenger(p)
+		elif p.get("dest", "") == "requeue":
+			_join_queue_after_roam(p)
+		elif p.get("dest", "") == "stroll":
+			_finish_stroll(p)
 		else:
 			p["phase"] = "gone"
 			node.visible = false
@@ -10358,6 +11050,8 @@ func _move_passenger(p: Dictionary, delta: float) -> void:
 		return
 	var dir := to.normalized()
 	var step := (2.3 if p.get("dest", "") == "gone" else 1.55) * delta
+	if p.get("dest", "") == "stroll":
+		step *= 0.82  # unhurried park stroll
 	if p.get("priority", false) and p.get("dest", "") == "seat":
 		step *= 1.7
 	if _staff_stars("operator") > 0 and p.get("dest", "") == "seat":
@@ -11763,6 +12457,83 @@ func _setup_shot(n: int) -> void:
 			pitch = -0.03
 			camera.global_position = player_pos + Vector3(0, 1.62, 0)
 			camera.rotation = Vector3(pitch, yaw, 0)
+		68:
+			# batch 3: summer clothing (caps, sunglasses, bright tees)
+			forced_season = "summer"
+			_apply_weather_season()
+			_spawn_burst(18, true)
+			spawned_visitors = 24
+			state = State.WAIT_GATE
+			_update_wait_sign()
+			for i in mini(9, queue.size()):
+				queue[i]["node"].global_position = Vector3(-7.2 + float(i) * 1.8, 0, 18.6)
+				queue[i]["node"].rotation = Vector3.ZERO
+				_pose_neutral(queue[i])
+			camera.global_position = Vector3(0.0, 2.3, 25.5)
+			camera.look_at(Vector3(0.0, 1.0, 18.2))
+		69:
+			# batch 3: winter coats/knit hats + snow scenery and snowfall
+			forced_season = "winter"
+			_apply_weather_season()
+			_spawn_burst(18, true)
+			spawned_visitors = 24
+			state = State.WAIT_GATE
+			_update_wait_sign()
+			_update_snow(3.0)
+			for i in mini(9, queue.size()):
+				queue[i]["node"].global_position = Vector3(-7.2 + float(i) * 1.8, 0, 18.6)
+				queue[i]["node"].rotation = Vector3.ZERO
+				_pose_neutral(queue[i])
+			camera.global_position = Vector3(6.0, 4.6, 29.0)
+			camera.look_at(Vector3(-1.0, 1.2, 13.0))
+		70:
+			# batch 3: post-ride circulation on the promenade
+			_spawn_burst(20, true)
+			spawned_visitors = 30
+			state = State.WAIT_GATE
+			var plans := ["reride", "stroll", "other", "stroll", "reride", "leave"]
+			var pi := 0
+			for g in queue:
+				if pi >= plans.size():
+					break
+				g["after_plan"] = plans[pi]
+				g["after_target"] = 0
+				g["dest"] = _after_dest(g)
+				g["phase"] = "walk"
+				g["node"].global_position = Vector3(-10.0 + float(pi) * 4.2, 0, 21.8)
+				g["node"].rotation = Vector3(0, PI / 2.0, 0)
+				g["wp"] = [Vector3(10.5, 0, 21.8), Vector3(10.5, 0, 18.8)]
+				_pose_walk(g, 0.7 + float(pi) * 1.3)
+				pi += 1
+			_show_message("降車後の回遊：もう一度並ぶ客・園内を歩く客・帰る客")
+			message_timer = 99.0
+			camera.global_position = Vector3(0.0, 3.4, 29.5)
+			camera.look_at(Vector3(0.0, 0.8, 20.5))
+		71:
+			# batch 3: live review chat overlay (transparent, top-right)
+			_spawn_burst(16, true)
+			spawned_visitors = 24
+			state = State.WAIT_GATE
+			var demo := [["thrill", 94.0, "reride"], ["photo", 88.0, "stroll"],
+				["impatient", 52.0, "leave"]]
+			for i in mini(3, queue.size()):
+				queue[i]["personality"] = demo[i][0]
+				queue[i]["last_sat"] = demo[i][1]
+				queue[i]["after_plan"] = demo[i][2]
+				queue[i]["bought_photo"] = i == 1
+				_post_live_review(_ride_review_text(queue[i], 0))
+			camera.global_position = Vector3(15.0, 5.0, 24.0)
+			camera.look_at(Vector3(-2.0, 1.5, 6.0))
+		72:
+			# batch 3: English carved signs (entrance / wait / priority)
+			lang = "en"
+			_refresh_dynamic_signs()
+			_spawn_burst(14, true)
+			spawned_visitors = 20
+			state = State.WAIT_GATE
+			_update_wait_sign()
+			camera.global_position = Vector3(14.5, 3.0, 25.5)
+			camera.look_at(Vector3(10.6, 2.2, 19.2))
 		63:
 			# opening hours with no always-on status bar (objective only)
 			_spawn_burst(18, true)
@@ -12042,6 +12813,105 @@ func _run_autotest(delta: float) -> void:
 					_autotest_fail("touch controls self-test failed")
 					return
 				print("[autotest] touch controls ok (stick / drag look / pedal button)")
+				# batch 3: personality / seasons / circulation / reviews / signs
+				if not (float(PERSONALITIES["impatient"]["patience"])
+						< float(PERSONALITIES["relaxed"]["patience"])
+						and float(PERSONALITIES["shopper"]["goods"])
+						> float(PERSONALITIES["thrill"]["goods"])
+						and float(PERSONALITIES["photo"]["photo"])
+						> float(PERSONALITIES["scared"]["photo"])
+						and float(PERSONALITIES["impatient"]["priority"])
+						> float(PERSONALITIES["relaxed"]["priority"])):
+					_autotest_fail("personality factors not differentiated")
+					return
+				_spawn_burst(8, true)
+				if queue.size() < 6:
+					_autotest_fail("batch3 guest spawn failed queue=%d" % queue.size())
+					return
+				for g in queue:
+					if not PERSONALITIES.has(str(g.get("personality", ""))):
+						_autotest_fail("guest without personality")
+						return
+				forced_season = "winter"
+				_apply_weather_season()
+				var winter_ok: bool = snow_node.visible and snow_ground_root.visible \
+					and queue[0]["season_outfits"][0]["winter"].visible \
+					and not queue[0]["season_outfits"][0]["summer"].visible
+				forced_season = "summer"
+				_apply_weather_season()
+				if not winter_ok or snow_node.visible \
+						or not queue[0]["season_outfits"][0]["summer"].visible:
+					_autotest_fail("seasonal outfit / snow toggle failed")
+					return
+				forced_season = ""
+				_apply_weather_season()
+				phase = Phase.OPEN
+				day_elapsed = 0.0
+				var roamer: Dictionary = queue[0]
+				queue.remove_at(0)
+				roamer["after_plan"] = "reride"
+				roamer["after_target"] = 0
+				roamer["phase"] = "walk"
+				roamer["dest"] = "requeue"
+				_join_queue_after_roam(roamer)
+				var stroller: Dictionary = queue[0]
+				queue.remove_at(0)
+				stroller["after_plan"] = "stroll"
+				stroller["stroll_then"] = "leave"
+				stroller["phase"] = "walk"
+				stroller["dest"] = "stroll"
+				_finish_stroll(stroller)
+				c_lv[1] = 1
+				var mover: Dictionary = queue[0]
+				queue.remove_at(0)
+				_transfer_group([mover], 0)
+				c_lv[1] = 0
+				if not queue.has(roamer) or stroller["dest"] != "gone" \
+						or mover["dest"] != "requeue" or int(mover["after_target"]) != 1:
+					_autotest_fail("circulation join/stroll/transfer failed")
+					return
+				_post_live_review("スリル好き ★★★★★「坂の落ち方が最高！もう一回並ぶ」")
+				if not review_overlay_box.visible or review_overlay_box.get_child_count() < 1:
+					_autotest_fail("review overlay not visible")
+					return
+				_toggle_review_overlay()
+				var review_hidden: bool = not review_overlay_box.visible
+				_toggle_review_overlay()
+				if not review_hidden or not review_overlay_box.visible:
+					_autotest_fail("review overlay toggle failed")
+					return
+				_toggle_lang()
+				var sign_en := false
+				for e in dynamic_signs:
+					for child in e["node"].get_children():
+						var mi := child as MeshInstance3D
+						if mi and mi.mesh is TextMesh and (mi.mesh as TextMesh).text == "ENTRANCE":
+							sign_en = true
+				var panel_en := false
+				for e in panel_sign_labels:
+					if e["label"].text == "Open":
+						panel_en = true
+				if lang != "en" or not sign_en or not panel_en or not wait_sign_text.contains("min"):
+					_autotest_fail("english signs failed sign=%s panel=%s wait=%s" % [
+						str(sign_en), str(panel_en), wait_sign_text])
+					return
+				_toggle_lang()
+				# clean the probe guests back out before the real day starts
+				queue.clear()
+				queue2.clear()
+				for p in passengers:
+					p["phase"] = "gone"
+					p["dest"] = ""
+					p["wp"] = []
+					p["node"].visible = false
+				spawned_visitors = 0
+				day_circulations = 0
+				day_review_posts = 0
+				live_reviews = []
+				phase = Phase.PREOPEN
+				_refresh_review_overlay()
+				print("[autotest] batch3 personality/season/circulation/review/signs ok")
+
 				# mandatory test run: opening before it must be refused
 				_open_park()
 				if phase != Phase.PREOPEN:
@@ -12777,6 +13647,15 @@ func _run_autotest(delta: float) -> void:
 						str(c_goods_item), str(c_goods_price), up_speed_lv, up_training_lv])
 					return
 				print("[autotest] batch2 economy: draft formulas, pace prices, per-coaster goods, save v6 ok")
+				review_overlay_enabled = false
+				_save_game()
+				review_overlay_enabled = true
+				_load_game()
+				if review_overlay_enabled:
+					_autotest_fail("batch3 save v7 review toggle not persisted")
+					return
+				review_overlay_enabled = true
+				print("[autotest] batch3 save v7 ok")
 				# old saves (v1 / v3) must still load with stage-4 defaults
 				var f1 := FileAccess.open(save_path, FileAccess.WRITE)
 				f1.store_string(JSON.stringify({"version": 1, "day": 5, "coins": 1234,
