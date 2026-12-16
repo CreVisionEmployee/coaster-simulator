@@ -97,6 +97,16 @@ func _play_person(p: Dictionary, anim: String, speed := 1.0) -> void:
 		if ap.current_animation != anim:
 			ap.play(anim, 0.18)
 		ap.speed_scale = speed
+	if p.get("clothes_mat") is ShaderMaterial:
+		(p["clothes_mat"] as ShaderMaterial).set_shader_parameter(
+			"pose_y", 0.45 if (anim == "drive" or anim == "pedal") else 0.0)
+	# seasonal accessories are stand-attached; hide them while seated so
+	# scarves/hats do not float above the sitting body
+	if p.get("quat", false) and p.has("season_outfits"):
+		var seated := anim == "drive" or anim == "pedal"
+		for outfit_set in p["season_outfits"]:
+			for key in outfit_set:
+				outfit_set[key].visible = (key == _season()) and not seated
 
 # --chars=quaternius (default, adopted 2026-12-16) | procedural fallback
 var char_mode := "quaternius"
@@ -223,6 +233,7 @@ uniform vec4 skin_col : source_color;
 uniform vec4 shoe_col : source_color;
 uniform float pattern = 0.0;
 uniform float uniform_flag = 0.0;
+uniform float pose_y = 0.0;
 varying vec3 bind_pos;
 vec4 cloth_mask(vec3 p) {
 	float ax = abs(p.x);
@@ -243,13 +254,16 @@ vec4 cloth_mask(vec3 p) {
 }
 void vertex() {
 	bind_pos = VERTEX;
-	vec4 mask = cloth_mask(VERTEX);
+	vec4 mask = cloth_mask(VERTEX + vec3(0.0, pose_y, 0.0));
 	float cloth = max(mask.r, mask.g);
 	VERTEX += NORMAL * (cloth * 0.016 + mask.b * 0.010);
 }
 void fragment() {
 	vec3 base = texture(base_tex, UV).rgb;
-	vec4 mask = cloth_mask(bind_pos);
+	// bind_pos is the SKINNED position: seated, the whole body sits
+	// ~0.55m lower, so height bands must be shifted by pose_y or
+	// heads paint as shirts and torsos as pants (all-blue seated)
+	vec4 mask = cloth_mask(bind_pos + vec3(0.0, pose_y, 0.0));
 	float lum = clamp(dot(base, vec3(0.35, 0.45, 0.20)) * 1.55, 0.45, 1.05);
 	float weave = 0.96 + 0.04 * sin(UV.x * 900.0) * sin(UV.y * 900.0);
 	vec3 col = base * skin_col.rgb;
@@ -281,7 +295,7 @@ void fragment() {
 	shoe_c = mix(vec3(0.82, 0.80, 0.76), shoe_c, step(0.035, bind_pos.y));
 	col = mix(col, shoe_c, mask.b);
 	// trim (collar / hem / cuffs / waistband): darker band; waistband = belt
-	float belt = mask.g * mask.a * step(0.90, bind_pos.y);
+	float belt = mask.g * mask.a * step(0.90, bind_pos.y + pose_y);
 	col = mix(col, col * 0.62, mask.a * max(mask.r, mask.g) * 0.85);
 	col = mix(col, vec3(0.23, 0.16, 0.11), belt * 0.9);
 	float buckle = belt * front * (1.0 - smoothstep(0.03, 0.045, abs(bind_pos.x)));
@@ -390,6 +404,9 @@ func _make_person_quat(shirt: Color, pants: Color, skin: Color,
 				if hm is BaseMaterial3D:
 					var d := (hm as BaseMaterial3D).duplicate() \
 						as BaseMaterial3D
+					# hair meshes carry vivid vertex colours (pink/blue);
+					# ignore them so hair uses the person's hair colour
+					d.vertex_color_use_as_albedo = false
 					d.albedo_color = Color(
 							minf(hair.r * 2.4, 1.2), minf(hair.g * 2.4, 1.2),
 							minf(hair.b * 2.4, 1.2))
@@ -412,7 +429,8 @@ func _make_person_quat(shirt: Color, pants: Color, skin: Color,
 		ap.seek(randf() * 1.5, true)
 	return {"node": root, "stand": stand, "sit": sit, "joints": joints,
 		"anim": ap, "model": model, "quat": true, "staff": is_staff,
-		"hair_nodes": hair_nodes, "lod_far": false, "lod_accum": 0.0}
+		"hair_nodes": hair_nodes, "lod_far": false, "lod_accum": 0.0,
+		"clothes_mat": clothes}
 
 
 const PLATFORM_Y := 3.2  # 2nd-floor station: 3.2m floor, ~2.9m clear below
@@ -5832,7 +5850,7 @@ func _personality_name(g: Dictionary) -> String:
 func _personality_factor(g: Dictionary, key: String) -> float:
 	return float(_personality_of(g).get(key, 1.0))
 
-func _seasonal_outfit(parent: Node, seed_v: int, uniform: bool) -> Dictionary:
+func _seasonal_outfit(parent: Node, seed_v: int, uniform: bool, quat := false) -> Dictionary:
 	# Four merged accessory sets attached to the person's stand/sit nodes.
 	# Keeping this independent of the body model makes it transferable if
 	# the Quaternius prototype is adopted later: attach the same nodes to
@@ -5858,59 +5876,72 @@ func _seasonal_outfit(parent: Node, seed_v: int, uniform: bool) -> Dictionary:
 		match season:
 			"spring":
 				# light cardigan front/sides + pastel scarf
-				boxm(root, Vector3(-0.20, 1.16, 0.205), Vector3(0.20, 0.62, 0.035), main_m)
-				boxm(root, Vector3(0.20, 1.16, 0.205), Vector3(0.20, 0.62, 0.035), main_m)
-				boxm(root, Vector3(0, 1.16, -0.205), Vector3(0.58, 0.62, 0.035), main_m)
-				cylm(root, Vector3(0, 1.52, 0), 0.145, 0.165, 0.10, trim_m, Vector3.ZERO, 14)
-				boxm(root, Vector3(0.13, 1.34, 0.22), Vector3(0.13, 0.28, 0.03), trim_m)
+				if not quat:
+					boxm(root, Vector3(-0.20, 1.16, 0.205), Vector3(0.20, 0.62, 0.035), main_m)
+				if not quat:
+					boxm(root, Vector3(0.20, 1.16, 0.205), Vector3(0.20, 0.62, 0.035), main_m)
+				if not quat:
+					boxm(root, Vector3(0, 1.16, -0.205), Vector3(0.58, 0.62, 0.035), main_m)
+				if not quat:
+					cylm(root, Vector3(0, 1.52, 0), 0.145, 0.165, 0.10, trim_m, Vector3.ZERO, 14)
+				if not quat:
+					boxm(root, Vector3(0.13, 1.34, 0.22), Vector3(0.13, 0.28, 0.03), trim_m)
 			"summer":
 				# bright short-sleeve tee panel, cap and sunglasses
-				boxm(root, Vector3(0, 1.18, 0.205), Vector3(0.56, 0.58, 0.035), main_m)
-				boxm(root, Vector3(0, 1.18, -0.205), Vector3(0.56, 0.58, 0.035), main_m)
+				if not quat:
+					boxm(root, Vector3(0, 1.18, 0.205), Vector3(0.56, 0.58, 0.035), main_m)
+				if not quat:
+					boxm(root, Vector3(0, 1.18, -0.205), Vector3(0.56, 0.58, 0.035), main_m)
 				for sx in [-1.0, 1.0]:
-					cylm(root, Vector3(sx * 0.34, 1.34, 0), 0.105, 0.115, 0.20, main_m,
+					if not quat:
+						cylm(root, Vector3(sx * 0.34, 1.34, 0), 0.105, 0.115, 0.20, main_m,
 						Vector3(0, 0, sx * 0.18), 12)
 				cylm(root, Vector3(0, 1.93, 0), 0.175, 0.195, 0.11, main_m, Vector3.ZERO, 16)
 				boxm(root, Vector3(0, 1.875, 0.25), Vector3(0.30, 0.025, 0.20), main_m)
-				boxm(root, Vector3(0, 1.76, 0.205), Vector3(0.34, 0.075, 0.025), MATS["black"])
+				boxm(root, Vector3(0, 1.72 if quat else 1.76, 0.145 if quat else 0.205), Vector3(0.26 if quat else 0.34, 0.06, 0.025), MATS["black"])
 			"autumn":
 				# long jacket, scarf and sleeve cuffs
-				boxm(root, Vector3(-0.20, 1.10, 0.215), Vector3(0.21, 0.78, 0.04), main_m)
-				boxm(root, Vector3(0.20, 1.10, 0.215), Vector3(0.21, 0.78, 0.04), main_m)
-				boxm(root, Vector3(0, 1.10, -0.215), Vector3(0.60, 0.78, 0.04), main_m)
-				cylm(root, Vector3(0, 1.53, 0), 0.15, 0.17, 0.12, trim_m, Vector3.ZERO, 14)
+				if not quat:
+					boxm(root, Vector3(-0.20, 1.10, 0.215), Vector3(0.21, 0.78, 0.04), main_m)
+				if not quat:
+					boxm(root, Vector3(0.20, 1.10, 0.215), Vector3(0.21, 0.78, 0.04), main_m)
+				if not quat:
+					boxm(root, Vector3(0, 1.10, -0.215), Vector3(0.60, 0.78, 0.04), main_m)
+				cylm(root, Vector3(0, 1.42 if quat else 1.53, 0), 0.105 if quat else 0.15, 0.125 if quat else 0.17, 0.08, main_m if quat else trim_m, Vector3.ZERO, 14)
 				for sx in [-1.0, 1.0]:
-					cylm(root, Vector3(sx * 0.36, 1.08, 0), 0.085, 0.095, 0.34, main_m,
+					if not quat:
+						cylm(root, Vector3(sx * 0.36, 1.08, 0), 0.085, 0.095, 0.34, main_m,
 						Vector3(0, 0, sx * 0.10), 12)
 			"winter":
 				# padded coat, knit hat, scarf and mittens
-				boxm(root, Vector3(0, 1.12, 0.225), Vector3(0.64, 0.82, 0.055), main_m)
-				boxm(root, Vector3(0, 1.12, -0.225), Vector3(0.64, 0.82, 0.055), main_m)
+				if not quat:
+					boxm(root, Vector3(0, 1.12, 0.225), Vector3(0.64, 0.82, 0.055), main_m)
+				if not quat:
+					boxm(root, Vector3(0, 1.12, -0.225), Vector3(0.64, 0.82, 0.055), main_m)
 				for yy in [0.88, 1.12, 1.36]:
-					boxm(root, Vector3(0, yy, 0.258), Vector3(0.60, 0.035, 0.018), trim_m)
-				cylm(root, Vector3(0, 1.54, 0), 0.16, 0.185, 0.16, trim_m, Vector3.ZERO, 14)
-				boxm(root, Vector3(0.14, 1.32, 0.27), Vector3(0.15, 0.34, 0.035), trim_m)
+					if not quat:
+						boxm(root, Vector3(0, yy, 0.258), Vector3(0.60, 0.035, 0.018), trim_m)
+				cylm(root, Vector3(0, 1.42 if quat else 1.54, 0), 0.11 if quat else 0.16, 0.13 if quat else 0.185, 0.11, main_m if quat else trim_m, Vector3.ZERO, 14)
+				if not quat:
+					boxm(root, Vector3(0.14, 1.32, 0.27), Vector3(0.15, 0.34, 0.035), trim_m)
 				cylm(root, Vector3(0, 1.94, 0), 0.185, 0.205, 0.16, main_m, Vector3.ZERO, 16)
 				spherem(root, Vector3(0, 2.06, 0), 0.075, trim_m)
 				for sx in [-1.0, 1.0]:
-					cylm(root, Vector3(sx * 0.37, 1.10, 0), 0.095, 0.105, 0.38, main_m,
+					if not quat:
+						cylm(root, Vector3(sx * 0.37, 1.10, 0), 0.095, 0.105, 0.38, main_m,
 						Vector3(0, 0, sx * 0.10), 12)
-					spherem(root, Vector3(sx * 0.40, 0.86, 0.02), 0.085, trim_m)
+					if not quat:
+						spherem(root, Vector3(sx * 0.40, 0.86, 0.02), 0.085, trim_m)
 		root.visible = season == _season()
 		_merge_subtree(root)
 		out[season] = root
 	return out
 
 func _attach_seasonal_outfit(person: Dictionary, seed_v: int, uniform := false) -> void:
-	var sets: Array = [_seasonal_outfit(person["stand"], seed_v, uniform)]
-	if person.get("quat", false):
-		# Quaternius torso is narrower than the accessory panels were
-		# drawn for; pull the seasonal sets in so coats/hats sit on the
-		# body instead of floating as slabs (verified in winter shot).
-		for season_key in sets[0]:
-			var outfit_root: Node3D = sets[0][season_key]
-			outfit_root.scale = Vector3(0.68, 0.92, 0.62)
-			outfit_root.position.y = -0.015
+	var sets: Array = [_seasonal_outfit(person["stand"], seed_v, uniform, person.get("quat", false))]
+	# Quaternius people already wear proper clothes (prototype shader);
+	# seasonal sets are accessories only (scarf/hat/sunglasses) so the
+	# body is never covered by flat torso panels.
 	# Procedural fallback has a separate seated body 0.82m lower.
 	if person.has("sit") and person["sit"].get_child_count() > 0:
 		var sit_set := _seasonal_outfit(person["sit"], seed_v, uniform)
@@ -5951,7 +5982,7 @@ func _obtain_guest() -> Dictionary:
 		Color(0.90, 0.76, 0.38), Color(0.58, 0.50, 0.76), Color(0.36, 0.68, 0.66), Color(0.92, 0.90, 0.86),
 		Color(0.74, 0.30, 0.28), Color(0.30, 0.42, 0.62), Color(0.88, 0.62, 0.72), Color(0.42, 0.58, 0.34)]
 	var pants := [Color(0.32, 0.38, 0.54), Color(0.42, 0.40, 0.38), Color(0.48, 0.52, 0.42), Color(0.56, 0.44, 0.34),
-		Color(0.34, 0.42, 0.60), Color(0.28, 0.28, 0.30), Color(0.60, 0.54, 0.44), Color(0.42, 0.50, 0.64)]
+		Color(0.62, 0.58, 0.50), Color(0.28, 0.28, 0.30), Color(0.60, 0.54, 0.44), Color(0.50, 0.36, 0.28)]
 	var skins := [Color(0.94, 0.74, 0.58), Color(0.86, 0.62, 0.46), Color(0.97, 0.80, 0.66), Color(0.72, 0.50, 0.36)]
 	var hairs := [Color(0.14, 0.11, 0.09), Color(0.32, 0.20, 0.11), Color(0.07, 0.07, 0.09), Color(0.50, 0.34, 0.18)]
 	# age mix: child / adult / senior (height + grey hair for seniors)
@@ -14557,6 +14588,50 @@ func _setup_shot(n: int) -> void:
 				_pose_neutral(queue[i])
 			camera.global_position = Vector3(0.0, 2.4, 25.5)
 			camera.look_at(Vector3(0.0, 1.0, 18.2))
+		84:
+			# Quaternius fixed: close lineup guests + staff facing camera
+			_debug_add_staff("佐藤 葵", 2, "operator")
+			_debug_add_staff("鈴木 健", 3, "guide")
+			_rebuild_staff_visuals()
+			_spawn_burst(10, true)
+			spawned_visitors = 14
+			state = State.WAIT_GATE
+			_snap_queue_to_rows(0)
+			for i in mini(6, queue.size()):
+				queue[i]["node"].global_position = Vector3(-3.5 + float(i) * 1.4, PLATFORM_Y, 10.5)
+				queue[i]["node"].rotation = Vector3.ZERO
+				_pose_neutral(queue[i])
+			camera.global_position = Vector3(0.0, PLATFORM_Y + 1.6, 14.8)
+			camera.look_at(Vector3(0.0, PLATFORM_Y + 0.95, 10.5))
+		85:
+			# Quaternius fixed: close gate front, two per car
+			_spawn_burst(8, true)
+			_auto_guide_batch(0)
+			state = State.WAIT_GATE
+			for g in _staged_guests(0):
+				for wp in g["wp"]:
+					g["node"].global_position = wp
+				g["node"].rotation = Vector3(0, PI, 0)
+				_pose_neutral(g)
+			camera.global_position = Vector3(3.2, PLATFORM_Y + 1.8, 7.2)
+			camera.look_at(Vector3(-1.2, PLATFORM_Y + 0.9, 2.6))
+		86:
+			# Quaternius fixed: close seated with lap bar
+			_setup_seated(true)
+			state = State.READY
+			camera.global_position = Vector3(2.6, PLATFORM_Y + 1.55, -3.6)
+			camera.look_at(Vector3(-0.4, PLATFORM_Y + 0.75, 0.2))
+		87:
+			# Quaternius fixed: whole station
+			_debug_add_staff("佐藤 葵", 2, "operator")
+			_debug_add_staff("鈴木 健", 3, "guide")
+			_rebuild_staff_visuals()
+			_spawn_burst(18, true)
+			spawned_visitors = 24
+			state = State.WAIT_GATE
+			_snap_queue_to_rows(0)
+			camera.global_position = Vector3(16.5, 6.0, 24.0)
+			camera.look_at(Vector3(-2.0, 1.4, 6.0))
 		63:
 			# opening hours with no always-on status bar (objective only)
 			_spawn_burst(18, true)
