@@ -190,7 +190,7 @@ jobs:
           (cd artifacts/mochi-coaster-web && zip -q -r "$GITHUB_WORKSPACE/release-assets/MochiCoasterOperator-web.zip" .)
           ls -lh release-assets
 
-      - name: Create or Update Pre-release
+      - name: Create or Update Release
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^beta[[:alnum:]._-]*$ ]] || { echo "Invalid beta tag"; exit 1; }
@@ -203,10 +203,8 @@ jobs:
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
           
           cat > release-notes.md <<EOF
-          ## 変更点
-          - 仕様全部取り込み（1日サイクル、コイン経済・料金、評判の積み上げとレベル解放、アップグレード、スタッフ、装飾配置、2台目コースター、物販・優先パス、天気・季節、セーブ、音・BGMなど）
-          - Web版修正（3D描画、ダウンロード進捗、起動まわり）
-          - タッチ操作（左スティック＋画面ボタン、Web版のみ）
+          ## [変更点](https://github.com/CreVisionEmployee/coaster-simulator/compare/${RELEASE_TAG})
+          
           
           ## 対応機種・ダウンロード
           
@@ -226,7 +224,6 @@ jobs:
             gh release edit "$RELEASE_TAG" --notes-file release-notes.md
           else
             gh release create "$RELEASE_TAG" release-assets/* \
-              --prerelease \
               --title "$RELEASE_TAG" \
               --target "$GITHUB_SHA" \
               --notes-file release-notes.md
