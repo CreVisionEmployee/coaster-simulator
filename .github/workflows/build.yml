@@ -200,10 +200,11 @@ jobs:
               echo "Existing tag points to $TAG_SHA, not built commit $GITHUB_SHA"; exit 1
             fi
           fi
+          OLD_TAG="$(gh api "repos/$GH_REPO/tags?per_page=100" --jq "[.[] | select(.name != \"$RELEASE_TAG\")][0].name // empty")"
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
           
           cat > release-notes.md <<EOF
-          ## [変更点](https://github.com/CreVisionEmployee/coaster-simulator/compare/${RELEASE_TAG})
+          ## [変更点](https://github.com/CreVisionEmployee/coaster-simulator/compare/${OLD_TAG}...${RELEASE_TAG})
           
           
           ## 対応機種・ダウンロード
