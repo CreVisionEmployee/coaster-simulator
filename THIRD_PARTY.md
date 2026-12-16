@@ -7,17 +7,19 @@ recorded here for traceability. License texts: `third_party/licenses/`.
 
 | Asset | Author | Source | License | Commercial | Credit | Acquired | Use / modification |
 |---|---|---|---|---|---|---|---|
-| Mini Characters | Kenney | https://kenney.nl/assets/mini-characters | CC0 1.0 | yes | not required | 2026-12-15 | Guests/staff/avatar models + walk/idle/sit/drive animations; scaled, variant-selected |
 | Coaster Kit | Kenney | https://kenney.nl/assets/coaster-kit | CC0 1.0 | yes | not required | 2026-12-15 | Bench, queue/station props, wooden train reference parts; scaled/recoloured |
 | Nature Kit | Kenney | https://kenney.nl/assets/nature-kit | CC0 1.0 | yes | not required | 2026-12-15 | Trees, bushes, rocks, grass, flowers; instanced/scattered |
 | Fantasy Town Kit | Kenney | https://kenney.nl/assets/fantasy-town-kit | CC0 1.0 | yes | not required | 2026-12-15 | Lanterns, stone pillars, banners, trees, rocks |
 | Survival Kit | Kenney | https://kenney.nl/assets/survival-kit | CC0 1.0 | yes | not required | 2026-12-15 | Barrels, signposts, rocks, trees |
 | Castle Kit | Kenney | https://kenney.nl/assets/castle-kit | CC0 1.0 | yes | not required | 2026-12-15 | Stone pillars, rocks, trees, banners |
+| Universal Base Characters [Standard] | Quaternius | https://quaternius.com/packs/universalbasecharacters.html | CC0 1.0 | yes | not required | 2026-12-16 | Guests/staff/avatar bodies + hairstyles; slim-scaled, clothed via custom shader/textures, hair merged onto body skeleton, ~+11% size |
+| Universal Animation Library [Standard] | Quaternius | https://quaternius.com/packs/universalanimationlibrary.html | CC0 1.0 | yes | not required | 2026-12-16 | Walk/idle/sitting/driving clips only (GLB pruned 6.67MB -> 1.22MB); retargeted to body skeleton |
 | Noto Sans/Serif CJK JP (subset) | Google / Adobe | system fonts | SIL OFL 1.1 | yes | see LICENSE-OFL.txt | earlier | UI + carved signage fonts, subsetted |
 
 Excluded candidates: Mixamo (not CC0/OSS, terms restrict redistribution),
-Quaternius Universal Base Characters (CC0 verified, but download is
-itch-gated and models are ~13.7k tris vs Kenney ~2 meshes/person; kept as
-future candidate), MakeHuman/MPFB (asset license varies per asset),
+MakeHuman/MPFB (asset license varies per asset),
 third-party GitHub mirrors of Kenney packs (provenance not official;
 official kenney.nl downloads used instead), paid packs (not purchased).
+
+Removed 2026-12-16: Kenney Mini Characters (replaced by Quaternius people;
+procedural fallback remains in code, so the 3.5MB of models were deleted).

@@ -20,6 +20,11 @@ extends Node3D
 # Stage 4: synthesised sound effects + three rotating BGM tracks (all
 # generated in code, no samples), a first-day tutorial, statistics /
 # records saved per day, volume / mute, and Japanese / English UI text.
+# Batch 4: parts/point custom editor for both coasters, wood/steel
+# materials, construction-cost formula, placeable gimmicks with real
+# inversion (parallel-transport track frames), real test runs, custom
+# removal refunds, terrain editing, Quaternius people (CC0) with merged
+# hair skeleton + animation LOD, and sign text fitted inside its board.
 # Touch controls (Web build only; native Windows/Linux builds never show
 # them): left virtual stick to move (tilt = speed, deep = dash), drag on
 # the right side of the screen to look (no right stick), and on-screen
@@ -27,22 +32,6 @@ extends Node3D
 # mobile browsers, or after the first touch; keyboard + mouse play is
 # unchanged. --touch / --shot=30 are developer overrides for screenshots.
 
-const KENNEY_CHARS := [
-	"res://assets/kenney/mini-characters/character-male-a.glb",
-	"res://assets/kenney/mini-characters/character-male-b.glb",
-	"res://assets/kenney/mini-characters/character-male-c.glb",
-	"res://assets/kenney/mini-characters/character-male-d.glb",
-	"res://assets/kenney/mini-characters/character-male-e.glb",
-	"res://assets/kenney/mini-characters/character-male-f.glb",
-	"res://assets/kenney/mini-characters/character-male-g.glb",
-	"res://assets/kenney/mini-characters/character-female-a.glb",
-	"res://assets/kenney/mini-characters/character-female-b.glb",
-	"res://assets/kenney/mini-characters/character-female-c.glb",
-	"res://assets/kenney/mini-characters/character-female-d.glb",
-	"res://assets/kenney/mini-characters/character-female-e.glb",
-	"res://assets/kenney/mini-characters/character-female-f.glb",
-	"res://assets/kenney/mini-characters/character-worker.glb",
-]
 var _kenney_char_scenes: Array = []
 var _kenney_scenes := {}
 
@@ -108,6 +97,323 @@ func _play_person(p: Dictionary, anim: String, speed := 1.0) -> void:
 		if ap.current_animation != anim:
 			ap.play(anim, 0.18)
 		ap.speed_scale = speed
+
+# --chars=quaternius (default, adopted 2026-12-16) | procedural fallback
+var char_mode := "quaternius"
+var _quat_lib: AnimationLibrary = null
+var _quat_shader: Shader = null
+const QUAT_BONE_MAP := {
+	"pelvis": "DEF-hips", "spine_01": "DEF-spine.001",
+	"spine_02": "DEF-spine.002", "spine_03": "DEF-spine.003",
+	"neck_01": "DEF-neck", "Head": "DEF-head",
+	"clavicle_l": "DEF-shoulder.L", "upperarm_l": "DEF-upper_arm.L",
+	"lowerarm_l": "DEF-forearm.L", "hand_l": "DEF-hand.L",
+	"clavicle_r": "DEF-shoulder.R", "upperarm_r": "DEF-upper_arm.R",
+	"lowerarm_r": "DEF-forearm.R", "hand_r": "DEF-hand.R",
+	"thigh_l": "DEF-thigh.L", "calf_l": "DEF-shin.L",
+	"foot_l": "DEF-foot.L", "ball_l": "DEF-toe.L",
+	"thigh_r": "DEF-thigh.R", "calf_r": "DEF-shin.R",
+	"foot_r": "DEF-foot.R", "ball_r": "DEF-toe.R",
+	"index_01_l": "DEF-f_index.01.L", "index_02_l": "DEF-f_index.02.L",
+	"index_03_l": "DEF-f_index.03.L",
+	"middle_01_l": "DEF-f_middle.01.L", "middle_02_l": "DEF-f_middle.02.L",
+	"middle_03_l": "DEF-f_middle.03.L",
+	"pinky_01_l": "DEF-f_pinky.01.L", "pinky_02_l": "DEF-f_pinky.02.L",
+	"pinky_03_l": "DEF-f_pinky.03.L",
+	"ring_01_l": "DEF-f_ring.01.L", "ring_02_l": "DEF-f_ring.02.L",
+	"ring_03_l": "DEF-f_ring.03.L",
+	"thumb_01_l": "DEF-thumb.01.L", "thumb_02_l": "DEF-thumb.02.L",
+	"thumb_03_l": "DEF-thumb.03.L",
+	"index_01_r": "DEF-f_index.01.R", "index_02_r": "DEF-f_index.02.R",
+	"index_03_r": "DEF-f_index.03.R",
+	"middle_01_r": "DEF-f_middle.01.R", "middle_02_r": "DEF-f_middle.02.R",
+	"middle_03_r": "DEF-f_middle.03.R",
+	"pinky_01_r": "DEF-f_pinky.01.R", "pinky_02_r": "DEF-f_pinky.02.R",
+	"pinky_03_r": "DEF-f_pinky.03.R",
+	"ring_01_r": "DEF-f_ring.01.R", "ring_02_r": "DEF-f_ring.02.R",
+	"ring_03_r": "DEF-f_ring.03.R",
+	"thumb_01_r": "DEF-thumb.01.R", "thumb_02_r": "DEF-thumb.02.R",
+	"thumb_03_r": "DEF-thumb.03.R",
+}
+const QUAT_HAIR := {
+	"male": ["Hair_SimpleParted", "Hair_Buzzed", "Hair_Beard", "Hair_SimpleParted"],
+	"female": ["Hair_Long", "Hair_Buns", "Hair_BuzzedFemale", "Hair_Long"],
+}
+
+func _quat_library() -> AnimationLibrary:
+	if _quat_lib:
+		return _quat_lib
+	var sc: PackedScene = load("res://assets/quaternius/anim/ual_standard.glb")
+	if sc == null:
+		return null
+	var inst := sc.instantiate()
+	var ap := _find_anim(inst)
+	if ap == null:
+		inst.free()
+		return null
+	_quat_lib = AnimationLibrary.new()
+	# the shipped GLB is pruned to these four clips (46 -> 4); Godot may
+	# expose them with or without the _Loop suffix depending on import.
+	for pair in [["Walk_Loop", "walk"], ["Walk", "walk"],
+			["Idle_Loop", "idle"], ["Idle", "idle"],
+			["Sitting_Idle_Loop", "drive"], ["Sitting_Idle", "drive"],
+			["Driving_Loop", "pedal"], ["Driving", "pedal"]]:
+		if _quat_lib.has_animation(pair[1]) or not ap.has_animation(pair[0]):
+			continue
+		var a: Animation = ap.get_animation(pair[0]).duplicate()
+		a.loop_mode = Animation.LOOP_LINEAR
+		for t in a.get_track_count():
+			var path := String(a.track_get_path(t))
+			path = path.replace("Rig/Skeleton3D", "Armature/Skeleton3D")
+			a.track_set_path(t, NodePath(path))
+		_quat_lib.add_animation(pair[1], a)
+	inst.free()
+	return _quat_lib
+
+func _find_skeleton(n: Node) -> Skeleton3D:
+	if n is Skeleton3D:
+		return n
+	for c in n.get_children():
+		var r := _find_skeleton(c)
+		if r:
+			return r
+	return null
+
+func _quat_setup_model(model: Node3D) -> AnimationPlayer:
+	var sk := _find_skeleton(model)
+	if sk:
+		for i in sk.get_bone_count():
+			var bn := sk.get_bone_name(i)
+			if QUAT_BONE_MAP.has(bn):
+				sk.set_bone_name(i, QUAT_BONE_MAP[bn])
+	# named skin binds must follow the bone rename
+	var stack: Array = [model]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			if mi.skin:
+				var skn: Skin = mi.skin.duplicate()
+				for bi in skn.get_bind_count():
+					var bind_name := String(skn.get_bind_name(bi))
+					if QUAT_BONE_MAP.has(bind_name):
+						skn.set_bind_name(bi, QUAT_BONE_MAP[bind_name])
+				mi.skin = skn
+		for c in n.get_children():
+			stack.append(c)
+	var ap := AnimationPlayer.new()
+	var lib := _quat_library()
+	if lib:
+		ap.add_animation_library("", lib)
+	model.add_child(ap)
+	return ap
+
+func _quat_clothes_material(sex: String, shirt: Color, pants: Color,
+		skin: Color, style: int, is_staff: bool) -> ShaderMaterial:
+	if _quat_shader == null:
+		_quat_shader = Shader.new()
+		_quat_shader.code = """
+shader_type spatial;
+render_mode diffuse_lambert, specular_schlick_ggx;
+uniform sampler2D base_tex : source_color, filter_linear_mipmap;
+uniform sampler2D mask_tex : filter_linear_mipmap;
+uniform vec4 shirt_col : source_color;
+uniform vec4 pants_col : source_color;
+uniform vec4 skin_col : source_color;
+uniform vec4 shoe_col : source_color;
+uniform float pattern = 0.0;
+uniform float uniform_flag = 0.0;
+varying vec3 bind_pos;
+vec4 cloth_mask(vec3 p) {
+	float ax = abs(p.x);
+	float shoes = 1.0 - smoothstep(0.115, 0.14, p.y);
+	float pants = smoothstep(0.12, 0.15, p.y)
+		* (1.0 - smoothstep(0.99, 1.02, p.y))
+		* (1.0 - smoothstep(0.27, 0.31, ax));
+	float shirt = smoothstep(0.985, 1.01, p.y)
+		* (1.0 - smoothstep(1.45, 1.48, p.y))
+		* (1.0 - smoothstep(0.56, 0.61, ax));
+	shirt *= 1.0 - (1.0 - smoothstep(0.07, 0.10, ax))
+		* smoothstep(1.40, 1.44, p.y);
+	float trim = shirt * max(1.0 - smoothstep(1.03, 1.06, p.y),
+		max(smoothstep(1.415, 1.44, p.y), smoothstep(0.49, 0.54, ax)));
+	trim = max(trim, pants * max(smoothstep(0.945, 0.975, p.y),
+		1.0 - smoothstep(0.18, 0.21, p.y)));
+	return vec4(shirt, pants, shoes, trim);
+}
+void vertex() {
+	bind_pos = VERTEX;
+	vec4 mask = cloth_mask(VERTEX);
+	float cloth = max(mask.r, mask.g);
+	VERTEX += NORMAL * (cloth * 0.016 + mask.b * 0.010);
+}
+void fragment() {
+	vec3 base = texture(base_tex, UV).rgb;
+	vec4 mask = cloth_mask(bind_pos);
+	float lum = clamp(dot(base, vec3(0.35, 0.45, 0.20)) * 1.55, 0.45, 1.05);
+	float weave = 0.96 + 0.04 * sin(UV.x * 900.0) * sin(UV.y * 900.0);
+	vec3 col = base * skin_col.rgb;
+	// shirt: fabric shading + per-person pattern (plain / stripes / check)
+	vec3 shirt_c = shirt_col.rgb * (0.72 + 0.28 * lum) * weave;
+	if (pattern > 1.5) {
+		float stripe = step(0.5, fract(bind_pos.y * 9.0));
+		shirt_c = mix(shirt_c, shirt_c * 0.72 + vec3(0.10), stripe * 0.55);
+	} else if (pattern > 0.5) {
+		float check = step(0.5, fract(bind_pos.y * 7.0)) *
+			step(0.5, fract((bind_pos.x + bind_pos.z) * 7.0));
+		shirt_c *= 1.0 - check * 0.22;
+	}
+	// uniform: front placket + chest pocket
+	float front = step(0.10, bind_pos.z);
+	float placket = front * (1.0 - smoothstep(0.008, 0.016, abs(bind_pos.x)))
+		* step(1.04, bind_pos.y) * step(bind_pos.y, 1.44);
+	shirt_c *= 1.0 - placket * uniform_flag * 0.35;
+	float pocket = front * step(0.06, bind_pos.x) * step(bind_pos.x, 0.15)
+		* step(1.24, bind_pos.y) * step(bind_pos.y, 1.34);
+	shirt_c *= 1.0 - pocket * uniform_flag * 0.18;
+	col = mix(col, shirt_c, mask.r);
+	// pants: denim-like weave, front crease shading
+	vec3 pants_c = pants_col.rgb * (0.70 + 0.30 * lum) * weave;
+	pants_c *= 0.94 + 0.06 * sin(UV.x * 500.0 + UV.y * 500.0);
+	col = mix(col, pants_c, mask.g);
+	// shoes: coloured upper, pale sole
+	vec3 shoe_c = shoe_col.rgb * (0.65 + 0.35 * lum);
+	shoe_c = mix(vec3(0.82, 0.80, 0.76), shoe_c, step(0.035, bind_pos.y));
+	col = mix(col, shoe_c, mask.b);
+	// trim (collar / hem / cuffs / waistband): darker band; waistband = belt
+	float belt = mask.g * mask.a * step(0.90, bind_pos.y);
+	col = mix(col, col * 0.62, mask.a * max(mask.r, mask.g) * 0.85);
+	col = mix(col, vec3(0.23, 0.16, 0.11), belt * 0.9);
+	float buckle = belt * front * (1.0 - smoothstep(0.03, 0.045, abs(bind_pos.x)));
+	col = mix(col, vec3(0.75, 0.62, 0.30), buckle);
+	ALBEDO = col;
+	ROUGHNESS = 0.88;
+	SPECULAR = 0.18;
+}
+"""
+	var m := ShaderMaterial.new()
+	m.shader = _quat_shader
+	var base_name := "T_Superhero_Male_Dark.png" if sex == "male" \
+		else "T_Superhero_Female_Dark_BaseColor.png"
+	m.set_shader_parameter("base_tex",
+		load("res://assets/quaternius/textures/" + base_name))
+	m.set_shader_parameter("mask_tex",
+		load("res://assets/quaternius/textures/mask_" + sex + ".png"))
+	m.set_shader_parameter("shirt_col", shirt)
+	m.set_shader_parameter("pants_col", pants)
+	m.set_shader_parameter("skin_col",
+		Color(minf(skin.r / 0.92, 1.15), minf(skin.g / 0.70, 1.15),
+			minf(skin.b / 0.56, 1.15)))
+	var shoe_cols := [Color(0.85, 0.83, 0.80), Color(0.25, 0.25, 0.28),
+		Color(0.62, 0.30, 0.24), Color(0.30, 0.42, 0.66),
+		Color(0.42, 0.34, 0.26)]
+	m.set_shader_parameter("shoe_col",
+		Color(0.22, 0.20, 0.20) if is_staff
+		else shoe_cols[absi(style * 3 + 1) % shoe_cols.size()])
+	m.set_shader_parameter("pattern",
+		0.0 if is_staff else float(absi(style) % 3))
+	m.set_shader_parameter("uniform_flag", 1.0 if is_staff else 0.0)
+	return m
+
+func _make_person_quat(shirt: Color, pants: Color, skin: Color,
+		hair: Color, style: int, hscale: float) -> Dictionary:
+	var is_staff := shirt.is_equal_approx(Color(0.20, 0.58, 0.55)) \
+		or shirt.is_equal_approx(Color(0.22, 0.64, 0.60))
+	var female := (style * 3 + int(shirt.r * 10.0) + int(pants.b * 10.0)) % 2 == 0
+	var sex := "female" if female else "male"
+	var sc: PackedScene = load("res://assets/quaternius/" + sex + ".gltf")
+	if sc == null:
+		return {}
+	var root := Node3D.new()
+	root.scale = Vector3.ONE * hscale * 1.08
+	var stand := Node3D.new()
+	root.add_child(stand)
+	var shadow_mat := _pmat(Color(0.05, 0.07, 0.05, 0.42), 1.0)
+	shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var disc := cylm(stand, Vector3(0.06, 0.02, 0.04), 0.34, 0.34, 0.015,
+		shadow_mat, Vector3.ZERO, 20)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var model: Node3D = sc.instantiate()
+	# free Standard pack ships Superhero proportions only; slim them toward
+	# Regular (the paid Source pack has true Regular/Teen bodies)
+	model.scale = Vector3(0.88, 0.99, 0.90)
+	stand.add_child(model)
+	var ap := _quat_setup_model(model)
+	# clothes painted via UV mask shader; hair/eyes keep their materials
+	var clothes := _quat_clothes_material(sex, shirt, pants, skin, style, is_staff)
+	var stack: Array = [model]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			if mi.mesh and mi.mesh.get_surface_count() > 0:
+				var mat := mi.mesh.surface_get_material(0)
+				if mat and String(mat.resource_name).begins_with("MI_Superhero"):
+					mi.set_surface_override_material(0, clothes)
+		for c in n.get_children():
+			stack.append(c)
+	# hairstyle: merge the hair mesh onto the BODY skeleton (same bone
+	# order/names), so one AnimationPlayer drives body + hair and there
+	# is no second skeleton to keep in sync.
+	var hair_nodes: Array = []
+	var hair_names: Array = QUAT_HAIR[sex]
+	var hair_name: String = hair_names[absi(style) % hair_names.size()]
+	var hsc: PackedScene = load(
+		"res://assets/quaternius/hair/" + hair_name + ".gltf")
+	var body_skel := _find_skeleton(model)
+	if hsc and body_skel:
+		var hmodel: Node3D = hsc.instantiate()
+		var hstack: Array = [hmodel]
+		var hmeshes: Array = []
+		while not hstack.is_empty():
+			var hn: Node = hstack.pop_back()
+			if hn is MeshInstance3D:
+				hmeshes.append(hn)
+			for c in hn.get_children():
+				hstack.append(c)
+		for hmi_v in hmeshes:
+			var hmi := hmi_v as MeshInstance3D
+			if hmi.get_parent():
+				hmi.get_parent().remove_child(hmi)
+			# rename skin binds to the animation bone names, then bind to
+			# the body skeleton (identical rig, verified joint order)
+			if hmi.skin:
+				var hskin: Skin = hmi.skin.duplicate()
+				for bi in hskin.get_bind_count():
+					var bn2 := String(hskin.get_bind_name(bi))
+					if QUAT_BONE_MAP.has(bn2):
+						hskin.set_bind_name(bi, QUAT_BONE_MAP[bn2])
+				hmi.skin = hskin
+			if hmi.mesh and hmi.mesh.get_surface_count() > 0:
+				var hm := hmi.mesh.surface_get_material(0)
+				if hm is BaseMaterial3D:
+					var d := (hm as BaseMaterial3D).duplicate() \
+						as BaseMaterial3D
+					d.albedo_color = Color(
+							minf(hair.r * 2.4, 1.2), minf(hair.g * 2.4, 1.2),
+							minf(hair.b * 2.4, 1.2))
+					hmi.set_surface_override_material(0, d)
+			hmi.transform = Transform3D.IDENTITY
+			hmi.owner = null
+			body_skel.get_parent().add_child(hmi)
+			hmi.skeleton = hmi.get_path_to(body_skel)
+			hair_nodes.append(hmi)
+		hmodel.free()
+	var sit := Node3D.new()
+	sit.visible = false
+	root.add_child(sit)
+	var joints := {}
+	for jn in ["sh_l", "el_l", "sh_r", "el_r", "hip_l", "knee_l",
+			"ankle_l", "hip_r", "knee_r", "ankle_r"]:
+		joints[jn] = Node3D.new()
+	if ap.has_animation("idle"):
+		ap.play("idle")
+		ap.seek(randf() * 1.5, true)
+	return {"node": root, "stand": stand, "sit": sit, "joints": joints,
+		"anim": ap, "model": model, "quat": true, "staff": is_staff,
+		"hair_nodes": hair_nodes, "lod_far": false, "lod_accum": 0.0}
+
 
 const PLATFORM_Y := 3.2  # 2nd-floor station: 3.2m floor, ~2.9m clear below
 # Six car slots are always built; without the extra-car upgrade the outer
@@ -411,6 +717,532 @@ var editor_sel := 3
 var editor_markers: Node3D
 var editor_test_text := ""
 var wait_sign_text := ""
+# ----- batch 4: custom editor / materials / gimmicks / terrain -----
+# Gimmick catalogue from files/numbers-and-gimmicks-draft.md (fees and
+# unlock Lv are the draft values; construction cost multiplies the
+# whole base by the pace multiplier, like every major purchase).
+const GIMMICK_DEFS := [
+	{"id": "airtime", "ja": "エアタイムヒル", "en": "Airtime hill", "lv": 1, "fee": 800, "kind": "hill"},
+	{"id": "helix", "ja": "ヘリックス", "en": "Helix", "lv": 1, "fee": 1500, "kind": "helix"},
+	{"id": "overbank", "ja": "オーバーバンクドターン", "en": "Overbanked turn", "lv": 1, "fee": 1200, "kind": "overbank"},
+	{"id": "tunnel", "ja": "トンネル", "en": "Tunnel", "lv": 1, "fee": 2000, "kind": "tunnel"},
+	{"id": "loop", "ja": "バーティカルループ", "en": "Vertical loop", "lv": 2, "fee": 3000, "kind": "loop"},
+	{"id": "corkscrew", "ja": "コークスクリュー", "en": "Corkscrew", "lv": 2, "fee": 2500, "kind": "corkscrew"},
+	{"id": "zero_g", "ja": "ゼロGロール", "en": "Zero-G roll", "lv": 3, "fee": 3500, "kind": "roll", "steel": true},
+	{"id": "heartline", "ja": "ハートラインロール", "en": "Heartline roll", "lv": 3, "fee": 3000, "kind": "roll", "steel": true},
+	{"id": "immelmann", "ja": "インメルマン", "en": "Immelmann", "lv": 4, "fee": 4000, "kind": "immelmann", "steel": true},
+	{"id": "dive_loop", "ja": "ダイブループ", "en": "Dive loop", "lv": 4, "fee": 4000, "kind": "dive_loop", "steel": true},
+	{"id": "cobra", "ja": "コブラロール", "en": "Cobra roll", "lv": 5, "fee": 8000, "kind": "cobra", "steel": true},
+	{"id": "batwing", "ja": "バットウィング", "en": "Batwing", "lv": 5, "fee": 8000, "kind": "cobra", "steel": true},
+	{"id": "stall", "ja": "ゼロGストール", "en": "Zero-G stall", "lv": 6, "fee": 5000, "kind": "stall", "steel": true},
+	{"id": "cutback", "ja": "カットバック", "en": "Cutback", "lv": 6, "fee": 3500, "kind": "cutback", "steel": true},
+	{"id": "lsm", "ja": "LSMランチ", "en": "LSM launch", "lv": 7, "fee": 12000, "kind": "launch", "steel": true, "speed": 15.0},
+	{"id": "multi_launch", "ja": "マルチランチ", "en": "Multi-launch", "lv": 7, "fee": 6000, "kind": "launch", "steel": true, "speed": 14.0},
+	{"id": "dive_drop", "ja": "ダイブドロップ", "en": "Dive drop", "lv": 8, "fee": 6000, "kind": "dive_drop", "steel": true},
+	{"id": "pretzel", "ja": "プレッツェルループ", "en": "Pretzel loop", "lv": 8, "fee": 10000, "kind": "pretzel", "steel": true},
+	{"id": "hydraulic", "ja": "ハイドロリックランチ", "en": "Hydraulic launch", "lv": 9, "fee": 15000, "kind": "launch", "steel": true, "speed": 18.0},
+	{"id": "spinning", "ja": "スピニングカー", "en": "Spinning car", "lv": 9, "fee": 5000, "kind": "spin", "steel": true},
+	{"id": "interlocking", "ja": "インタロックループ", "en": "Interlocking loops", "lv": 10, "fee": 9000, "kind": "interlocking", "steel": true},
+	{"id": "splashdown", "ja": "スプラッシュダウン", "en": "Splashdown", "lv": 10, "fee": 3000, "kind": "splash", "steel": true},
+]
+var c_material := ["wood", "wood"]        # per slot: "wood" / "steel"
+var c_gimmicks: Array = [[], []]          # custom placements {id, seg}
+var c_custom_cost := [0, 0]               # custom-course cost basis (refund/diff)
+var track_frames: Array = [{}, {}]        # parallel-transport frames per slot
+var editor_mode := "points"               # "points" / "parts"
+var editor_parts: Array = []              # parts-mode part ids in order
+var editor_material := "wood"
+var editor_gimmicks: Array = []
+var editor_gimmick_id := "loop"
+var editor_gimmick_seg := 5
+var editor_backup_material := "wood"
+var editor_backup_gimmicks: Array = []
+var editor_backup_cost := 0
+var editor_test_active := false
+var editor_test_s := 0.0
+var editor_test_v := 0.0
+var editor_test_travelled := 0.0
+var editor_test_result: Dictionary = {}
+var editor_test_ok := false
+var editor_test_done := false
+var remove_custom_armed := -1
+# terrain: 2m heightfield over both coaster areas (max-range editing)
+const TERRAIN_X0 := -26.0
+const TERRAIN_Z0 := -42.0
+const TERRAIN_CELL := 2.0
+const TERRAIN_NX := 53   # x -26 .. 78
+const TERRAIN_NZ := 36   # z -42 .. 28
+var terrain_heights := PackedFloat32Array()
+var terrain_water := PackedByteArray()
+var terrain_root: Node3D
+var terrain_mode := false
+var terrain_tool := "raise"  # raise / dig / hill / water / flat
+var terrain_brush := 4.0
+
+func _gimmick_def(id: String) -> Dictionary:
+	for d in GIMMICK_DEFS:
+		if d["id"] == id:
+			return d
+	return {}
+
+func _gimmick_name(id: String) -> String:
+	var d := _gimmick_def(id)
+	return _t(str(d.get("ja", id)), str(d.get("en", id))) if not d.is_empty() else id
+
+func _material_name(material: String) -> String:
+	return _t("鉄", "Steel") if material == "steel" else _t("木", "Wood")
+
+func _material_limits(material: String) -> Dictionary:
+	# wood: cheaper, lower/slower, no high-Lv steel elements.
+	# steel: x1.6 cost, taller/faster, every gimmick allowed.
+	if material == "steel":
+		return {"mult": 1.6, "max_h": 22.0, "max_g": 6.5, "max_v": 22.0}
+	return {"mult": 1.0, "max_h": 14.0, "max_g": 5.5, "max_v": 17.0}
+
+func _prefab_material(lv: int) -> String:
+	return "steel" if lv >= 3 else "wood"
+
+func _prefab_gimmick_placements(lv: int) -> Array:
+	# seg = custom-point segment index (0 = station exit .. 12 = return)
+	match clampi(lv, 0, 5):
+		2: return [{"id": "helix", "seg": 9}]
+		3: return [{"id": "loop", "seg": 5}, {"id": "corkscrew", "seg": 7}]
+		4: return [{"id": "zero_g", "seg": 7}, {"id": "immelmann", "seg": 9}]
+		5: return [{"id": "cobra", "seg": 5}, {"id": "lsm", "seg": 4}]
+	return []
+
+func _course_is_custom(slot: int) -> bool:
+	return custom_active if slot == 0 else custom2_active
+
+func _course_material(slot: int) -> String:
+	if editor_active and editor_slot == slot:
+		return editor_material
+	if _course_is_custom(slot):
+		return c_material[slot]
+	return _prefab_material(maxi(1, c_lv[slot]))
+
+func _course_gimmicks(slot: int) -> Array:
+	if editor_active and editor_slot == slot:
+		return editor_gimmicks
+	if _course_is_custom(slot):
+		return c_gimmicks[slot]
+	return _prefab_gimmick_placements(c_lv[slot])
+
+func _custom_pts_of(slot: int) -> Array:
+	return custom2_pts if slot == 1 else custom_pts
+
+func _course_full_pts(slot: int, pts_override: Array = []) -> Array:
+	var pts: Array
+	if not pts_override.is_empty():
+		pts = _prefab_pts(1).slice(0, 7)
+		for pt in pts_override:
+			pts.append(pt)
+	elif _course_is_custom(slot) and _custom_pts_of(slot).size() >= 8:
+		pts = _prefab_pts(1).slice(0, 7)
+		for pt in _custom_pts_of(slot):
+			pts.append(pt)
+	else:
+		pts = _prefab_pts(maxi(1, c_lv[slot]))
+	return pts
+
+func _gimmick_points(id: String, a: Vector3, b: Vector3) -> Dictionary:
+	# Interior points for one element between segment ends a -> b.
+	# Loop-family elements change the course geometry itself (the car
+	# really goes upside down); roll-family elements add a roll span
+	# consumed by the track-frame builder.
+	var d := _gimmick_def(id)
+	var kind := str(d.get("kind", "hill"))
+	var f := Vector3(b.x - a.x, 0, b.z - a.z)
+	f = f.normalized() if f.length() > 0.01 else Vector3.RIGHT
+	var side := f.cross(Vector3.UP).normalized()
+	var pts: Array = []
+	var span := {"id": id, "kind": kind, "turns": 0.0, "profile": "full",
+		"roll_from": 0.0, "roll_to": 1.0, "speed": float(d.get("speed", 0.0))}
+	match kind:
+		"loop", "pretzel", "interlocking", "cobra":
+			var loops := 2 if kind in ["interlocking", "cobra"] else 1
+			var r := 2.15 if loops == 2 else 2.8
+			for li in loops:
+				var start: Vector3 = a.lerp(b, (float(li) + 0.18) / float(loops))
+				start.y = a.y
+				var center := start + Vector3.UP * r
+				var steps := 24
+				for i in range(1, steps + 1):
+					var phi := TAU * float(i) / float(steps)
+					pts.append(center + f * (r * sin(phi)) - Vector3.UP * (r * cos(phi)))
+				if li + 1 < loops:
+					var nxt: Vector3 = a.lerp(b, (float(li + 1) + 0.18) / float(loops))
+					pts.append(Vector3(nxt.x, a.y, nxt.z))
+			if kind == "pretzel":
+				span["turns"] = 0.5
+				span["profile"] = "hold"
+			elif kind == "cobra":
+				span["turns"] = 1.0
+		"immelmann", "dive_loop":
+			var r2 := 2.7
+			var start2 := a + f * 1.0
+			start2.y = a.y
+			var center2 := start2 + Vector3.UP * r2
+			for i in range(1, 15):
+				var phi2 := PI * float(i) / 14.0
+				pts.append(center2 + f * (r2 * sin(phi2)) - Vector3.UP * (r2 * cos(phi2)))
+			# arc back down toward b while rolling upright (immelmann)
+			# or roll first then dive (dive loop): same geometry family,
+			# opposite roll timing.
+			var top_pt: Vector3 = pts[pts.size() - 1]
+			for i in range(1, 8):
+				var t := float(i) / 8.0
+				var p := top_pt.lerp(b, t)
+				p.y = lerpf(top_pt.y, b.y, t * t)
+				p += side * sin(t * PI) * 1.1
+				pts.append(p)
+			span["turns"] = 0.5
+			if kind == "immelmann":
+				span["roll_from"] = 0.45
+			else:
+				span["roll_to"] = 0.55
+		"corkscrew":
+			var r3 := 1.35
+			for i in range(1, 24):
+				var t3 := float(i) / 24.0
+				var phi3 := TAU * t3
+				# envelope ramps the helix radius in/out so entry and
+				# exit tangents blend with the straight track
+				var env := smoothstep(0.0, 0.25, t3) * smoothstep(1.0, 0.75, t3)
+				pts.append(a.lerp(b, t3) + side * (r3 * sin(phi3) * env)
+					+ Vector3.UP * (r3 * (1.0 - cos(phi3)) * env))
+		"roll", "spin":
+			for i in range(1, 12):
+				var t4 := float(i) / 12.0
+				var p4 := a.lerp(b, t4)
+				p4.y += sin(t4 * PI) * 1.5
+				pts.append(p4)
+			span["turns"] = 1.0
+		"stall":
+			for i in range(1, 12):
+				var t5 := float(i) / 12.0
+				var p5 := a.lerp(b, t5)
+				p5.y += sin(t5 * PI) * 1.8
+				pts.append(p5)
+			span["turns"] = 0.5
+			span["profile"] = "hold"
+		"cutback":
+			for i in range(1, 12):
+				var t6 := float(i) / 12.0
+				var p6 := a.lerp(b, t6)
+				p6.y += sin(t6 * PI) * 1.4
+				pts.append(p6)
+			span["turns"] = 0.5
+			span["profile"] = "return"
+		"overbank":
+			for i in range(1, 12):
+				var t7 := float(i) / 12.0
+				pts.append(a.lerp(b, t7) + side * sin(t7 * PI) * 1.6)
+			span["turns"] = 0.34
+			span["profile"] = "return"
+		"helix":
+			for i in range(1, 20):
+				var t8 := float(i) / 20.0
+				var p8 := a.lerp(b, t8) + side * sin(t8 * TAU) * 2.3
+				p8.y += sin(t8 * PI) * 1.2
+				pts.append(p8)
+			span["turns"] = 0.16
+			span["profile"] = "return"
+		"hill":
+			for i in range(1, 10):
+				var t9 := float(i) / 10.0
+				var p9 := a.lerp(b, t9)
+				p9.y += sin(t9 * PI) * 2.1
+				pts.append(p9)
+		"dive_drop":
+			for i in range(1, 14):
+				var t10 := float(i) / 14.0
+				var p10 := a.lerp(b, t10)
+				if t10 < 0.42:
+					p10.y = lerpf(a.y, a.y + 2.6, t10 / 0.42)
+				elif t10 < 0.72:
+					p10.y = lerpf(a.y + 2.6, maxf(1.2, b.y - 1.0), (t10 - 0.42) / 0.30)
+				else:
+					p10.y = lerpf(maxf(1.2, b.y - 1.0), b.y, (t10 - 0.72) / 0.28)
+				pts.append(p10)
+		"splash":
+			for i in range(1, 10):
+				var t11 := float(i) / 10.0
+				var p11 := a.lerp(b, t11)
+				p11.y = lerpf(p11.y, 0.62, sin(t11 * PI))
+				pts.append(p11)
+		_:  # tunnel / launch: straight element, effect via span
+			for i in range(1, 6):
+				pts.append(a.lerp(b, float(i) / 6.0))
+	return {"pts": pts, "span": span}
+
+func _insert_gimmicks(full_pts: Array, placements: Array) -> Dictionary:
+	# full_pts: 7 station points + N custom/prefab points. Placements
+	# reference segment seg between custom point seg and the next point
+	# (wrapping into the station). Returns expanded points + spans with
+	# point-index ranges for the frame builder.
+	var n_custom := full_pts.size() - 7
+	var by_seg := {}
+	for g in placements:
+		var seg := clampi(int(g.get("seg", 5)), 0, maxi(0, n_custom - 1))
+		if not by_seg.has(seg):
+			by_seg[seg] = []
+		by_seg[seg].append(str(g.get("id", "")))
+	var out: Array = full_pts.slice(0, 7)
+	var spans: Array = []
+	for seg in n_custom:
+		var a: Vector3 = full_pts[7 + seg]
+		var b: Vector3 = full_pts[7 + seg + 1] if seg + 1 < n_custom else full_pts[0]
+		out.append(a)
+		var ids: Array = by_seg.get(seg, [])
+		for gi in ids.size():
+			var sub_a := a.lerp(b, float(gi) / float(ids.size()))
+			var sub_b := a.lerp(b, float(gi + 1) / float(ids.size()))
+			if gi > 0:
+				out.append(sub_a)
+			var gen := _gimmick_points(str(ids[gi]), sub_a, sub_b)
+			var start_idx := out.size() - 1
+			for pt in gen["pts"]:
+				out.append(pt)
+			var span: Dictionary = gen["span"]
+			span["seg"] = seg
+			span["start_idx"] = start_idx
+			span["end_idx"] = out.size()  # index of sub_b / next point
+			spans.append(span)
+	return {"pts": out, "spans": spans}
+
+func _make_course_curve(full_pts: Array, placements: Array, offset: Vector3) -> Dictionary:
+	var ins := _insert_gimmicks(full_pts, placements)
+	var c := _make_curve_from_pts(ins["pts"], offset)
+	return {"curve": c, "pts": ins["pts"], "spans": ins["spans"],
+		"length": c.get_baked_length()}
+
+func _control_offsets(c: Curve3D, pts: Array, offset: Vector3) -> Array:
+	# arc-length offset of each control point, searched sequentially so
+	# loop elements (which revisit a point) map to the right pass.
+	var baked := c.get_baked_points()
+	var out: Array = []
+	var search_from := 0
+	var acc := 0.0
+	var prev := baked[0] if baked.size() > 0 else Vector3.ZERO
+	var cum: Array = [0.0]
+	for i in range(1, baked.size()):
+		acc += baked[i].distance_to(prev)
+		cum.append(acc)
+		prev = baked[i]
+	for pt_v in pts:
+		var pt: Vector3 = pt_v + offset
+		var best := search_from
+		var best_d := INF
+		var limit := mini(baked.size(), search_from + 900)
+		for i in range(search_from, limit):
+			var dd := baked[i].distance_squared_to(pt)
+			if dd < best_d:
+				best_d = dd
+				best = i
+			elif dd > best_d + 4.0 and i > best + 40:
+				break
+		out.append(float(cum[best]))
+		search_from = best
+	return out
+
+func _build_frames(slot: int, c: Curve3D, length: float, pts: Array,
+		spans: Array, offset: Vector3, station_s: float) -> Dictionary:
+	# Parallel-transport frames: the side vector is carried along the
+	# tangent, so vertical loops invert the car naturally and roll
+	# spans add their twist on top. Closure twist is absorbed on the
+	# return straight so the station stays perfectly upright.
+	var offsets := _control_offsets(c, pts, offset)
+	var roll_spans: Array = []
+	var launch_spans: Array = []
+	var tunnel_spans: Array = []
+	var splash_spans: Array = []
+	var inversion_spans: Array = []
+	for span in spans:
+		var s0 := float(offsets[clampi(int(span["start_idx"]), 0, offsets.size() - 1)])
+		var s1 := float(offsets[clampi(int(span["end_idx"]), 0, offsets.size() - 1)]) \
+			if int(span["end_idx"]) < offsets.size() else length
+		if s1 <= s0:
+			s1 = minf(length, s0 + 4.0)
+		var rec := {"id": span["id"], "kind": span["kind"], "s0": s0, "s1": s1,
+			"turns": float(span.get("turns", 0.0)),
+			"profile": str(span.get("profile", "full")),
+			"roll_from": float(span.get("roll_from", 0.0)),
+			"roll_to": float(span.get("roll_to", 1.0)),
+			"speed": float(span.get("speed", 0.0))}
+		if absf(rec["turns"]) > 0.001:
+			roll_spans.append(rec)
+		if rec["kind"] == "launch":
+			launch_spans.append(rec)
+		elif rec["kind"] == "tunnel":
+			tunnel_spans.append(rec)
+		elif rec["kind"] == "splash":
+			splash_spans.append(rec)
+		if rec["kind"] in ["loop", "corkscrew", "pretzel", "interlocking",
+				"cobra", "immelmann", "dive_loop", "roll", "stall", "spin"]:
+			inversion_spans.append(rec)
+	var step := 0.25
+	var count := maxi(8, int(length / step))
+	var pos_arr: Array = []
+	var tan_arr: Array = []
+	var side_arr: Array = []
+	var up_arr: Array = []
+	var t0 := _tangent_c(c, length, station_s)
+	var side := t0.cross(Vector3.UP)
+	side = side.normalized() if side.length() > 0.01 else Vector3.BACK
+	# first pass from the station, wrapping around the whole loop
+	var order: Array = []
+	for i in count:
+		order.append(fmod(station_s + float(i) * step, length))
+	var raw_side := {}
+	var cur_side := side
+	for s_v in order:
+		var s := float(s_v)
+		var t := _tangent_c(c, length, s)
+		cur_side = (cur_side - t * cur_side.dot(t))
+		if cur_side.length() < 0.05:
+			cur_side = t.cross(Vector3.UP)
+			if cur_side.length() < 0.05:
+				cur_side = t.cross(Vector3.RIGHT)
+		cur_side = cur_side.normalized()
+		raw_side[s] = cur_side
+	# closure error: transported side back at the station vs upright
+	var t_end := _tangent_c(c, length, station_s)
+	var end_side: Vector3 = (cur_side - t_end * cur_side.dot(t_end)).normalized()
+	var closure := atan2(side.cross(end_side).dot(t_end), side.dot(end_side))
+	var max_gap := 0.0
+	var max_ang := 0.0
+	var min_up_y := 1.0
+	var prev_p := Vector3.ZERO
+	var prev_t := Vector3.ZERO
+	for i in count:
+		var s := float(i) * step
+		var p := _sample_c(c, length, s)
+		var t := _tangent_c(c, length, s)
+		# nearest transported sample (order array is station-relative)
+		var rel := fmod(s - station_s + length, length)
+		var idx := clampi(int(round(rel / step)), 0, count - 1)
+		var s_key := float(order[idx])
+		var sd: Vector3 = raw_side[s_key]
+		sd = (sd - t * sd.dot(t)).normalized()
+		# absorb closure twist over the last 18% before the station
+		var prog := rel / length
+		if prog > 0.82:
+			var w := smoothstep(0.82, 1.0, prog)
+			sd = sd.rotated(t, -closure * w)
+		# gimmick roll
+		var roll := 0.0
+		for rec in roll_spans:
+			var rs0 := float(rec["s0"]) + (float(rec["s1"]) - float(rec["s0"])) * float(rec["roll_from"])
+			var rs1 := float(rec["s0"]) + (float(rec["s1"]) - float(rec["s0"])) * float(rec["roll_to"])
+			if s >= rs0 and s <= rs1 and rs1 > rs0:
+				var u: float = (s - rs0) / (rs1 - rs0)
+				var ang := TAU * float(rec["turns"])
+				match str(rec["profile"]):
+					"hold":
+						if u < 0.38:
+							roll += ang * smoothstep(0.0, 0.38, u)
+						elif u < 0.62:
+							roll += ang
+						else:
+							roll += ang * (1.0 - smoothstep(0.62, 1.0, u))
+					"return":
+						roll += ang * sin(u * PI)
+					_:
+						roll += ang * smoothstep(0.0, 1.0, u)
+		if absf(roll) > 0.0001:
+			sd = sd.rotated(t, roll)
+		var up := sd.cross(t).normalized()
+		pos_arr.append(p)
+		tan_arr.append(t)
+		side_arr.append(sd)
+		up_arr.append(up)
+		min_up_y = minf(min_up_y, up.y)
+		if i > 0:
+			max_gap = maxf(max_gap, p.distance_to(prev_p))
+			max_ang = maxf(max_ang, rad_to_deg(prev_t.angle_to(t)))
+		prev_p = p
+		prev_t = t
+	var frames := {"step": step, "count": count, "length": length,
+		"pos": pos_arr, "tan": tan_arr, "side": side_arr, "up": up_arr,
+		"roll_spans": roll_spans, "launch_spans": launch_spans,
+		"tunnel_spans": tunnel_spans, "splash_spans": splash_spans,
+		"inversion_spans": inversion_spans, "max_gap": max_gap,
+		"max_angle_deg": max_ang, "min_up_y": min_up_y,
+		"closure_deg": rad_to_deg(closure)}
+	track_frames[slot] = frames
+	return frames
+
+func _frame_at(slot: int, s: float) -> Dictionary:
+	var fr: Dictionary = track_frames[slot]
+	if fr.is_empty():
+		return {}
+	var length := float(fr["length"])
+	var step := float(fr["step"])
+	var count := int(fr["count"])
+	var ss := fmod(s + length * 10.0, length)
+	var fi := ss / step
+	var i0 := int(floor(fi)) % count
+	var i1 := (i0 + 1) % count
+	var u: float = fi - floor(fi)
+	var t: Vector3 = (fr["tan"][i0] as Vector3).lerp(fr["tan"][i1], u).normalized()
+	var sd: Vector3 = (fr["side"][i0] as Vector3).lerp(fr["side"][i1], u)
+	sd = (sd - t * sd.dot(t)).normalized()
+	var up := sd.cross(t).normalized()
+	var p: Vector3 = (fr["pos"][i0] as Vector3).lerp(fr["pos"][i1], u)
+	return {"pos": p, "tan": t, "side": sd, "up": up,
+		"basis": Basis(sd, up, -t)}
+
+func _span_at(spans: Array, s: float, length: float) -> Dictionary:
+	var ss := fmod(s + length * 10.0, length)
+	for rec in spans:
+		if ss >= float(rec["s0"]) and ss <= float(rec["s1"]):
+			return rec
+	return {}
+
+func _construction_quote(pts: Array, placements: Array, material: String,
+		station_base := 0) -> Dictionary:
+	# Draft formula: (500 + length_m*10 + height_m*80 + sum gimmick
+	# fees) * material multiplier (wood 1.0 / steel 1.6), then the
+	# pace multiplier x17 like every other major purchase. A brand-new
+	# coaster 2 also pays the station/area base (4,500 base).
+	var full: Array = _prefab_pts(1).slice(0, 7)
+	for pt in pts:
+		full.append(pt)
+	var built := _make_course_curve(full, placements, Vector3.ZERO)
+	var length := float(built["length"])
+	var height := 0.0
+	for pt in built["pts"]:
+		height = maxf(height, (pt as Vector3).y)
+	var fees := 0
+	for g in placements:
+		fees += int(_gimmick_def(str(g.get("id", ""))).get("fee", 0))
+	var limits := _material_limits(material)
+	var base := (500.0 + length * 10.0 + height * 80.0 + float(fees)) \
+		* float(limits["mult"]) + float(station_base)
+	return {"length": length, "height": height, "fees": fees,
+		"base": int(round(base)), "price": int(round(base)) * PACE_PRICE_MULT,
+		"material": material}
+
+func _editor_quote() -> Dictionary:
+	var station_base := 4500 if editor_slot == 1 and c_lv[1] <= 0 else 0
+	return _construction_quote(_editor_pts(), editor_gimmicks,
+		editor_material, station_base)
+
+func _editor_charge() -> int:
+	# what applying right now would cost (negative = refund)
+	var q := _editor_quote()
+	if editor_slot == 1 and c_lv[1] <= 0:
+		return int(q["price"])
+	var old_basis: int = c_custom_cost[editor_slot]
+	if old_basis <= 0 and _course_is_custom(editor_slot):
+		old_basis = c_cost[editor_slot]
+	if old_basis <= 0:
+		# first custom course on a prefab slot: pay the full build,
+		# the prefab is traded in at 50% of its cost basis
+		return int(q["price"]) - c_cost[editor_slot] / 2
+	var diff: int = int(q["price"]) - old_basis
+	return diff if diff >= 0 else diff / 2  # cheaper renovation: 50% back
 var wait_sign_timer := 0.0
 var sun_light: DirectionalLight3D
 var env_ref: Environment
@@ -671,6 +1503,8 @@ func _ready() -> void:
 			merge_override = 1
 		elif arg == "--force-no-merge":
 			merge_override = -1
+		elif arg.begins_with("--chars="):
+			char_mode = arg.trim_prefix("--chars=")
 		elif arg.begins_with("--quality="):
 			quality_override = arg.trim_prefix("--quality=")
 	if movie_mode:
@@ -818,7 +1652,21 @@ func capsule(parent: Node, pos: Vector3, radius: float, height: float, c: Color,
 	parent.add_child(mi)
 	return mi
 
-func label3d(parent: Node, pos: Vector3, text: String, size := 96, c := Color.WHITE, rot_y := 0.0) -> Label3D:
+func _fit_label3d(l: Label3D, max_w: float) -> void:
+	# shrink a flat 3D label until its measured width fits max_w metres
+	l.pixel_size = 0.006
+	if max_w <= 0.0 or l.text.is_empty():
+		return
+	var f: Font = l.font if l.font else font
+	if f == null:
+		return
+	var w := f.get_string_size(l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, l.font_size).x * l.pixel_size
+	if w > max_w:
+		l.pixel_size *= max_w / w
+	l.set_meta("fitted_width", minf(w, max_w))
+	l.set_meta("max_width", max_w)
+
+func label3d(parent: Node, pos: Vector3, text: String, size := 96, c := Color.WHITE, rot_y := 0.0, max_w := 0.0) -> Label3D:
 	var l := Label3D.new()
 	l.text = text
 	l.font_size = size
@@ -831,6 +1679,7 @@ func label3d(parent: Node, pos: Vector3, text: String, size := 96, c := Color.WH
 	l.position = pos
 	l.rotation.y = rot_y
 	parent.add_child(l)
+	_fit_label3d(l, max_w)
 	return l
 
 # ---------- procedural materials ----------
@@ -1028,13 +1877,64 @@ func _sign_stone_tex() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 # ---------- carved signs ----------
+func _carved_text_width(text: String, height: float) -> float:
+	# TextMesh: font_size 256, pixel_size height/128, so one em is
+	# 2*height metres. Measure with the real sign font (both languages).
+	var f: Font = sign_font if sign_font else font
+	if f == null:
+		return float(text.length()) * height
+	var widest := 0.0
+	for line in text.split("\n"):
+		widest = maxf(widest, f.get_string_size(line,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 256).x * height / 128.0)
+	return widest
+
+func _fit_carved(text: String, height: float, max_w: float, max_h: float) -> Dictionary:
+	# Fit carved lettering inside its board: wrap long phrases at a
+	# space when that keeps them larger, otherwise shrink uniformly.
+	# Japanese and English both go through the same measured fit.
+	var h := height
+	if max_h > 0.0:
+		h = minf(h, max_h / 1.45)
+	var w := _carved_text_width(text, h)
+	if max_w <= 0.0 or w <= max_w:
+		return {"text": text, "height": h, "width": w}
+	var words := text.split(" ")
+	if words.size() >= 2 and max_h > 0.0:
+		var best := {}
+		for cut in range(1, words.size()):
+			var line1 := " ".join(words.slice(0, cut))
+			var line2 := " ".join(words.slice(cut))
+			var wrapped := line1 + "\n" + line2
+			var wh := minf(h, max_h / 2.55)
+			var ww := _carved_text_width(wrapped, wh)
+			if ww > max_w:
+				wh *= max_w / ww
+				ww = max_w
+			if best.is_empty() or wh > float(best["height"]):
+				best = {"text": wrapped, "height": wh, "width": ww}
+		# wrapped text wins only if it stays at least as large as the
+		# single-line shrink would be
+		if not best.is_empty() and float(best["height"]) >= h * max_w / w:
+			return best
+	h *= max_w / w
+	return {"text": text, "height": h, "width": max_w}
+
 func _carved_text(parent: Node, pos: Vector3, text: String, height: float,
-		rot_y := 0.0, material: Material = null) -> Node3D:
+		rot_y := 0.0, material: Material = null, max_w := 0.0, max_h := 0.0) -> Node3D:
 	# Real extruded lettering (TextMesh) in gilt metal over a dark bronze
 	# shadow layer, so the glyphs catch light like carved, gold-filled stone.
+	var fit := _fit_carved(text, height, max_w, max_h)
+	text = str(fit["text"])
+	height = float(fit["height"])
 	var root := Node3D.new()
 	root.position = pos
 	root.rotation.y = rot_y
+	root.set_meta("fitted_width", float(fit["width"]))
+	root.set_meta("fitted_height", height)
+	root.set_meta("max_width", max_w)
+	root.set_meta("max_height", max_h)
+	root.set_meta("base_height", height)
 	parent.add_child(root)
 	var depth := height * 0.20
 	for layer in 2:
@@ -1058,19 +1958,33 @@ func _carved_text(parent: Node, pos: Vector3, text: String, height: float,
 		root.add_child(mi)
 	return root
 
+func _set_carved_text(root: Node3D, text: String) -> void:
+	# dynamic carved text (wait-time board): refit on every change so
+	# "~12 min" can never spill out of the frame either.
+	if root == null or not is_instance_valid(root):
+		return
+	var base_h := float(root.get_meta("base_height", 0.4))
+	var fit := _fit_carved(text, base_h, float(root.get_meta("max_width", 0.0)),
+		float(root.get_meta("max_height", 0.0)))
+	var ratio := float(fit["height"]) / maxf(0.001, base_h)
+	root.scale = Vector3(ratio, ratio, 1.0)
+	root.set_meta("fitted_width", float(fit["width"]))
+	for child in root.get_children():
+		var mi := child as MeshInstance3D
+		if mi and mi.mesh is TextMesh:
+			(mi.mesh as TextMesh).text = str(fit["text"])
+
 func _sign_text(parent: Node, pos: Vector3, ja: String, en: String, height: float,
-		rot_y := 0.0, material: Material = null, group := "") -> Node3D:
-	# Registered carved sign: language switching rebuilds the extruded
-	# lettering in English (Latin glyphs verified in both Noto subsets).
-	# Long English words shrink to fit the same board.
+		rot_y := 0.0, material: Material = null, group := "",
+		max_w := 0.0, max_h := 0.0) -> Node3D:
+	# Registered carved sign with an explicit board inner size: the
+	# lettering is measured with the real font and wrapped/shrunk to
+	# fit inside the frame in both languages (2026-12-16 fix).
 	var text := en if lang == "en" else ja
-	var h := height
-	if lang == "en":
-		h *= clampf(float(ja.length()) / (float(en.length()) * 0.58), 0.42, 1.0)
-	var node := _carved_text(parent, pos, text, h, rot_y, material)
+	var node := _carved_text(parent, pos, text, height, rot_y, material, max_w, max_h)
 	dynamic_signs.append({"parent": parent, "pos": pos, "height": height,
 		"rot": rot_y, "ja": ja, "en": en, "node": node, "material": material,
-		"group": group})
+		"group": group, "max_w": max_w, "max_h": max_h})
 	return node
 
 func _refresh_dynamic_signs() -> void:
@@ -1081,17 +1995,15 @@ func _refresh_dynamic_signs() -> void:
 		if is_instance_valid(e["node"]):
 			e["node"].queue_free()
 		var text: String = e["en"] if lang == "en" else e["ja"]
-		var h: float = float(e["height"])
-		if lang == "en":
-			h *= clampf(float(str(e["ja"]).length())
-				/ (float(str(e["en"]).length()) * 0.58), 0.42, 1.0)
-		e["node"] = _carved_text(e["parent"], e["pos"], text, h,
-			float(e["rot"]), e["material"])
+		e["node"] = _carved_text(e["parent"], e["pos"], text, float(e["height"]),
+			float(e["rot"]), e["material"], float(e.get("max_w", 0.0)),
+			float(e.get("max_h", 0.0)))
 		kept.append(e)
 	dynamic_signs = kept
 	for e in panel_sign_labels:
 		if is_instance_valid(e["label"]):
 			e["label"].text = e["en"] if lang == "en" else e["ja"]
+			_fit_label3d(e["label"], float(e.get("max_w", 0.0)))
 	_refresh_name_signs()
 	wait_sign_text = ""
 	wait2_sign_text = ""
@@ -1415,7 +2327,8 @@ func _merge_subtree(root: Node3D, exclude: Array = []) -> void:
 		var n: Node = stack.pop_back()
 		if excluded.has(n.get_instance_id()):
 			continue
-		if n is MeshInstance3D:
+		if n is MeshInstance3D and (n as MeshInstance3D).skin == null:
+			# skinned meshes (Quaternius people) are never baked/merged;
 			# never free a mesh that carries an excluded descendant
 			var carries := false
 			for e in exclude:
@@ -1523,6 +2436,8 @@ func _merge_scene_static() -> void:
 			exclude.append(e["node"])
 	if snow_ground_root:
 		exclude.append(snow_ground_root)
+	if terrain_root:
+		exclude.append(terrain_root)
 	if snow_node:
 		exclude.append(snow_node)
 	for p in passengers:
@@ -1603,7 +2518,7 @@ func _make_curve_from_pts(pts: Array, offset: Vector3) -> Curve3D:
 			hl_out = 1.15  # ease out of the station straight into the bend
 		if i % n == 7:
 			hl_in = 1.15
-		if i % n == 19:
+		if i % n == n - 1:
 			hl_out = 1.15  # ease back into the station straight
 		if i % n == 0:
 			hl_in = 1.15
@@ -1611,24 +2526,29 @@ func _make_curve_from_pts(pts: Array, offset: Vector3) -> Curve3D:
 	return c
 
 func _build_track_curve() -> void:
-	if custom_active and custom_pts.size() == 13:
-		curve = _make_curve_from_pts(_custom_full_pts(), Vector3.ZERO)
-	else:
-		curve = _make_curve(c_lv[0], Vector3.ZERO)
-	track_length = curve.get_baked_length()
+	var full := _course_full_pts(0)
+	var built := _make_course_curve(full, _course_gimmicks(0), Vector3.ZERO)
+	curve = built["curve"]
+	track_length = float(built["length"])
 	station_s = curve.get_closest_offset(Vector3(0, PLATFORM_Y + 0.1, 0))
-	var pts: Array = _custom_full_pts() if custom_active and custom_pts.size() == 13 \
-		else _prefab_pts(c_lv[0])
-	lift_start_s = curve.get_closest_offset(pts[8])
-	lift_top_s = curve.get_closest_offset(pts[10])
+	lift_start_s = curve.get_closest_offset(full[8])
+	lift_top_s = curve.get_closest_offset(full[10])
+	_build_frames(0, curve, track_length, built["pts"], built["spans"],
+		Vector3.ZERO, station_s)
 	train_s = station_s
 
 func _lift_top_y(slot: int) -> float:
-	if slot == 0 and custom_active and custom_pts.size() == 13:
-		return (custom_pts[3] as Vector3).y
-	if slot == 1 and custom2_active and custom2_pts.size() == 13:
-		return (custom2_pts[3] as Vector3).y
-	return [7.3, 7.3, 8.9, 11.5, 14.7, 17.9][clampi(c_lv[slot], 1, 5)]
+	if editor_active and editor_slot == slot and _editor_pts().size() >= 4:
+		var etop := 0.0
+		for pt in _editor_pts():
+			etop = maxf(etop, (pt as Vector3).y)
+		return etop
+	if _course_is_custom(slot) and _custom_pts_of(slot).size() >= 4:
+		var top := 0.0
+		for pt in _custom_pts_of(slot):
+			top = maxf(top, (pt as Vector3).y)
+		return top
+	return [9.6, 9.6, 11.2, 13.8, 17.0, 20.2][clampi(c_lv[slot], 1, 5)]  # incl. +2.3 station elevation
 
 func _sample(s: float) -> Vector3:
 	return curve.sample_baked(fmod(s + track_length, track_length))
@@ -1650,11 +2570,14 @@ func _build_track_mesh() -> void:
 		track_root.remove_child(ch)
 		ch.queue_free()
 	_build_track_mesh_into(track_root, curve, track_length, station_s,
-		lift_start_s, lift_top_s, c_lv[0], Vector3.ZERO)
+		lift_start_s, lift_top_s, c_lv[0], Vector3.ZERO, 0)
 	_merge_subtree(track_root)
 
 func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
-		st_s: float, lf_a: float, lf_b: float, lv: int, offset: Vector3) -> void:
+		st_s: float, lf_a: float, lf_b: float, lv: int, offset: Vector3,
+		slot := 0) -> void:
+	var material := _course_material(slot)
+	var steel := material == "steel"
 	# station track bed: fills the trough between the platforms so the
 	# straight sits on a bed instead of floating over the gap
 	boxm(parent, offset + Vector3(0, 0.39, 0), Vector3(27.0, 0.78, 3.0), MATS["stone_dark"])
@@ -1672,19 +2595,19 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 		mm.instance_count = count
 		for i in count:
 			var s := float(i) * step
-			var p := _sample_c(c, length, s)
-			var t := _tangent_c(c, length, s)
-			var side := t.cross(Vector3.UP).normalized()
-			var up := side.cross(t).normalized()
-			mm.set_instance_transform(i, Transform3D(Basis(side, up, -t), p + side * 0.45 * side_sign + up * 0.10))
+			var fr := _frame_at(slot, s)
+			var p: Vector3 = fr["pos"]
+			var side: Vector3 = fr["side"]
+			var up: Vector3 = fr["up"]
+			mm.set_instance_transform(i, Transform3D(fr["basis"], p + side * 0.45 * side_sign + up * 0.10))
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		parent.add_child(mmi)
 	# sleepers (wood ties)
 	var sl_mesh := BoxMesh.new()
-	sl_mesh.size = Vector3(1.5, 0.09, 0.27)
-	sl_mesh.material = MATS["wood_dark"]
+	sl_mesh.size = Vector3(1.28, 0.07, 0.24) if steel else Vector3(1.5, 0.09, 0.27)
+	sl_mesh.material = MATS["steel_dark"] if steel else MATS["wood_dark"]
 	var sstep := 0.58
 	var scount := int(length / sstep)
 	var smm := MultiMesh.new()
@@ -1693,67 +2616,69 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 	smm.instance_count = scount
 	for i in scount:
 		var s := float(i) * sstep
-		var p := _sample_c(c, length, s)
-		var t := _tangent_c(c, length, s)
-		var side := t.cross(Vector3.UP).normalized()
-		var up := side.cross(t).normalized()
-		smm.set_instance_transform(i, Transform3D(Basis(side, up, -t), p + up * 0.0))
+		var fr := _frame_at(slot, s)
+		smm.set_instance_transform(i, Transform3D(fr["basis"], fr["pos"]))
 	var smmi := MultiMeshInstance3D.new()
 	smmi.multimesh = smm
 	smmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(smmi)
 	# centre spine under the ties
 	var spine_mesh := BoxMesh.new()
-	spine_mesh.size = Vector3(0.34, 0.16, 0.40)
-	spine_mesh.material = MATS["support_dark"]
+	spine_mesh.size = Vector3(0.30, 0.22, 0.40) if steel else Vector3(0.34, 0.16, 0.40)
+	spine_mesh.material = MATS["steel"] if steel else MATS["support_dark"]
 	var pmm := MultiMesh.new()
 	pmm.transform_format = MultiMesh.TRANSFORM_3D
 	pmm.mesh = spine_mesh
 	pmm.instance_count = count
 	for i in count:
 		var s := float(i) * step
-		var p := _sample_c(c, length, s)
-		var t := _tangent_c(c, length, s)
-		var side := t.cross(Vector3.UP).normalized()
-		var up := side.cross(t).normalized()
-		pmm.set_instance_transform(i, Transform3D(Basis(side, up, -t), p - up * 0.13))
+		var fr := _frame_at(slot, s)
+		var up: Vector3 = fr["up"]
+		pmm.set_instance_transform(i, Transform3D(fr["basis"], (fr["pos"] as Vector3) - up * 0.13))
 	var pmmi := MultiMeshInstance3D.new()
 	pmmi.multimesh = pmm
 	pmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(pmmi)
 	# A-frame supports with cross bracing + concrete footings
+	var sup_mat: Material = MATS["steel_dark"] if steel else MATS["support"]
+	var sup_dark: Material = MATS["steel"] if steel else MATS["support_dark"]
+	var sup_r := 0.075 if steel else 0.11
 	var s := 2.0
 	while s < length:
-		var p := _sample_c(c, length, s)
-		var t := _tangent_c(c, length, s)
-		var side := t.cross(Vector3.UP).normalized()
+		var fr := _frame_at(slot, s)
+		var p: Vector3 = fr["pos"]
+		var t: Vector3 = fr["tan"]
+		var side := t.cross(Vector3.UP)
+		if side.length() < 0.05:
+			side = fr["side"]
 		side.y = 0.0
-		side = side.normalized()
+		side = side.normalized() if side.length() > 0.05 else Vector3.BACK
+		var inverted: bool = (fr["up"] as Vector3).y < 0.15
 		if p.y <= 1.7 and p.y > 0.45:
 			# low sections: short posts so the track never floats
 			var near_station := absf(fmod(s - st_s + length * 1.5, length) - length * 0.5) < 15.0
 			if not near_station:
 				for ps in [-0.45, 0.45]:
-					var foot: Vector3 = Vector3(p.x, 0.0, p.z) + side * ps
-					beam(parent, foot + Vector3(0, 0.06, 0), p + side * ps + Vector3(0, -0.18, 0), 0.07, MATS["support"])
+					var foot: Vector3 = Vector3(p.x, _terrain_height_at(p.x, p.z), p.z) + side * ps
+					beam(parent, foot + Vector3(0, 0.06, 0), p + side * ps + Vector3(0, -0.18, 0), 0.07, sup_mat)
 					boxm(parent, foot + Vector3(0, 0.07, 0), Vector3(0.5, 0.14, 0.5), MATS["stone"])
-				beam(parent, p - side * 0.6 + Vector3(0, -0.20, 0), p + side * 0.6 + Vector3(0, -0.20, 0), 0.05, MATS["support_dark"])
-		if p.y > 1.7:
+				beam(parent, p - side * 0.6 + Vector3(0, -0.20, 0), p + side * 0.6 + Vector3(0, -0.20, 0), 0.05, sup_dark)
+		if p.y > 1.7 and not inverted:
 			var top := p + Vector3(0, -0.22, 0)
 			var spread := clampf(0.55 + p.y * 0.16, 0.7, 1.5)
-			var foot_l := Vector3(p.x, 0.0, p.z) + side * spread
-			var foot_r := Vector3(p.x, 0.0, p.z) - side * spread
-			beam(parent, foot_l + Vector3(0, 0.15, 0), top, 0.11, MATS["support"])
-			beam(parent, foot_r + Vector3(0, 0.15, 0), top, 0.11, MATS["support"])
+			var foot_l := Vector3(p.x, _terrain_height_at(p.x, p.z), p.z) + side * spread
+			var foot_r := Vector3(p.x, _terrain_height_at(p.x, p.z), p.z) - side * spread
+			beam(parent, foot_l + Vector3(0, 0.15, 0), top, sup_r, sup_mat)
+			beam(parent, foot_r + Vector3(0, 0.15, 0), top, sup_r, sup_mat)
 			var mid_y := top.y * 0.52
 			var ml := foot_l.lerp(top, 0.52)
 			var mr := foot_r.lerp(top, 0.52)
-			beam(parent, ml, mr, 0.055, MATS["support_dark"])
-			beam(parent, foot_l + Vector3(0, 0.2, 0), mr, 0.04, MATS["support_dark"])
-			beam(parent, foot_r + Vector3(0, 0.2, 0), ml, 0.04, MATS["support_dark"])
+			beam(parent, ml, mr, 0.055, sup_dark)
+			beam(parent, foot_l + Vector3(0, 0.2, 0), mr, 0.04, sup_dark)
+			beam(parent, foot_r + Vector3(0, 0.2, 0), ml, 0.04, sup_dark)
 			boxm(parent, foot_l + Vector3(0, 0.14, 0), Vector3(0.8, 0.28, 0.8), MATS["stone"])
 			boxm(parent, foot_r + Vector3(0, 0.14, 0), Vector3(0.8, 0.28, 0.8), MATS["stone"])
-			beam(parent, top - side * 0.75, top + side * 0.75, 0.07, MATS["support_dark"])
+			beam(parent, top - side * 0.75, top + side * 0.75, 0.07, sup_dark)
 		s += 3.6
 	# chain lift: centre channel, chain strip, anti-rollback teeth, side catwalk
 	var lift_len := fmod(lf_b - lf_a + length, length)
@@ -1802,7 +2727,7 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 		var bs := st_s - 7.5 + float(i) * 1.1
 		var bp := _sample_c(c, length, bs)
 		boxm(parent, bp + Vector3(0, 0.02, 0), Vector3(0.08, 0.30, 0.8), MATS["steel_dark"])
-	_build_gimmicks(parent, c, length, lv, offset)
+	_build_gimmick_structures(parent, slot, offset)
 
 
 # ---------- environment / station ----------
@@ -2667,7 +3592,7 @@ func _build_air_gates(side: float = 1.0) -> void:
 		if side > 0.0:
 			# carved stone car-number plate above the boarding gate
 			_sign_board(self, Vector3(cx, PLATFORM_Y + 1.50, z), 0.40, 0.40)
-			_carved_text(self, Vector3(cx, PLATFORM_Y + 1.50, z + 0.085), str(ci + 1), 0.30)
+			_carved_text(self, Vector3(cx, PLATFORM_Y + 1.50, z + 0.085), str(ci + 1), 0.30, 0.0, null, 0.30, 0.32)
 			for px in [cx - 0.14, cx + 0.14]:
 				cylm(self, Vector3(px, PLATFORM_Y + 1.22, z), 0.025, 0.025, 0.14, MATS["wood_dark"])
 # ---------- themed set dressing ----------
@@ -2841,7 +3766,7 @@ func _build_park() -> void:
 	for i in 5:
 		boxm(self, fs + Vector3(-2.1 + i * 1.05, 2.79, 0.7), Vector3(0.52, 0.10, 3.4), MATS["cream"]).rotation.x = 0.22
 	_sign_board(self, fs + Vector3(0, 3.30, 1.55), 1.7, 0.66)
-	_sign_text(self, fs + Vector3(0, 3.30, 1.64), "軽食", "SNACKS", 0.48)
+	_sign_text(self, fs + Vector3(0, 3.30, 1.64), "軽食", "SNACKS", 0.48, 0.0, null, "", 1.45, 0.52)
 	_sign_chains(self, 3.86, fs + Vector3(0, 3.66, 1.55), 0.62)
 	for i in 6:
 		cylm(self, fs + Vector3(-1.8 + i * 0.72, 1.32, 1.35), 0.13, 0.13, 0.42,
@@ -2959,7 +3884,7 @@ func _build_fastpass_lane(parent: Node, off: Vector3) -> void:
 	cylm(parent, Vector3(12.6, 3.55, 21.3) + off, 0.10, 0.10, 2.6, MATS["wood_dark"],
 		Vector3(0, 0, PI / 2), 12)
 	_sign_board(parent, Vector3(12.6, 2.78, 21.3) + off, 2.35, 0.78)
-	_sign_text(parent, Vector3(12.6, 2.78, 21.40) + off, "優先パス入口", "PRIORITY ENTRANCE", 0.46)
+	_sign_text(parent, Vector3(12.6, 2.78, 21.40) + off, "優先パス入口", "PRIORITY ENTRANCE", 0.46, 0.0, null, "", 2.1, 0.62)
 	_sign_chains(parent, 3.50 + off.y, Vector3(12.6, 3.20, 21.3) + off, 0.85)
 	_sign_glow(Vector3(12.6, 2.7, 23.0) + off, 0.5, 6.0)
 	_lantern_post(Vector3(13.7, 0, 18.0) + off, 2.5, parent)
@@ -2967,7 +3892,7 @@ func _build_fastpass_lane(parent: Node, off: Vector3) -> void:
 	# merge sign on the platform
 	cylm(parent, Vector3(11.55, PLATFORM_Y + 0.85, 7.75) + off, 0.05, 0.06, 1.7, MATS["wood_dark"])
 	_sign_board(parent, Vector3(11.55, PLATFORM_Y + 2.0, 7.75) + off, 1.9, 0.62, 0.0, true)
-	_sign_text(parent, Vector3(11.55, PLATFORM_Y + 2.0, 7.85) + off, "優先パス合流", "PRIORITY MERGE", 0.38)
+	_sign_text(parent, Vector3(11.55, PLATFORM_Y + 2.0, 7.85) + off, "優先パス合流", "PRIORITY MERGE", 0.38, 0.0, null, "", 1.65, 0.48)
 
 func _build_queue() -> void:
 	# dirt queue yard south of the station
@@ -2990,10 +3915,10 @@ func _build_queue() -> void:
 		cylm(self, Vector3(ax2, 4.35, 18.8), 0.11, 0.14, 1.15, MATS["wood_dark"])
 		spherem(self, Vector3(ax2, 5.02, 18.8), 0.15, MATS["gold"])
 	_sign_board(self, Vector3(10.5, 4.02, 18.8), 4.7, 1.12)
-	_register_name_sign(0, self, Vector3(10.5, 4.02, 18.90), 0.58, 0.0)
+	_register_name_sign(0, self, Vector3(10.5, 4.02, 18.90), 0.58, 0.0, 4.25, 0.92)
 	_sign_chains(self, 4.86, Vector3(10.5, 4.64, 18.8), 1.75)
 	_sign_board(self, Vector3(10.5, 3.12, 18.8), 1.55, 0.60, 0.0, true)
-	_sign_text(self, Vector3(10.5, 3.12, 18.90), "入口", "ENTRANCE", 0.40)
+	_sign_text(self, Vector3(10.5, 3.12, 18.90), "入口", "ENTRANCE", 0.40, 0.0, null, "", 1.3, 0.46)
 	_sign_chains(self, 3.40, Vector3(10.5, 3.46, 18.8), 0.55)
 	_sign_glow(Vector3(10.5, 3.9, 20.6), 0.6, 7.0)
 	_lantern_post(Vector3(8.9, 0, 18.8), 2.7)
@@ -3001,15 +3926,15 @@ func _build_queue() -> void:
 	var wb := Vector3(12.6, 0, 17.6)
 	cylm(self, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["wood_dark"])
 	_sign_board(self, wb + Vector3(0, 2.02, 0), 1.45, 1.12)
-	_sign_text(self, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30)
-	wait_sign_root = _carved_text(self, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"])
+	_sign_text(self, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30, 0.0, null, "", 1.2, 0.42)
+	wait_sign_root = _carved_text(self, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"], 1.20, 0.44)
 	_lantern_post(wb + Vector3(1.05, 0, 0.55), 2.3)
 	# second wait-time board halfway through the switchbacks
 	var wb2 := Vector3(-10.35, 0, 12.55)
 	cylm(self, wb2 + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["wood_dark"])
 	_sign_board(self, wb2 + Vector3(0, 2.02, 0), 1.45, 1.12, PI / 2)
-	_sign_text(self, wb2 + Vector3(0.10, 2.30, 0), "待ち時間", "WAIT TIME", 0.30, PI / 2)
-	wait_sign_mid_root = _carved_text(self, wb2 + Vector3(0.10, 1.78, 0), "約0分", 0.40, PI / 2, MATS["vermilion_letter"])
+	_sign_text(self, wb2 + Vector3(0.10, 2.30, 0), "待ち時間", "WAIT TIME", 0.30, PI / 2, null, "", 1.2, 0.42)
+	wait_sign_mid_root = _carved_text(self, wb2 + Vector3(0.10, 1.78, 0), "約0分", 0.40, PI / 2, MATS["vermilion_letter"], 1.20, 0.44)
 	# themed dressing inside the queue islands
 	_stone_tablet(Vector3(-4.0, 0, 14.45), 0.12)
 	_stone_tablet(Vector3(3.2, 0, 12.55), PI - 0.1)
@@ -3084,7 +4009,7 @@ func _build_shop_exit() -> void:
 	var awn := boxm(self, sp + Vector3(3.95, 2.85, 0), Vector3(1.9, 0.09, 5.2), MATS["canvas"])
 	awn.rotation.z = -0.28
 	_sign_board(self, sp + Vector3(3.42, 3.32, 0), 4.3, 0.92, PI / 2)
-	_sign_text(self, sp + Vector3(3.53, 3.32, 0), "探検用品店", "EXPEDITION SHOP", 0.66, PI / 2)
+	_sign_text(self, sp + Vector3(3.53, 3.32, 0), "探検用品店", "EXPEDITION SHOP", 0.66, PI / 2, null, "", 3.95, 0.74)
 	_sign_glow(sp + Vector3(5.2, 3.1, 0), 0.5, 6.0)
 	_crate(Vector3(-13.2, 0, 12.9), 0.66, 0.4)
 	_crate(Vector3(-13.2, 0.66, 12.9), 0.5, -0.15)
@@ -3098,7 +4023,7 @@ func _build_shop_exit() -> void:
 	for ax3 in [-14.1, -11.5]:
 		cylm(self, Vector3(ax3, 3.95, 18.4), 0.10, 0.13, 1.0, MATS["wood_dark"])
 	_sign_board(self, Vector3(-12.8, 3.58, 18.4), 2.5, 0.92)
-	_sign_text(self, Vector3(-12.8, 3.58, 18.50), "出口", "EXIT", 0.58)
+	_sign_text(self, Vector3(-12.8, 3.58, 18.50), "出口", "EXIT", 0.58, 0.0, null, "", 2.2, 0.74)
 	_sign_chains(self, 4.36, Vector3(-12.8, 4.10, 18.4), 0.95)
 	_sign_glow(Vector3(-12.8, 3.5, 20.0), 0.5, 6.0)
 	_lantern_post(Vector3(-15.6, 0, 6.0), 2.5)
@@ -3121,7 +4046,7 @@ func _build_alight_platform() -> void:
 	canopy.rotation.x = -0.05
 	boxm(self, Vector3(0, PLATFORM_Y + 3.78, -1.38), Vector3(25.2, 0.42, 0.12), MATS["wood_dark"])
 	_sign_board(self, Vector3(0, PLATFORM_Y + 2.62, -4.42), 3.1, 1.0)
-	_sign_text(self, Vector3(0, PLATFORM_Y + 2.62, -4.32), "降り場", "ALIGHTING", 0.72)
+	_sign_text(self, Vector3(0, PLATFORM_Y + 2.62, -4.32), "降り場", "ALIGHTING", 0.72, 0.0, null, "", 2.8, 0.82)
 	for lx in [-8.0, 0.0, 8.0]:
 		cylm(self, Vector3(lx, PLATFORM_Y + 3.55, -3.1), 0.02, 0.02, 0.45, MATS["steel_dark"])
 		var glow := _pmat(Color(1.0, 0.82, 0.52), 0.4)
@@ -3135,7 +4060,7 @@ func _build_alight_platform() -> void:
 	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -4.1), Vector3(-19.6, 0.85, -4.1), 0.04, MATS["wood_dark"])
 	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -2.7), Vector3(-19.6, 0.85, -2.7), 0.04, MATS["wood_dark"])
 	_sign_board(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.42), 1.8, 0.62, 0.0, true)
-	_sign_text(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.32), "出口 →", "EXIT →", 0.40)
+	_sign_text(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.32), "出口 →", "EXIT →", 0.40, 0.0, null, "", 1.55, 0.48)
 func _platform_slab(parent: Node, center: Vector3, size: Vector3) -> void:
 	# elevated slab on pillars: people can walk underneath (2.9m clear)
 	boxm(parent, Vector3(center.x, PLATFORM_Y - 0.16, center.z),
@@ -3211,7 +4136,7 @@ func _build_station() -> void:
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.55, 8.45), Vector3(1.5, 1.9, 0.10), MATS["steel_dark"])
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.38), Vector3(1.3, 1.55, 0.04), MATS["white_paint"])
 	_sign_board(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.40), 1.55, 0.58, PI, true)
-	_sign_text(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.30), "探検案内", "EXPEDITION GUIDE", 0.33, PI)
+	_sign_text(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.30), "探検案内", "EXPEDITION GUIDE", 0.33, PI, null, "", 1.3, 0.44)
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.52), Vector3(1.3, 1.55, 0.04), MATS["cream"])
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.95, 8.55), Vector3(1.1, 0.5, 0.03), MATS["wood_dark"])
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.25, 8.55), Vector3(1.1, 0.65, 0.03), _pmat(Color(0.72, 0.58, 0.36), 0.85))
@@ -3219,10 +4144,10 @@ func _build_station() -> void:
 	_build_alight_platform()
 	_build_panel()
 
-func _panel_label(parent: Node, pos: Vector3, text: String, size: int, c: Color, slope: float, en := "") -> Label3D:
-	var l := label3d(parent, pos, en if lang == "en" and en != "" else text, size, c)
+func _panel_label(parent: Node, pos: Vector3, text: String, size: int, c: Color, slope: float, en := "", max_w := 0.40) -> Label3D:
+	var l := label3d(parent, pos, en if lang == "en" and en != "" else text, size, c, 0.0, max_w)
 	if en != "":
-		panel_sign_labels.append({"label": l, "ja": text, "en": en})
+		panel_sign_labels.append({"label": l, "ja": text, "en": en, "max_w": max_w})
 	if sign_font:
 		l.font = sign_font  # themed serif, still flat for readability
 	l.rotation.x = -(PI / 2.0 - slope)
@@ -3251,7 +4176,7 @@ func _build_panel() -> void:
 	for bx2 in [-0.42, 0.42]:
 		cylm(root, Vector3(bx2, 0.94, 0.41), 0.022, 0.022, 0.03, MATS["bronze_dark"],
 			Vector3(PI / 2, 0, 0), 10)
-	_sign_text(root, Vector3(0, 0.94, 0.41), "操作盤", "CONTROL PANEL", 0.19, 0.0, MATS["bronze_dark"])
+	_sign_text(root, Vector3(0, 0.94, 0.41), "操作盤", "CONTROL PANEL", 0.19, 0.0, MATS["bronze_dark"], "", 0.86, 0.24)
 	# cable conduit down to the platform
 	cylm(root, Vector3(-0.68, 0.30, -0.30), 0.045, 0.045, 0.62, MATS["steel_dark"])
 	# sloped console top
@@ -3264,7 +4189,7 @@ func _build_panel() -> void:
 	var disp_c := console_c + basis * Vector3(0, 0.062, -0.26)
 	var disp := boxm(root, disp_c, Vector3(1.02, 0.035, 0.30), MATS["black"])
 	disp.rotation.x = slope
-	panel_display = _panel_label(root, disp_c + normal * 0.03, "乗車案内", 20, Color(0.55, 0.95, 0.62), slope)
+	panel_display = _panel_label(root, disp_c + normal * 0.03, "乗車案内", 20, Color(0.55, 0.95, 0.62), slope, "", 0.92)
 	# indicator lamps: gate / bar-check / ready
 	var lamp_defs := [["gate", -0.62, Color(0.85, 0.30, 0.20), "ゲート", "Gate"],
 		["signal", -0.62, Color(0.95, 0.55, 0.15), "合図", "Signal"],
@@ -3283,7 +4208,7 @@ func _build_panel() -> void:
 		spherem(root, lp + normal * 0.028, 0.042, lm, Vector3(1, 0.72, 1))
 		panel_lamps[d[0]] = lm
 		_mark_live(lm)
-		_panel_label(root, lp + basis * Vector3(0, 0.012, 0.08), d[3], 13, Color(0.96, 0.97, 0.94), slope, d[4])
+		_panel_label(root, lp + basis * Vector3(0, 0.012, 0.08), d[3], 13, Color(0.96, 0.97, 0.94), slope, d[4], 0.34)
 	# buttons: gate open / gate close / signal / dispatch (big)
 	var btn_defs := [["gate_open", -0.66, 0.095, Color(0.90, 0.58, 0.14), "ゲート開", "Open"],
 		["gate_close", -0.22, 0.095, Color(0.78, 0.30, 0.22), "ゲート閉", "Close"],
@@ -3297,7 +4222,7 @@ func _build_panel() -> void:
 		bm.emission = d[3]
 		bm.emission_energy_multiplier = 0.15
 		var btn := cylm(root, bp + normal * 0.045, d[2], d[2] * 1.06, 0.075, bm, Vector3(slope, 0, 0), 22)
-		_panel_label(root, bp + basis * Vector3(0, 0.02, -0.16), d[4], 16, Color(0.95, 0.95, 0.92), slope, d[5])
+		_panel_label(root, bp + basis * Vector3(0, 0.02, -0.16), d[4], 16, Color(0.95, 0.95, 0.92), slope, d[5], 0.40)
 		_mark_live(bm)
 		panel_buttons[d[0]] = {"pos": PANEL_POS + bp + normal * 0.08, "base": btn.position,
 			"normal": normal, "mat": bm, "node": btn, "press": 0.0, "color": d[3]}
@@ -3356,6 +4281,7 @@ func _update_panel_visuals(delta: float) -> void:
 		txt = _t("閉園", "Closed")
 	if panel_display and panel_display.text != txt:
 		panel_display.text = txt
+		_fit_label3d(panel_display, 0.92)
 
 
 # ---------- winch bicycle (pedal lift) ----------
@@ -3553,7 +4479,7 @@ func _pose_avatar() -> void:
 	node.position = BIKE_POS + Vector3(-0.08, 1.06 - 0.90 + bob, 0)
 	node.rotation = Vector3(0, PI / 2.0, 0)  # face +x, toward the lift
 	avatar["stand"].rotation = Vector3(0.06, 0, sin(pedal_angle) * 0.035)
-	_play_person(avatar, "drive")
+	_play_person(avatar, "pedal" if avatar.get("quat", false) else "drive")
 	# legs follow the pedals: crank centre is 0.12 ahead / 0.56 below the hips
 	for leg in [["hip_r", "knee_r", "ankle_r", pedal_angle],
 			["hip_l", "knee_l", "ankle_l", pedal_angle + PI]]:
@@ -3662,12 +4588,12 @@ func _build_stage2_props() -> void:
 	photo_flash.omni_range = 16.0
 	add_child(photo_flash)
 	_sign_board(self, cam_pos + Vector3(-0.85, 1.05, 0.55), 1.05, 0.52, 0.5, true)
-	_sign_text(self, cam_pos + Vector3(-0.80, 1.05, 0.62), "写真", "PHOTO", 0.34, 0.5)
+	_sign_text(self, cam_pos + Vector3(-0.80, 1.05, 0.62), "写真", "PHOTO", 0.34, 0.5, null, "", 0.85, 0.4)
 	# priority-pass lane sign + gold carpet at the queue entrance
 	boxm(self, Vector3(11.85, 0.035, 20.6), Vector3(1.05, 0.05, 3.6), _pmat(Color(0.72, 0.55, 0.22), 0.9))
 	cylm(self, Vector3(12.75, 1.05, 19.6), 0.055, 0.07, 2.1, MATS["wood_dark"])
 	_sign_board(self, Vector3(12.75, 2.45, 19.6), 1.85, 0.68)
-	_sign_text(self, Vector3(12.75, 2.45, 19.70), "優先パス", "PRIORITY PASS", 0.44)
+	_sign_text(self, Vector3(12.75, 2.45, 19.70), "優先パス", "PRIORITY PASS", 0.44, 0.0, null, "", 1.6, 0.54)
 	_sign_chains(self, 3.05, Vector3(12.75, 2.80, 19.6), 0.70)
 	# merchandise display in front of the expedition shop: goods table,
 	# ride-photo board and a live price sign
@@ -3700,9 +4626,9 @@ func _build_stage2_props() -> void:
 			boxm(self, pb + Vector3(0.09, 1.86 - r * 0.42, -0.78 + c * 0.52),
 				Vector3(0.02, 0.20, 0.32), _pmat(goods_cols[(r * 4 + c) % 6], 0.6))
 	_sign_board(self, pb + Vector3(0.05, 2.42, 0), 1.7, 0.58, PI / 2, true)
-	_sign_text(self, pb + Vector3(0.16, 2.42, 0), "ライド写真", "RIDE PHOTO", 0.36, PI / 2)
+	_sign_text(self, pb + Vector3(0.16, 2.42, 0), "ライド写真", "RIDE PHOTO", 0.36, PI / 2, null, "", 1.45, 0.44)
 	shop_price_label = label3d(self, Vector3(-13.75, 2.25, 15.8), "", 56,
-		Color(0.99, 0.93, 0.72), PI / 2)
+		Color(0.99, 0.93, 0.72), PI / 2, 3.4)
 
 func _apply_upgrades_visual() -> void:
 	if motor_node:
@@ -3715,8 +4641,10 @@ func _apply_upgrades_visual() -> void:
 		cover.visible = not up_extra_car
 	if shop_price_label:
 		shop_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]], "%s %d / Photo %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]])
+		_fit_label3d(shop_price_label, 3.4)
 	if shop2_price_label and is_instance_valid(shop2_price_label):
 		shop2_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]], "%s %d / Photo %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]])
+		_fit_label3d(shop2_price_label, 3.4)
 	_update_train_transform()
 
 func _upgrade_defs() -> Array:
@@ -3849,9 +4777,10 @@ func _rebuild_staff_visuals() -> void:
 		var stand: Node3D = person["stand"]
 		var accent: Material = _pmat(accents[look % accents.size()], 0.7)
 		# uniform cap with an accent band + neck scarf: no two staff alike
-		cylm(stand, Vector3(0, 1.905, 0), 0.165, 0.185, 0.11, _pmat(Color(0.16, 0.44, 0.42), 0.8), Vector3.ZERO, 16)
-		cylm(stand, Vector3(0, 1.862, 0), 0.188, 0.192, 0.035, accent, Vector3.ZERO, 16)
-		boxm(stand, Vector3(0, 1.845, 0.24), Vector3(0.27, 0.03, 0.19), _pmat(Color(0.16, 0.44, 0.42), 0.8))
+		var cap_y := 1.80 if person.get("quat", false) else 1.905
+		cylm(stand, Vector3(0, cap_y, 0), 0.135 if person.get("quat", false) else 0.165, 0.155 if person.get("quat", false) else 0.185, 0.11, _pmat(Color(0.16, 0.44, 0.42), 0.8), Vector3.ZERO, 16)
+		cylm(stand, Vector3(0, cap_y - 0.043, 0), 0.158 if person.get("quat", false) else 0.188, 0.162 if person.get("quat", false) else 0.192, 0.035, accent, Vector3.ZERO, 16)
+		boxm(stand, Vector3(0, cap_y - 0.06, 0.20 if person.get("quat", false) else 0.24), Vector3(0.23, 0.03, 0.16) if person.get("quat", false) else Vector3(0.27, 0.03, 0.19), _pmat(Color(0.16, 0.44, 0.42), 0.8))
 		var scarf := cylm(stand, Vector3(0, 1.52, 0), 0.115, 0.135, 0.10, accent, Vector3.ZERO, 14)
 		scarf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		boxm(stand, Vector3(0.10, 1.30, 0.20), Vector3(0.11, 0.07, 0.03), MATS["gold"])
@@ -3878,9 +4807,12 @@ func _rebuild_staff_visuals() -> void:
 				lamp_m.emission = Color(0.30, 0.90, 0.40)
 				lamp_m.emission_energy_multiplier = 1.2
 				spherem(stand, Vector3(0.34, 1.30, 0.22), 0.045, lamp_m)
-		_merge_subtree(stand, [person["joints"]["sh_l"],
+		var merge_exclude: Array = [person["joints"]["sh_l"],
 			person["joints"]["sh_r"], person["joints"]["hip_l"],
-			person["joints"]["hip_r"]])
+			person["joints"]["hip_r"]]
+		if person.has("model"):
+			merge_exclude.append(person["model"])
+		_merge_subtree(stand, merge_exclude)
 		_attach_seasonal_outfit(person, look, true)
 		var def: Array = STAFF_POST_POS.get(post, STAFF_POST_POS[""])
 		var base_pos: Vector3 = def[0]
@@ -4343,6 +5275,8 @@ func _update_train2(delta: float) -> void:
 		or not closing)
 	if want_stop and dist_station < 20.0 and travelled2 > lift_b:
 		target_v = minf(target_v, maxf(0.0, (dist_station - 0.15) * 0.38))
+	elif travelled2 > lift_b:
+		target_v = _span_speed_adjust(0, train2_s, target_v)
 	train2_v = move_toward(train2_v, target_v, delta * 2.6)
 	var gap := _dist_ahead(train2_s, train_s)
 	if gap < _gap_min() + 7.0:
@@ -4637,38 +5571,15 @@ func _torso(parent: Node, pelvis_y: float, shirt_m: Material, pants_m: Material)
 	cylm(parent, Vector3(0, pelvis_y + 0.60, 0), 0.105, 0.125, 0.07, shirt_m, Vector3.ZERO, 14)
 
 func _make_person(shirt: Color, pants: Color, skin: Color, hair: Color, style: int, hscale: float) -> Dictionary:
+	# Quaternius Universal Base Characters (CC0, adopted 2026-12-16):
+	# guests, staff and the player avatar all use the clothed, ~+11%
+	# prototype body. Procedural rig below is only a load-failure fallback.
+	if char_mode == "quaternius":
+		var qp := _make_person_quat(shirt, pants, skin, hair, style, hscale)
+		if not qp.is_empty():
+			return qp
 	var root := Node3D.new()
 	root.scale = Vector3.ONE * hscale
-	# Kenney Mini Characters (CC0): 2 skinned meshes + walk/idle/sit anims.
-	# Staff uniform colour selects the worker variant.
-	var variant := 13 if shirt.is_equal_approx(Color(0.20, 0.58, 0.55)) \
-			or shirt.is_equal_approx(Color(0.22, 0.64, 0.60)) \
-			else absi(style * 7 + int(shirt.r * 10.0) + int(pants.g * 10.0)) % 13
-	var stand_k := Node3D.new()
-	root.add_child(stand_k)
-	var shadow_mat_k := _pmat(Color(0.05, 0.07, 0.05, 0.42), 1.0)
-	shadow_mat_k.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	shadow_mat_k.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	var disc_k := cylm(stand_k, Vector3(0.06, 0.02, 0.04), 0.34, 0.34, 0.015, shadow_mat_k, Vector3.ZERO, 20)
-	disc_k.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var model := _kenney_instance(KENNEY_CHARS[variant], stand_k, Vector3.ZERO, 2.18)
-	if model:
-		var sit_k := Node3D.new()
-		sit_k.visible = false
-		root.add_child(sit_k)
-		var joints_k := {}
-		for jn in ["sh_l", "el_l", "sh_r", "el_r", "hip_l", "knee_l", "ankle_l", "hip_r", "knee_r", "ankle_r"]:
-			joints_k[jn] = Node3D.new()
-		var ap := _find_anim(model)
-		if ap:
-			for an in ap.get_animation_list():
-				ap.get_animation(an).loop_mode = Animation.LOOP_LINEAR
-			ap.play("idle")
-			ap.seek(randf() * 1.5, true)
-		return {"node": root, "stand": stand_k, "sit": sit_k, "joints": joints_k,
-				"anim": ap, "model": model}
-	root.remove_child(stand_k)
-	stand_k.queue_free()
 	var shirt_m := _tmat(_noise_tex(80 + style, 0.18, 0.08, 0.6), shirt, 0.92)
 	var pants_m := _tmat(_noise_tex(90 + style, 0.18, 0.08, 0.6), pants, 0.94)
 	var skin_m := _pmat(skin, 0.62)
@@ -4992,6 +5903,14 @@ func _seasonal_outfit(parent: Node, seed_v: int, uniform: bool) -> Dictionary:
 
 func _attach_seasonal_outfit(person: Dictionary, seed_v: int, uniform := false) -> void:
 	var sets: Array = [_seasonal_outfit(person["stand"], seed_v, uniform)]
+	if person.get("quat", false):
+		# Quaternius torso is narrower than the accessory panels were
+		# drawn for; pull the seasonal sets in so coats/hats sit on the
+		# body instead of floating as slabs (verified in winter shot).
+		for season_key in sets[0]:
+			var outfit_root: Node3D = sets[0][season_key]
+			outfit_root.scale = Vector3(0.68, 0.92, 0.62)
+			outfit_root.position.y = -0.015
 	# Procedural fallback has a separate seated body 0.82m lower.
 	if person.has("sit") and person["sit"].get_child_count() > 0:
 		var sit_set := _seasonal_outfit(person["sit"], seed_v, uniform)
@@ -5235,7 +6154,55 @@ func _spawn_burst(n: int, at_slot: bool) -> void:
 		left -= gsize
 
 func _queue_slot_d(index: int) -> float:
-	return maxf(0.0, _queue_total() - 3.0 - float(index) * 0.95)
+	# index is a ROW index now: guests queue two abreast (one car
+	# seats two), so each row holds a pair.
+	return maxf(0.0, _queue_total() - 3.0 - float(index) * 1.05)
+
+func _queue_rows(slot: int, priority_lane: bool) -> Dictionary:
+	# Map guest instance id -> {row, offset}. Rows are formed inside
+	# each group (2+2, 3 = 2+1, 1 = centred) so a group never splits
+	# across strangers; priority guests form rows in their own lane.
+	var out := {}
+	var row := 0
+	var cur_group := -999999
+	var in_row := 0
+	for g in _queue_of(slot):
+		if g["phase"] != "queue" or bool(g["priority"]) != priority_lane:
+			continue
+		if int(g["group"]) != cur_group:
+			if in_row == 1:
+				row += 1  # previous group's single guest keeps its row
+			cur_group = int(g["group"])
+			in_row = 0
+		if in_row >= 2:
+			row += 1
+			in_row = 0
+		out[g["node"].get_instance_id()] = {"row": row,
+			"offset": -0.36 if in_row == 0 else 0.36, "pair": true}
+		in_row += 1
+	# a lone guest in a row stands centred
+	var row_counts := {}
+	for key in out:
+		var r: int = out[key]["row"]
+		row_counts[r] = int(row_counts.get(r, 0)) + 1
+	for key in out:
+		if int(row_counts[out[key]["row"]]) == 1:
+			out[key]["offset"] = 0.0
+			out[key]["pair"] = false
+	return out
+
+func _queue_side_offset(path: Array, d: float, offset: float) -> Vector3:
+	if absf(offset) < 0.01:
+		return Vector3.ZERO
+	var total := _path_total(path)
+	var a := _path_pos_at(path, clampf(d - 0.4, 0.0, total))
+	var b := _path_pos_at(path, clampf(d + 0.4, 0.0, total))
+	var dir := b - a
+	dir.y = 0.0
+	if dir.length() < 0.01:
+		return Vector3.ZERO
+	dir = dir.normalized()
+	return Vector3(dir.z, 0, -dir.x) * offset
 
 # ---------- gate guiding (player assigns groups to cars) ----------
 # The player aims at a waiting group and chooses which car's gate
@@ -5485,6 +6452,8 @@ func _update_guests(delta: float) -> void:
 
 func _update_queue(delta: float, slot: int) -> void:
 	var q := _queue_of(slot)
+	var rows_normal := _queue_rows(slot, false)
+	var rows_prio := _queue_rows(slot, true)
 	var i := 0
 	var staged_before := 0
 	while i < q.size():
@@ -5497,14 +6466,15 @@ func _update_queue(delta: float, slot: int) -> void:
 		var path: Array = _fastpass_path(slot) if g["priority"] else _queue_path(slot)
 		var path_total := _path_total(path)
 		var target: float
+		var row_info: Dictionary = (rows_prio if g["priority"] else rows_normal).get(
+			g["node"].get_instance_id(), {"row": 0, "offset": 0.0})
+		var side_off := float(row_info.get("offset", 0.0))
+		g["queue_row"] = int(row_info.get("row", 0))
+		g["queue_offset"] = side_off
 		if g["priority"]:
-			var prio_before := 0
-			for j in i:
-				if q[j]["priority"] and q[j]["phase"] == "queue":
-					prio_before += 1
-			target = maxf(0.0, path_total - 3.0 - float(prio_before) * 0.95)
+			target = maxf(0.0, path_total - 3.0 - float(row_info.get("row", 0)) * 1.05)
 		else:
-			target = _queue_slot_d(i - staged_before)
+			target = _queue_slot_d(int(row_info.get("row", 0)))
 		var d: float = g["queue_d"]
 		if absf(target - d) > 0.03:
 			var speed := 2.6 if g["priority"] else 1.45
@@ -5512,7 +6482,8 @@ func _update_queue(delta: float, slot: int) -> void:
 			g["queue_d"] = d + step
 			g["walk_phase"] += delta * 7.4
 			var gait_cos := _pose_walk(g, g["walk_phase"])
-			var pos := _path_pos_at(path, g["queue_d"])
+			var pos := _path_pos_at(path, g["queue_d"]) \
+				+ _queue_side_offset(path, float(g["queue_d"]), side_off)
 			pos.y += absf(gait_cos) * 0.035
 			g["node"].global_position = pos
 			var ahead := _path_pos_at(path, clampf(g["queue_d"] + (0.6 if step > 0.0 else -0.6), 0.0, path_total))
@@ -5522,7 +6493,7 @@ func _update_queue(delta: float, slot: int) -> void:
 				g["node"].rotation.y = atan2(dir.x, dir.z)
 		else:
 			_pose_neutral(g)
-			var pos2 := _path_pos_at(path, d)
+			var pos2 := _path_pos_at(path, d) + _queue_side_offset(path, d, side_off)
 			g["node"].global_position = pos2
 			var ahead2 := _path_pos_at(path, minf(path_total, d + 0.6))
 			var dir2 := ahead2 - pos2
@@ -5610,10 +6581,7 @@ func _update_wait2_sign() -> void:
 	if txt == wait2_sign_text or wait2_sign_root == null:
 		return
 	wait2_sign_text = txt
-	for child in wait2_sign_root.get_children():
-		var mi := child as MeshInstance3D
-		if mi and mi.mesh is TextMesh:
-			(mi.mesh as TextMesh).text = txt
+	_set_carved_text(wait2_sign_root, txt)
 
 func _update_wait_sign() -> void:
 	var mins := 0
@@ -5624,21 +6592,19 @@ func _update_wait_sign() -> void:
 		return
 	wait_sign_text = txt
 	for root in [wait_sign_root, wait_sign_mid_root]:
-		if root == null:
-			continue
-		for child in root.get_children():
-			var mi := child as MeshInstance3D
-			if mi and mi.mesh is TextMesh:
-				(mi.mesh as TextMesh).text = txt
+		if root != null:
+			_set_carved_text(root, txt)
 
 # ---------- stage 3: decorations / prefab coasters / second coaster ----------
 func _fully_automated() -> bool:
 	return up_motor and up_auto_dispatch and up_auto_bar
 
-func _register_name_sign(slot: int, parent: Node, pos: Vector3, height: float, rot_y: float) -> void:
-	var node := _carved_text(parent, pos, _coaster_name_disp(slot), height, rot_y)
+func _register_name_sign(slot: int, parent: Node, pos: Vector3, height: float, rot_y: float,
+		max_w := 9.65, max_h := 1.22) -> void:
+	var node := _carved_text(parent, pos, _coaster_name_disp(slot), height, rot_y,
+		null, max_w, max_h)
 	name_signs.append({"slot": slot, "parent": parent, "pos": pos,
-		"height": height, "rot": rot_y, "node": node})
+		"height": height, "rot": rot_y, "node": node, "max_w": max_w, "max_h": max_h})
 
 func _refresh_name_signs(slot := -1) -> void:
 	for e in name_signs:
@@ -5649,11 +6615,9 @@ func _refresh_name_signs(slot := -1) -> void:
 		if is_instance_valid(e["node"]):
 			e["node"].queue_free()
 		var nm: String = _coaster_name_disp(int(e["slot"]))
-		var h: float = float(e["height"])
-		var eff_len := float(nm.length()) * (0.58 if lang == "en" else 1.0)
-		if eff_len > 8.0:
-			h *= clampf(8.0 / eff_len, 0.45, 1.0)
-		e["node"] = _carved_text(e["parent"], e["pos"], nm, h, float(e["rot"]))
+		e["node"] = _carved_text(e["parent"], e["pos"], nm, float(e["height"]),
+			float(e["rot"]), null, float(e.get("max_w", 9.65)),
+			float(e.get("max_h", 1.22)))
 
 func _set_coaster_name(slot: int, nm: String) -> bool:
 	nm = nm.strip_edges()
@@ -5764,7 +6728,7 @@ func _build_decor_node(id: String) -> Node3D:
 			for px in [-0.55, 0.55]:
 				cylm(root, Vector3(px, 0.65, 0), 0.05, 0.07, 1.3, MATS["wood_dark"])
 			_sign_board(root, Vector3(0, 1.55, 0), 1.7, 0.72)
-			_sign_text(root, Vector3(0, 1.55, 0.10), "探検", "EXPEDITION", 0.48)
+			_sign_text(root, Vector3(0, 1.55, 0.10), "探検", "EXPEDITION", 0.48, 0.0, null, "", 1.45, 0.56)
 		"fountain":
 			cylm(root, Vector3(0, 0.35, 0), 1.55, 1.70, 0.70, MATS["stone"], Vector3.ZERO, 22)
 			var water := _pmat(Color(0.30, 0.58, 0.72), 0.15, 0.1)
@@ -5816,7 +6780,7 @@ func _place_decor(id: String, pos: Vector3, rot_y: float, free := false) -> bool
 	var d := _decor_def(id)
 	if d.is_empty():
 		return false
-	pos.y = 0.0
+	pos.y = _terrain_height_at(pos.x, pos.z)
 	if not _decor_valid(pos):
 		_play_sfx("denied", -12.0)
 		_show_message(_t("そこには配置できません（コース・駅・待ち列を避けてください）",
@@ -5955,6 +6919,9 @@ func _buy_prefab(slot: int, lv: int, force := false) -> bool:
 		custom_active = false
 	else:
 		custom2_active = false
+	c_gimmicks[slot] = []
+	c_custom_cost[slot] = 0
+	c_material[slot] = _prefab_material(lv)
 	if slot == 0:
 		_build_track_curve()
 		_build_track_mesh()
@@ -5990,6 +6957,9 @@ func _remove_coaster(slot: int) -> bool:
 	c_cost[slot] = 0
 	custom2_active = false
 	custom2_pts = []
+	c_gimmicks[slot] = []
+	c_custom_cost[slot] = 0
+	c_material[slot] = "wood"
 	c_decor_lv[slot] = 0
 	remove_armed = -1
 	while not queue2.is_empty():
@@ -6015,85 +6985,263 @@ func _ring(parent: Node, center: Vector3, r: float, material: Material, plane :=
 			beam(parent, prev, pt, 0.09, material, 8)
 		prev = pt
 
-func _build_gimmicks(parent: Node, c: Curve3D, length: float, lv: int, offset: Vector3) -> void:
-	if lv < 2:
+# ----- terrain editing (batch 4) -----
+func _terrain_init() -> void:
+	if terrain_heights.size() == TERRAIN_NX * TERRAIN_NZ:
 		return
-	var top: float = _lift_top_y(0) if offset == Vector3.ZERO else [7.3, 7.3, 8.9, 11.5, 14.7, 17.9][clampi(lv, 1, 5)]
-	var wide: float = [0.0, 0.0, 0.8, 1.8, 2.8, 3.8][clampi(lv, 1, 5)]
-	var steel: Material = MATS["steel_dark"]
-	var accent: Material = MATS["red_paint"]
-	# helix: spiral track wrapping the lift turn
-	var gsx: float = [0.0, 0.84, 0.96, 1.10, 1.24, 1.40][clampi(lv, 1, 5)]
-	var gsz: float = [0.0, 0.88, 0.97, 1.08, 1.18, 1.30][clampi(lv, 1, 5)]
-	var hc := Vector3((19.5 + wide * 0.6) * gsx, 0, -13.5 * gsz) + offset
-	var prev := Vector3.ZERO
-	for i in 49:
-		var t := float(i) / 48.0
-		var a := t * TAU * 2.0
-		var pt := hc + Vector3(cos(a) * 3.1, 1.2 + t * (top - 1.6), sin(a) * 3.1)
-		if i > 0:
-			beam(parent, prev, pt, 0.085, accent, 8)
-		prev = pt
-	for i in 6:
-		var a2 := TAU * float(i) / 6.0
-		beam(parent, hc + Vector3(cos(a2) * 3.1, 0, sin(a2) * 3.1),
-			hc + Vector3(cos(a2) * 3.1, top * 0.8, sin(a2) * 3.1), 0.07, steel, 8)
-	if lv >= 3:
-		# vertical loop over the drop + corkscrew around the return hill
-		var lr := clampf(top * 0.34, 2.4, 4.6)
-		_ring(parent, Vector3(10.5 * gsx, lr + 0.7, (-22 - wide * 0.5) * gsz) + offset, lr, accent)
-		beam(parent, Vector3(10.5 * gsx - lr, 0, (-22 - wide * 0.5) * gsz) + offset,
-			Vector3(10.5 * gsx - lr * 0.4, lr + 0.7, (-22 - wide * 0.5) * gsz) + offset, 0.09, steel, 8)
-		beam(parent, Vector3(10.5 * gsx + lr, 0, (-22 - wide * 0.5) * gsz) + offset,
-			Vector3(10.5 * gsx + lr * 0.4, lr + 0.7, (-22 - wide * 0.5) * gsz) + offset, 0.09, steel, 8)
-		var hill_y: float = 1.0 + (top - 1.0) * 0.5
-		var prev2 := Vector3.ZERO
-		for i in 41:
-			var t2 := float(i) / 40.0
-			var a3 := t2 * TAU * 1.5
-			var pt2 := Vector3((-3.4 + t2 * 6.8) * gsx, hill_y + sin(a3) * 1.55,
-				(-19 - wide * 0.4) * gsz + cos(a3) * 1.55) + offset
-			if i > 0:
-				beam(parent, prev2, pt2, 0.08, MATS["teal_paint"], 8)
-			prev2 = pt2
-	if lv >= 4:
-		# immelmann half-loop at the west turn + zero-G roll over the hill
-		var ic := Vector3((-12.5 - wide * 0.4) * gsx, 0, -15.5 * gsz) + offset
-		var ir := clampf(top * 0.30, 2.2, 4.2)
-		var prev3 := Vector3.ZERO
-		for i in 21:
-			var a4 := PI * float(i) / 20.0
-			var pt3 := ic + Vector3(cos(a4) * ir, 0.8 + sin(a4) * ir * 1.5, sin(a4) * 1.2)
-			if i > 0:
-				beam(parent, prev3, pt3, 0.09, accent, 8)
-			prev3 = pt3
-		var hill_y2: float = 1.0 + (top - 1.0) * 0.5
-		for strand in 2:
-			var prev4 := Vector3.ZERO
-			for i in 33:
-				var t4 := float(i) / 32.0
-				var a5 := t4 * TAU + float(strand) * PI
-				var pt4 := Vector3(-2.6 + t4 * 5.2, hill_y2 + 1.9 + sin(a5) * 0.85,
-					-18.5 - wide * 0.4 + cos(a5) * 0.85) + offset
-				if i > 0:
-					beam(parent, prev4, pt4, 0.06, MATS["gold"], 8)
-				prev4 = pt4
-	if lv >= 5:
-		# cobra roll: twin loops flanking the drop, launch boosters on exit
-		var cr := clampf(top * 0.26, 2.2, 3.8)
-		_ring(parent, Vector3(3.5, cr + 0.7, -22.5 - wide * 0.5) + offset, cr, MATS["teal_paint"])
-		_ring(parent, Vector3(14.5, cr + 0.7, -22.5 - wide * 0.5) + offset, cr, MATS["teal_paint"])
-		var glow := _pmat(Color(0.35, 0.85, 0.95), 0.3)
-		glow.emission_enabled = true
-		glow.emission = Color(0.25, 0.75, 0.95)
-		glow.emission_energy_multiplier = 1.8
-		for i in 7:
-			var bx := 8.6 + float(i) * 0.95
-			var bz := -0.4 - float(i) * float(i) * 0.055
-			boxm(parent, Vector3(bx, 0.75, bz) + offset, Vector3(0.55, 0.5, 0.28), steel)
-			boxm(parent, Vector3(bx, 1.06, bz) + offset, Vector3(0.55, 0.10, 0.30), glow)
+	terrain_heights.resize(TERRAIN_NX * TERRAIN_NZ)
+	terrain_water.resize(TERRAIN_NX * TERRAIN_NZ)
+	terrain_heights.fill(0.0)
+	terrain_water.fill(0)
 
-# ----- second coaster: station / queue / shop / automatic operation -----
+func _terrain_height_at(x: float, z: float) -> float:
+	_terrain_init()
+	var fx := clampf((x - TERRAIN_X0) / TERRAIN_CELL, 0.0, float(TERRAIN_NX - 1))
+	var fz := clampf((z - TERRAIN_Z0) / TERRAIN_CELL, 0.0, float(TERRAIN_NZ - 1))
+	var ix := mini(int(floor(fx)), TERRAIN_NX - 2)
+	var iz := mini(int(floor(fz)), TERRAIN_NZ - 2)
+	var ux := fx - float(ix)
+	var uz := fz - float(iz)
+	var h00 := terrain_heights[iz * TERRAIN_NX + ix]
+	var h10 := terrain_heights[iz * TERRAIN_NX + ix + 1]
+	var h01 := terrain_heights[(iz + 1) * TERRAIN_NX + ix]
+	var h11 := terrain_heights[(iz + 1) * TERRAIN_NX + ix + 1]
+	return lerpf(lerpf(h00, h10, ux), lerpf(h01, h11, ux), uz)
+
+func _terrain_protected(x: float, z: float) -> bool:
+	# station / queue / shop / promenade / fast-pass lane / walk routes
+	# of both coaster areas, plus a corridor under each track.
+	for off_x in [0.0, C2_OFFSET.x]:
+		if off_x > 0.0 and c_lv[1] <= 0 and not (editor_active and editor_slot == 1):
+			continue
+		var lx: float = x - float(off_x)
+		if lx > -21.0 and lx < 17.0 and z > -7.0 and z < 22.0:
+			return true
+		if lx > -26.0 and lx < 26.0 and z >= 22.0 and z < 28.0:
+			return true
+	for slot in 2:
+		var fr: Dictionary = track_frames[slot]
+		if fr.is_empty():
+			continue
+		var positions: Array = fr["pos"]
+		for i in range(0, positions.size(), 6):
+			var p: Vector3 = positions[i]
+			if Vector2(p.x - x, p.z - z).length() < 3.4:
+				return true
+	return false
+
+func _terrain_apply(center: Vector3, tool: String, brush := -1.0) -> int:
+	_terrain_init()
+	var radius := terrain_brush if brush < 0.0 else brush
+	var changed := 0
+	for iz in TERRAIN_NZ:
+		for ix in TERRAIN_NX:
+			var x := TERRAIN_X0 + float(ix) * TERRAIN_CELL
+			var z := TERRAIN_Z0 + float(iz) * TERRAIN_CELL
+			var dist := Vector2(x - center.x, z - center.z).length()
+			if dist > radius or _terrain_protected(x, z):
+				continue
+			var fall := 0.5 + 0.5 * cos(PI * clampf(dist / radius, 0.0, 1.0))
+			var idx := iz * TERRAIN_NX + ix
+			var old := terrain_heights[idx]
+			match tool:
+				"raise": terrain_heights[idx] = clampf(old + 0.45 * fall, -1.6, 4.5)
+				"hill": terrain_heights[idx] = clampf(old + 0.85 * fall, -1.6, 4.5)
+				"dig":
+					terrain_heights[idx] = clampf(old - 0.45 * fall, -1.6, 4.5)
+					if terrain_heights[idx] > -0.2:
+						terrain_water[idx] = 0
+				"water":
+					terrain_heights[idx] = minf(old, -0.55)
+					terrain_water[idx] = 1
+				"flat":
+					terrain_heights[idx] = move_toward(old, 0.0, 0.6 * fall)
+					terrain_water[idx] = 0
+			if absf(terrain_heights[idx] - old) > 0.001 or tool == "water":
+				changed += 1
+	if changed > 0:
+		_build_terrain()
+		_refresh_decor_heights()
+	return changed
+
+func _build_terrain() -> void:
+	_terrain_init()
+	if terrain_root == null:
+		terrain_root = Node3D.new()
+		add_child(terrain_root)
+	for ch in terrain_root.get_children():
+		terrain_root.remove_child(ch)
+		ch.queue_free()
+	var any := false
+	for h in terrain_heights:
+		if absf(h) > 0.01:
+			any = true
+			break
+	if not any and not terrain_water.has(1):
+		return
+	# one merged heightfield mesh + one water mesh (Web part budget)
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	var grass := Color(0.30, 0.52, 0.28)
+	var dry := Color(0.55, 0.58, 0.34)
+	var dirt := Color(0.48, 0.38, 0.27)
+	var sand := Color(0.76, 0.68, 0.50)
+	for iz in TERRAIN_NZ - 1:
+		for ix in TERRAIN_NX - 1:
+			var quad: Array = []
+			for d in [[0, 0], [1, 0], [0, 1], [1, 1]]:
+				var gx: int = ix + int(d[0])
+				var gz: int = iz + int(d[1])
+				var x := TERRAIN_X0 + float(gx) * TERRAIN_CELL
+				var z := TERRAIN_Z0 + float(gz) * TERRAIN_CELL
+				var h := terrain_heights[gz * TERRAIN_NX + gx]
+				var col := grass.lerp(dry, clampf(h / 3.5, 0.0, 1.0))
+				if h < -0.15:
+					col = sand.lerp(dirt, clampf(-h / 1.6, 0.0, 1.0))
+				quad.append([Vector3(x, h + 0.02, z), col])
+			for tri in [[0, 2, 1], [1, 2, 3]]:
+				var a: Vector3 = quad[tri[0]][0]
+				var b: Vector3 = quad[tri[1]][0]
+				var c: Vector3 = quad[tri[2]][0]
+				var n := (b - a).cross(c - a).normalized()
+				if n.y < 0.0:
+					n = -n
+				for vi in tri:
+					verts.append(quad[vi][0])
+					normals.append(n)
+					colors.append(quad[vi][1])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.95
+	mesh.surface_set_material(0, mat)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	terrain_root.add_child(mi)
+	# water surface over dug/waterside cells
+	var wverts := PackedVector3Array()
+	for iz in TERRAIN_NZ - 1:
+		for ix in TERRAIN_NX - 1:
+			var wet := false
+			for d in [[0, 0], [1, 0], [0, 1], [1, 1]]:
+				if terrain_water[(iz + int(d[1])) * TERRAIN_NX + ix + int(d[0])] == 1:
+					wet = true
+			if not wet:
+				continue
+			var x0 := TERRAIN_X0 + float(ix) * TERRAIN_CELL
+			var z0 := TERRAIN_Z0 + float(iz) * TERRAIN_CELL
+			var x1 := x0 + TERRAIN_CELL
+			var z1 := z0 + TERRAIN_CELL
+			var y := 0.10
+			for v in [Vector3(x0, y, z0), Vector3(x0, y, z1), Vector3(x1, y, z0),
+					Vector3(x1, y, z0), Vector3(x0, y, z1), Vector3(x1, y, z1)]:
+				wverts.append(v)
+	if wverts.size() > 0:
+		var warrays := []
+		warrays.resize(Mesh.ARRAY_MAX)
+		warrays[Mesh.ARRAY_VERTEX] = wverts
+		var wnormals := PackedVector3Array()
+		wnormals.resize(wverts.size())
+		wnormals.fill(Vector3.UP)
+		warrays[Mesh.ARRAY_NORMAL] = wnormals
+		var wmesh := ArrayMesh.new()
+		wmesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, warrays)
+		var wmat := _pmat(Color(0.16, 0.42, 0.62, 0.72), 0.12)
+		wmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		wmesh.surface_set_material(0, wmat)
+		var wmi := MeshInstance3D.new()
+		wmi.mesh = wmesh
+		wmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		terrain_root.add_child(wmi)
+
+func _refresh_decor_heights() -> void:
+	for it in decor_items:
+		var pos: Vector3 = it["pos"]
+		pos.y = _terrain_height_at(pos.x, pos.z)
+		it["pos"] = pos
+		if is_instance_valid(it.get("node")):
+			it["node"].position = pos
+
+func _build_gimmick_structures(parent: Node, slot: int, offset: Vector3) -> void:
+	# Physical structures for span elements. Loop/roll elements need no
+	# extra structure: the course geometry and track frames themselves
+	# invert (batch 4), so rails/ties/car all roll together.
+	var fr: Dictionary = track_frames[slot]
+	if fr.is_empty():
+		return
+	for rec in fr["tunnel_spans"]:
+		var s := float(rec["s0"])
+		while s < float(rec["s1"]):
+			var f := _frame_at(slot, s)
+			var p: Vector3 = f["pos"]
+			var basis: Basis = f["basis"]
+			var side: Vector3 = f["side"]
+			var up: Vector3 = f["up"]
+			for sx in [-1.15, 1.15]:
+				var wall := boxm(parent, p + side * sx + up * 1.05,
+					Vector3(0.28, 2.5, 1.55), MATS["stone_dark"])
+				wall.basis = basis
+			var roof := boxm(parent, p + up * 2.42,
+				Vector3(2.65, 0.32, 1.55), MATS["stone"])
+			roof.basis = basis
+			s += 1.5
+	for rec in fr["launch_spans"]:
+		var s2 := float(rec["s0"])
+		while s2 < float(rec["s1"]):
+			var f2 := _frame_at(slot, s2)
+			var p2: Vector3 = f2["pos"]
+			for sx2 in [-0.72, 0.72]:
+				var rail := boxm(parent, p2 + (f2["side"] as Vector3) * sx2
+					+ (f2["up"] as Vector3) * 0.02,
+					Vector3(0.16, 0.22, 1.05), MATS["steel_dark"])
+				rail.basis = f2["basis"]
+			var lamp := boxm(parent, p2 + (f2["side"] as Vector3) * 0.95
+				+ (f2["up"] as Vector3) * 0.30, Vector3(0.14, 0.14, 0.14),
+				MATS["gold"])
+			lamp.basis = f2["basis"]
+			s2 += 1.0
+	for rec in fr["splash_spans"]:
+		var mid := (float(rec["s0"]) + float(rec["s1"])) * 0.5
+		var f3 := _frame_at(slot, mid)
+		var p3: Vector3 = f3["pos"]
+		var water_mat := _pmat(Color(0.16, 0.42, 0.62, 0.78), 0.15)
+		water_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		var pool := boxm(parent, Vector3(p3.x, 0.42, p3.z),
+			Vector3(4.6, 0.10, float(rec["s1"]) - float(rec["s0"]) + 3.0), water_mat)
+		pool.rotation.y = atan2(-(f3["tan"] as Vector3).x, -(f3["tan"] as Vector3).z)
+		for sx3 in [-1.5, 1.5]:
+			var spray := boxm(parent, p3 + (f3["side"] as Vector3) * sx3
+				+ Vector3(0, 0.55, 0), Vector3(0.35, 1.1, 0.35), water_mat)
+			spray.rotation.z = sx3 * 0.35
+
+func _span_speed_adjust(slot: int, s: float, target_v: float) -> float:
+	# Launch spans accelerate the train; inversion spans keep enough
+	# speed to complete the element; splashdown scrubs speed.
+	var fr: Dictionary = track_frames[slot]
+	if fr.is_empty():
+		return target_v
+	var length := float(fr["length"])
+	# approach zone: accelerate before the element so the train enters
+	# at element speed instead of speeding up inside it
+	var launch := _span_at(fr["launch_spans"], s, length)
+	if launch.is_empty():
+		launch = _span_at(fr["launch_spans"], s + 8.0, length)
+	if not launch.is_empty():
+		target_v = maxf(target_v, float(launch.get("speed", 14.0)))
+	if not _span_at(fr["inversion_spans"], s, length).is_empty() \
+			or not _span_at(fr["inversion_spans"], s + 8.0, length).is_empty():
+		target_v = maxf(target_v, 6.8)
+	if not _span_at(fr["splash_spans"], s, length).is_empty():
+		target_v = minf(target_v, 6.0)
+	return target_v
+
 func _build_stage3() -> void:
 	decor_root = Node3D.new()
 	add_child(decor_root)
@@ -6131,11 +7279,14 @@ func _apply_stage3() -> void:
 	_update_train_transform()
 	_build_c2()
 	_reset_c2()
+	_build_terrain()
 	_rebuild_decor_visuals()
+	_refresh_decor_heights()
 	_refresh_name_signs()
 	_apply_car_colors()
 	if shop2_price_label and is_instance_valid(shop2_price_label):
 		shop2_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]], "%s %d / Photo %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]])
+		_fit_label3d(shop2_price_label, 3.4)
 
 func _c2_gate_leaf(hinge: Vector3, dir_sign: float, side: float) -> void:
 	var pivot := Node3D.new()
@@ -6176,21 +7327,17 @@ func _build_c2() -> void:
 	if c_lv[1] <= 0 and not preview:
 		return
 	var off := C2_OFFSET
-	var pts: Array
-	if custom2_active and custom2_pts.size() == 13:
-		pts = _prefab_pts(1).slice(0, 7)
-		for pt in custom2_pts:
-			pts.append(pt)
-		curve2 = _make_curve_from_pts(pts, off)
-	else:
-		pts = _prefab_pts(maxi(1, c_lv[1]))
-		curve2 = _make_curve(maxi(1, c_lv[1]), off)
-	track2_length = curve2.get_baked_length()
+	var pts := _course_full_pts(1)
+	var built := _make_course_curve(pts, _course_gimmicks(1), off)
+	curve2 = built["curve"]
+	track2_length = float(built["length"])
 	station2_s = curve2.get_closest_offset(Vector3(0, 1, 0) + off)
 	lift2_start_s = curve2.get_closest_offset(pts[8] + off)
 	lift2_top_s = curve2.get_closest_offset(pts[10] + off)
+	_build_frames(1, curve2, track2_length, built["pts"], built["spans"],
+		off, station2_s)
 	_build_track_mesh_into(c2_root, curve2, track2_length, station2_s,
-		lift2_start_s, lift2_top_s, maxi(1, c_lv[1]), off)
+		lift2_start_s, lift2_top_s, maxi(1, c_lv[1]), off, 1)
 	# fence around the expanded area
 	for seg in [[Vector3(36.5, 0, -41.5), Vector3(75.5, 0, -41.5)],
 			[Vector3(36.5, 0, -41.5), Vector3(36.5, 0, -18.6)],
@@ -6217,7 +7364,7 @@ func _build_c2() -> void:
 	for px2 in [-11.0, -5.5, 0.0, 5.5, 11.0]:
 		boxm(c2_root, Vector3(px2, PLATFORM_Y + 1.85, -4.35) + off, Vector3(0.22, 3.7, 0.22), MATS["wood_dark"])
 	_sign_board(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.42) + off, 3.1, 1.0)
-	_sign_text(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.32) + off, "降り場", "ALIGHTING", 0.72, 0.0, null, "c2")
+	_sign_text(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.32) + off, "降り場", "ALIGHTING", 0.72, 0.0, null, "c2", 2.8, 0.82)
 	var ramp := boxm(c2_root, Vector3(-16.3, PLATFORM_Y * 0.5, -3.1) + off, Vector3(7.2, 0.13, 1.6), MATS["wood"])
 	ramp.rotation.z = 0.33
 	# air gates for the four cars in use (both sides) + fence runs
@@ -6249,7 +7396,7 @@ func _build_c2() -> void:
 			_c2_gate_leaf(Vector3(cx2 + GATE_HALF, PLATFORM_Y, z), -1.0, side)
 			if side > 0.0:
 				_sign_board(c2_root, Vector3(cx2, PLATFORM_Y + 1.50, z), 0.40, 0.40)
-				_carved_text(c2_root, Vector3(cx2, PLATFORM_Y + 1.50, z + 0.085), str(ci + 1), 0.30)
+				_carved_text(c2_root, Vector3(cx2, PLATFORM_Y + 1.50, z + 0.085), str(ci + 1), 0.30, 0.0, null, 0.30, 0.32)
 	# switchback queue + entrance arch + wait board
 	_queue_rail(Vector3(-9.7, 0, 16.4) + off, Vector3(9.4, 0, 16.4) + off, c2_root)
 	_queue_rail(Vector3(-9.7, 0, 14.45) + off, Vector3(7.6, 0, 14.45) + off, c2_root)
@@ -6262,18 +7409,18 @@ func _build_c2() -> void:
 	cylm(c2_root, Vector3(10.5, 4.92, 18.8) + off, 0.13, 0.13, 4.6, MATS["wood_dark"],
 		Vector3(0, 0, PI / 2), 12)
 	_sign_board(c2_root, Vector3(10.5, 4.02, 18.8) + off, 4.7, 1.12)
-	_register_name_sign(1, c2_root, Vector3(10.5, 4.02, 18.90) + off, 0.58, 0.0)
+	_register_name_sign(1, c2_root, Vector3(10.5, 4.02, 18.90) + off, 0.58, 0.0, 4.25, 0.92)
 	_sign_chains(c2_root, 4.86 + off.y, Vector3(10.5, 4.64, 18.8) + off, 1.75)
 	_sign_board(c2_root, Vector3(10.5, 3.12, 18.8) + off, 1.55, 0.60, 0.0, true)
-	_sign_text(c2_root, Vector3(10.5, 3.12, 18.90) + off, "入口", "ENTRANCE", 0.40, 0.0, null, "c2")
+	_sign_text(c2_root, Vector3(10.5, 3.12, 18.90) + off, "入口", "ENTRANCE", 0.40, 0.0, null, "c2", 1.3, 0.46)
 	_sign_glow(Vector3(10.5, 3.9, 20.6) + off, 0.6, 7.0)
 	_lantern_post(Vector3(8.9, 0, 18.8) + off, 2.7, c2_root)
 	_lantern_post(Vector3(12.1, 0, 18.8) + off, 2.7, c2_root)
 	var wb := Vector3(12.6, 0, 17.6) + off
 	cylm(c2_root, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["wood_dark"])
 	_sign_board(c2_root, wb + Vector3(0, 2.02, 0), 1.45, 1.12)
-	_sign_text(c2_root, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30, 0.0, null, "c2")
-	wait2_sign_root = _carved_text(c2_root, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"])
+	_sign_text(c2_root, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30, 0.0, null, "c2", 1.2, 0.42)
+	wait2_sign_root = _carved_text(c2_root, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"], 1.20, 0.44)
 	# queue dressing + ramp to the platform
 	_crate_at(c2_root, Vector3(6.6, 0, 14.45) + off)
 	_barrel_at(c2_root, Vector3(0.8, 0, 14.45) + off)
@@ -6300,9 +7447,9 @@ func _build_c2() -> void:
 	var roof_r := boxm(c2_root, sp + Vector3(1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch"])
 	roof_r.rotation.z = -0.42
 	_sign_board(c2_root, sp + Vector3(3.42, 3.32, 0), 4.3, 0.92, PI / 2)
-	_sign_text(c2_root, sp + Vector3(3.53, 3.32, 0), "探検用品店", "EXPEDITION SHOP", 0.66, PI / 2, null, "c2")
+	_sign_text(c2_root, sp + Vector3(3.53, 3.32, 0), "探検用品店", "EXPEDITION SHOP", 0.66, PI / 2, null, "c2", 3.95, 0.74)
 	shop2_price_label = label3d(c2_root, Vector3(-13.75, 2.25, 15.8) + off,
-		_t("%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]], "%s %d / Photo %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]]), 56, Color(0.99, 0.93, 0.72), PI / 2)
+		_t("%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]], "%s %d / Photo %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]]), 56, Color(0.99, 0.93, 0.72), PI / 2, 3.4)
 	_lantern_post(Vector3(-13.1, 0, 15.8) + off, 2.6, c2_root)
 	# a few ruins inside the new loop so it reads as the same park
 	_statue(Vector3(7.0, 0, -6.2) + off, -0.15, 1.05, c2_root)
@@ -6325,15 +7472,12 @@ func _barrel_at(parent: Node, pos: Vector3) -> void:
 	cylm(parent, pos + Vector3(0, 0.68, 0), 0.345, 0.345, 0.06, MATS["steel_dark"], Vector3.ZERO, 16)
 
 func _place_c2_train() -> void:
-	if c_lv[1] <= 0 or track2_length <= 0.0:
+	if track2_length <= 0.0 or track_frames[1].is_empty():
 		return
 	for ci in c2_cars.size():
-		var s: float = c2_s + CAR_OFFSETS[ci]
-		var p := _sample_c(curve2, track2_length, s)
-		var t := _tangent_c(curve2, track2_length, s)
-		var side := t.cross(Vector3.UP).normalized()
-		var up := side.cross(t).normalized()
-		c2_cars[ci].global_transform = Transform3D(Basis(side, up, -t), p + up * 0.16)
+		var fr := _frame_at(1, c2_s + CAR_OFFSETS[ci])
+		c2_cars[ci].global_transform = Transform3D(fr["basis"],
+			(fr["pos"] as Vector3) + (fr["up"] as Vector3) * 0.16)
 
 func _reset_c2() -> void:
 	c2_s = station2_s
@@ -6481,6 +7625,8 @@ func _update_c2(delta: float) -> void:
 	var dist_station := fmod(station2_s - c2_s + track2_length, track2_length)
 	if dist_station < 20.0 and travelled2 > lift_b:
 		target_v = minf(target_v, maxf(0.0, (dist_station - 0.15) * 0.38))
+	elif travelled2 > lift_b:
+		target_v = _span_speed_adjust(1, c2_s, target_v)
 	c2_v = move_toward(c2_v, target_v, delta * 2.6)
 	if dist_station < 0.4 and travelled2 > lift_b and c2_v < 0.45:
 		c2_s = station2_s
@@ -6524,69 +7670,140 @@ func _editor_open(slot := 0) -> bool:
 		_show_message(_t("自作コースエディタは評判 Lv6 で解放されます（現在 Lv%d）" % unlocked_lv,
 			"Custom editor unlocks at reputation Lv6 (now Lv%d)" % unlocked_lv))
 		return false
-	if slot == 1 and c_lv[1] <= 0:
-		if not _fully_automated():
-			_play_sfx("denied", -12.0)
-			_show_message(_t("2台目は1台目の完全自動化（モーター＋自動発車＋自動バー確認）後に建設できます",
-				"Coaster 2 needs coaster 1 fully automated first"))
-			return false
-		if coins < _second_coaster_cost():
-			_play_sfx("denied", -12.0)
-			_show_message(_t("2台目の建設には %d コイン必要です" % _second_coaster_cost(),
-				"Building coaster 2 needs %d coins" % _second_coaster_cost()))
-			return false
+	if slot == 1 and c_lv[1] <= 0 and not _fully_automated():
+		_play_sfx("denied", -12.0)
+		_show_message(_t("2台目は1台目の完全自動化（モーター＋自動発車＋自動バー確認）後に建設できます",
+			"Coaster 2 needs coaster 1 fully automated first"))
+		return false
 	editor_slot = slot
 	editor_backup_pts = _editor_pts().duplicate()
 	editor_backup_active = custom2_active if slot == 1 else custom_active
-	if _editor_pts().size() != 13:
+	editor_backup_material = c_material[slot]
+	editor_backup_gimmicks = c_gimmicks[slot].duplicate(true)
+	editor_backup_cost = c_custom_cost[slot]
+	if _editor_pts().size() < 8:
 		_editor_set_pts(_prefab_pts(maxi(1, c_lv[slot])).slice(7))
+	editor_material = c_material[slot] if _course_is_custom(slot) \
+		else _prefab_material(maxi(1, c_lv[slot]))
+	editor_gimmicks = c_gimmicks[slot].duplicate(true) if _course_is_custom(slot) else []
+	editor_mode = "points"
+	editor_parts = []
+	editor_sel = clampi(editor_sel, 0, _editor_pts().size() - 1)
+	editor_gimmick_seg = clampi(editor_gimmick_seg, 0, _editor_pts().size() - 1)
+	if slot == 1 and c_lv[1] <= 0 and coins < _editor_charge():
+		_play_sfx("denied", -12.0)
+		_show_message(_t("2台目の建設には %d コイン必要です" % _editor_charge(),
+			"Building coaster 2 needs %d coins" % _editor_charge()))
+		return false
 	editor_active = true
 	build_mode = true
+	terrain_mode = false
 	build_target = (C2_OFFSET if slot == 1 else Vector3.ZERO) + Vector3(0, 0, -11)
 	build_height = 42.0
 	editor_test_text = ""
+	editor_test_done = false
+	editor_test_ok = false
+	editor_test_active = false
 	_editor_rebuild_preview()
 	_refresh_overlay()
 	return true
 
-func _editor_close(apply: bool) -> void:
+func _editor_invalidate_test() -> void:
+	editor_test_done = false
+	editor_test_ok = false
+	editor_test_active = false
+	editor_test_text = ""
+
+func _editor_validate() -> Array:
+	# returns list of blocking problems (empty = buildable)
+	var problems: Array = []
+	var pts := _editor_pts()
+	if pts.size() < 8:
+		problems.append(_t("制御点が少なすぎます", "Too few points"))
+	var limits := _material_limits(editor_material)
+	var max_y := 0.0
+	for pt in pts:
+		max_y = maxf(max_y, (pt as Vector3).y)
+	if max_y > float(limits["max_h"]):
+		problems.append(_t("%sコースの高さ上限 %.0fm を超えています（%.1fm）" % [
+			_material_name(editor_material), float(limits["max_h"]), max_y],
+			"Over the %s height limit" % _material_name(editor_material)))
+	for g in editor_gimmicks:
+		var d := _gimmick_def(str(g.get("id", "")))
+		if d.is_empty():
+			continue
+		if int(d["lv"]) > unlocked_lv:
+			problems.append(_t("%sは評判 Lv%d で解放（現在 Lv%d）" % [
+				_gimmick_name(str(d["id"])), int(d["lv"]), unlocked_lv],
+				"%s unlocks at reputation Lv%d" % [_gimmick_name(str(d["id"])), int(d["lv"])]))
+		if bool(d.get("steel", false)) and editor_material != "steel":
+			problems.append(_t("%sは鉄コース専用です" % _gimmick_name(str(d["id"])),
+				"%s needs a steel course" % _gimmick_name(str(d["id"]))))
+		var seg := int(g.get("seg", 0))
+		if seg < 1 or seg > pts.size() - 1:
+			problems.append(_t("ギミックの配置区間が範囲外です", "Gimmick segment out of range"))
+	return problems
+
+func _editor_close(apply: bool) -> bool:
 	var slot := editor_slot
-	editor_active = false
-	build_mode = false
-	if editor_markers:
-		editor_markers.visible = false
-	if build_ghost:
-		build_ghost.visible = false
 	if apply:
-		if slot == 1 and c_lv[1] <= 0:
-			coins -= _second_coaster_cost()
-			c_lv[1] = 1
-			c_cost[1] = _second_coaster_cost()
+		var problems := _editor_validate()
+		if not problems.is_empty():
+			_play_sfx("denied", -12.0)
+			_show_message(str(problems[0]))
+			return false
+		if not editor_test_done or not editor_test_ok:
+			_play_sfx("denied", -12.0)
+			_show_message(_t("適用前に実走行の試運転で完走・安全を確認してください",
+				"Run the real test run and pass it before applying"))
+			return false
+		var charge := _editor_charge()
+		if charge > coins:
+			_play_sfx("denied", -12.0)
+			_show_message(_t("建設費が足りません（必要 %d コイン）" % charge,
+				"Not enough coins (need %d)" % charge))
+			return false
+		var quote := _editor_quote()
+		coins -= charge
+		c_material[slot] = editor_material
+		c_gimmicks[slot] = editor_gimmicks.duplicate(true)
+		var station_pace := 4500 * PACE_PRICE_MULT if slot == 1 and c_lv[1] <= 0 else 0
+		c_custom_cost[slot] = int(quote["price"]) - station_pace
+		c_cost[slot] = int(quote["price"])
+		if slot == 1:
+			var was_new: bool = c_lv[1] <= 0
+			c_lv[1] = maxi(1, c_lv[1])
 			custom2_active = true
+			editor_active = false
+			build_mode = false
 			_build_c2()
 			_reset_c2()
-			_play_sfx("purchase", -3.0)
-			_show_message(_t("2台目を自作コースで建設しました（-%d コイン）。次の日から営業できます" % _second_coaster_cost(),
-				"Coaster 2 built as a custom course (-%d coins); it runs from tomorrow" % _second_coaster_cost()))
-		elif slot == 1:
-			custom2_active = true
-			_build_c2()
-			_reset_c2()
-			_show_message(_t("2台目の自作コースを適用しました。次の日から営業できます",
+			_show_message(_t("2台目を%sしました（%s%d コイン）。次の日から営業できます" % [
+				"自作コースで建設" if was_new else "自作コースに改修",
+				"-" if charge >= 0 else "+", absi(charge)],
 				"Coaster 2 custom course applied; it runs from tomorrow"))
 		else:
 			custom_active = true
+			editor_active = false
+			build_mode = false
 			_build_track_curve()
 			_build_track_mesh()
 			train_s = station_s
 			train_v = 0.0
 			_reset_train2()
 			_update_train_transform()
-			_show_message(_t("自作コースを適用しました。次の日から営業できます",
+			_show_message(_t("自作コースを適用しました（%s%d コイン）。次の日から営業できます" % [
+				"-" if charge >= 0 else "+", absi(charge)],
 				"Custom course applied; it runs from tomorrow"))
+		_play_sfx("purchase", -3.0)
 		_save_game()
 	else:
+		editor_active = false
+		build_mode = false
 		_editor_set_pts(editor_backup_pts)
+		c_material[slot] = editor_backup_material
+		c_gimmicks[slot] = editor_backup_gimmicks
+		c_custom_cost[slot] = editor_backup_cost
 		if slot == 1:
 			custom2_active = editor_backup_active
 			_build_c2()
@@ -6597,7 +7814,12 @@ func _editor_close(apply: bool) -> void:
 			_build_track_mesh()
 			train_s = station_s
 			_update_train_transform()
+	if editor_markers:
+		editor_markers.visible = false
+	if build_ghost:
+		build_ghost.visible = false
 	_refresh_overlay()
+	return true
 
 func _editor_rebuild_preview() -> void:
 	# live preview: rebuild curve + mesh (supports follow automatically)
@@ -6633,34 +7855,100 @@ func _editor_rebuild_preview() -> void:
 		m.emission_energy_multiplier = 0.9 if sel else 0.45
 		var ball := spherem(editor_markers, pt, 0.62 if sel else 0.42, m)
 		ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		beam(editor_markers, Vector3(pt.x, 0.1, pt.z), pt, 0.035, m)
+		beam(editor_markers, Vector3(pt.x, _terrain_height_at(pt.x, pt.z) + 0.1, pt.z), pt, 0.035, m)
 		label3d(editor_markers, pt + Vector3(0, 1.05, 0), str(i + 1), 64,
 			Color(1.0, 0.85, 0.35) if sel else Color(0.85, 0.93, 1.0))
+	for g in editor_gimmicks:
+		var seg := clampi(int(g.get("seg", 0)), 0, pts.size() - 1)
+		var a: Vector3 = pts[seg] + off
+		var b: Vector3 = (pts[seg + 1] if seg + 1 < pts.size()
+			else _prefab_pts(1)[0]) + off
+		var mid := a.lerp(b, 0.5)
+		var gm := _pmat(Color(1.0, 0.45, 0.15), 0.4)
+		gm.emission_enabled = true
+		gm.emission = gm.albedo_color
+		gm.emission_energy_multiplier = 0.8
+		var ring := spherem(editor_markers, mid + Vector3(0, 1.6, 0), 0.5, gm)
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		label3d(editor_markers, mid + Vector3(0, 2.5, 0),
+			_gimmick_name(str(g.get("id", ""))), 52, Color(1.0, 0.72, 0.45))
 
 func _editor_move_selected(to: Vector3) -> void:
-	var pts := _editor_pts()
-	if pts.size() != 13:
+	if editor_mode == "parts":
 		return
+	var pts := _editor_pts()
+	if pts.is_empty():
+		return
+	editor_sel = clampi(editor_sel, 0, pts.size() - 1)
 	var local := to - (C2_OFFSET if editor_slot == 1 else Vector3.ZERO)
 	var pt: Vector3 = pts[editor_sel]
 	pt.x = clampf(local.x, -25.0, 25.0)
 	pt.z = clampf(local.z, -32.0, -2.5)
 	pts[editor_sel] = pt
 	_editor_set_pts(pts)
+	_editor_invalidate_test()
 	_editor_rebuild_preview()
 	_refresh_overlay()
 
 func _editor_set_height(dy: float) -> void:
+	if editor_mode == "parts":
+		return
 	var pts := _editor_pts()
+	editor_sel = clampi(editor_sel, 0, pts.size() - 1)
 	var pt: Vector3 = pts[editor_sel]
-	pt.y = clampf(pt.y + dy, 1.0, 17.0)
+	pt.y = clampf(pt.y + dy, 3.2, 21.0)
 	pts[editor_sel] = pt
 	_editor_set_pts(pts)
+	_editor_invalidate_test()
 	_editor_rebuild_preview()
 	_refresh_overlay()
 
+func _editor_add_point() -> bool:
+	var pts := _editor_pts()
+	if pts.size() >= 24:
+		_show_message(_t("制御点は24個までです", "At most 24 points"))
+		return false
+	editor_sel = clampi(editor_sel, 0, pts.size() - 1)
+	var a: Vector3 = pts[editor_sel]
+	var b: Vector3 = pts[editor_sel + 1] if editor_sel + 1 < pts.size() \
+		else _prefab_pts(1)[0]
+	pts.insert(editor_sel + 1, a.lerp(b, 0.5))
+	for g in editor_gimmicks:
+		if int(g["seg"]) > editor_sel:
+			g["seg"] = int(g["seg"]) + 1
+	editor_sel += 1
+	_editor_set_pts(pts)
+	_editor_invalidate_test()
+	_editor_rebuild_preview()
+	_refresh_overlay()
+	return true
+
+func _editor_delete_point() -> bool:
+	var pts := _editor_pts()
+	if pts.size() <= 8:
+		_show_message(_t("制御点は8個未満にできません", "At least 8 points"))
+		return false
+	if editor_sel <= 3:
+		_show_message(_t("駅出口〜巻き上げ頂上の点は削除できません",
+			"Station-exit and lift points cannot be deleted"))
+		return false
+	pts.remove_at(editor_sel)
+	var kept: Array = []
+	for g in editor_gimmicks:
+		if int(g["seg"]) == editor_sel:
+			continue
+		if int(g["seg"]) > editor_sel:
+			g["seg"] = int(g["seg"]) - 1
+		kept.append(g)
+	editor_gimmicks = kept
+	editor_sel = clampi(editor_sel, 0, pts.size() - 1)
+	_editor_set_pts(pts)
+	_editor_invalidate_test()
+	_editor_rebuild_preview()
+	_refresh_overlay()
+	return true
+
 func _editor_preset(kind: String) -> void:
-	# reshape the non-station points into a recognisable layout
 	var base: Array = _prefab_pts(3).slice(7)
 	match kind:
 		"hill":
@@ -6679,94 +7967,516 @@ func _editor_preset(kind: String) -> void:
 			base[5].y = 1.6
 			base[6].y = 2.4
 	_editor_set_pts(base)
+	_editor_invalidate_test()
 	_editor_rebuild_preview()
 	_refresh_overlay()
 
+# ----- parts mode -----
+const EDITOR_PARTS := [
+	{"id": "straight", "ja": "直線", "en": "Straight"},
+	{"id": "curve_l", "ja": "左カーブ", "en": "Left curve"},
+	{"id": "curve_r", "ja": "右カーブ", "en": "Right curve"},
+	{"id": "up", "ja": "上り坂", "en": "Up slope"},
+	{"id": "down", "ja": "下り坂", "en": "Down slope"},
+	{"id": "hill", "ja": "丘", "en": "Hill"},
+	{"id": "drop", "ja": "ドロップ", "en": "Drop"},
+	{"id": "bank", "ja": "バンクカーブ", "en": "Banked curve"},
+	{"id": "loop", "ja": "ループ", "en": "Loop"},
+	{"id": "corkscrew", "ja": "コークスクリュー", "en": "Corkscrew"},
+	{"id": "zero_g", "ja": "ゼロGロール", "en": "Zero-G roll"},
+	{"id": "helix", "ja": "ヘリックス", "en": "Helix"},
+	{"id": "tunnel", "ja": "トンネル", "en": "Tunnel"},
+	{"id": "lsm", "ja": "LSMランチ", "en": "LSM launch"},
+]
+
+func _editor_parts_to_pts(parts: Array) -> Dictionary:
+	var pos := Vector3(15.6, 3.42, -3.0)
+	var dir := Vector2(-0.15, -0.99).normalized()
+	var pts: Array = [pos]
+	var gimmicks: Array = []
+	for part_v in parts:
+		var part := str(part_v)
+		var seg := pts.size() - 1
+		# boundary steering: never let a part run out of the area and
+		# get clamped into a kink; bend the heading back toward centre
+		var to_centre := (Vector2(0, -14) - Vector2(pos.x, pos.z)).normalized()
+		var predicted := Vector2(pos.x, pos.z) + dir * 10.0
+		if part not in ["curve_l", "curve_r", "bank"] and (predicted.x > 23.5 \
+				or predicted.x < -23.5 or predicted.y < -30.0 or predicted.y > -4.5):
+			dir = dir.lerp(to_centre, 0.75).normalized()
+		match part:
+			"straight":
+				pos += Vector3(dir.x, 0, dir.y) * 6.0
+				pts.append(pos)
+			"curve_l", "curve_r":
+				var turn := deg_to_rad(48.0) * (-1.0 if part == "curve_l" else 1.0)
+				var mid_dir := dir.rotated(turn * 0.5)
+				pts.append(pos + Vector3(mid_dir.x, 0, mid_dir.y) * 3.6)
+				dir = dir.rotated(turn)
+				pos = pts[pts.size() - 1] + Vector3(dir.x, 0, dir.y) * 4.2
+				pts.append(pos)
+			"bank":
+				var turn2 := deg_to_rad(-40.0)
+				var mid_dir2 := dir.rotated(turn2 * 0.5)
+				pts.append(pos + Vector3(mid_dir2.x, 0, mid_dir2.y) * 5.0 + Vector3(0, 0.7, 0))
+				dir = dir.rotated(turn2)
+				pos = pts[pts.size() - 1] + Vector3(dir.x, 0, dir.y) * 5.0
+				pos.y -= 0.7
+				pts.append(pos)
+				gimmicks.append({"id": "overbank", "seg": seg})
+			"up":
+				pos += Vector3(dir.x, 0, dir.y) * 6.0
+				pos.y = minf(20.0, pos.y + 3.0)
+				pts.append(pos)
+			"down":
+				pos += Vector3(dir.x, 0, dir.y) * 6.0
+				pos.y = maxf(3.4, pos.y - 3.0)
+				pts.append(pos)
+			"hill":
+				var mid := pos + Vector3(dir.x, 0, dir.y) * 3.5
+				mid.y = minf(20.0, mid.y + 2.2)
+				pts.append(mid)
+				pos += Vector3(dir.x, 0, dir.y) * 7.0
+				pts.append(pos)
+				gimmicks.append({"id": "airtime", "seg": seg})
+			"drop":
+				pos += Vector3(dir.x, 0, dir.y) * 6.0
+				pos.y = maxf(3.4, pos.y - 4.5)
+				pts.append(pos)
+			"loop", "corkscrew", "zero_g", "helix", "tunnel", "lsm":
+				pos += Vector3(dir.x, 0, dir.y) * 9.0
+				pts.append(pos)
+				gimmicks.append({"id": part, "seg": seg})
+		pos.x = clampf(pos.x, -24.0, 24.0)
+		pos.z = clampf(pos.z, -31.0, -2.8)
+		pos.y = clampf(pos.y, 3.2, 20.0)
+		pts[pts.size() - 1] = pos
+	# return blend into the station entrance (via a north waypoint if
+	# the last part ended too close to the station straight)
+	var ret := Vector3(-15.5, 3.3, -3.0)
+	if pos.z > -6.0:
+		pos = Vector3(clampf(pos.x, -20.0, 20.0), pos.y, -6.5)
+		pts.append(pos)
+	for i in range(1, 4):
+		pts.append(pos.lerp(ret, float(i) / 3.0))
+	return {"pts": pts, "gimmicks": gimmicks}
+
+func _editor_apply_parts() -> void:
+	var built := _editor_parts_to_pts(editor_parts)
+	_editor_set_pts(built["pts"])
+	editor_gimmicks = built["gimmicks"]
+	editor_sel = clampi(editor_sel, 0, _editor_pts().size() - 1)
+	_editor_invalidate_test()
+	_editor_rebuild_preview()
+	_refresh_overlay()
+
+func _editor_set_mode(mode: String) -> void:
+	if mode == editor_mode:
+		return
+	editor_mode = mode
+	if mode == "parts":
+		if editor_parts.is_empty():
+			editor_parts = ["up", "up", "curve_l", "drop", "hill",
+				"curve_l", "straight"]
+		_editor_apply_parts()
+	else:
+		_editor_invalidate_test()
+		_editor_rebuild_preview()
+		_refresh_overlay()
+
+func _editor_add_part(part: String) -> void:
+	if editor_parts.size() >= 18:
+		_show_message(_t("パーツは18個までです", "At most 18 parts"))
+		return
+	editor_parts.append(part)
+	_editor_apply_parts()
+
+func _editor_undo_part() -> void:
+	if editor_parts.is_empty():
+		return
+	editor_parts.pop_back()
+	_editor_apply_parts()
+
+func _editor_set_material(material: String) -> bool:
+	if material == "wood":
+		for g in editor_gimmicks:
+			if bool(_gimmick_def(str(g["id"])).get("steel", false)):
+				_play_sfx("denied", -12.0)
+				_show_message(_t("%sがあるので木にはできません（鉄専用ギミックを外してください）" % _gimmick_name(str(g["id"])),
+					"Remove steel-only gimmicks before switching to wood"))
+				return false
+	editor_material = material
+	_editor_invalidate_test()
+	_editor_rebuild_preview()
+	_refresh_overlay()
+	return true
+
+func _editor_add_gimmick(id: String, seg: int) -> bool:
+	var d := _gimmick_def(id)
+	if d.is_empty():
+		return false
+	if int(d["lv"]) > unlocked_lv:
+		_play_sfx("denied", -12.0)
+		_show_message(_t("%sは評判 Lv%d で解放されます（現在 Lv%d）。お金だけでは置けません" % [
+			_gimmick_name(id), int(d["lv"]), unlocked_lv],
+			"%s unlocks at reputation Lv%d" % [_gimmick_name(id), int(d["lv"])]))
+		return false
+	if bool(d.get("steel", false)) and editor_material != "steel":
+		_play_sfx("denied", -12.0)
+		_show_message(_t("%sは鉄コース専用です（素材を鉄にしてください）" % _gimmick_name(id),
+			"%s needs a steel course" % _gimmick_name(id)))
+		return false
+	if seg < 1 or seg > _editor_pts().size() - 1:
+		_show_message(_t("配置区間が範囲外です", "Segment out of range"))
+		return false
+	var same_seg := 0
+	for g in editor_gimmicks:
+		if int(g["seg"]) == seg:
+			same_seg += 1
+	if same_seg >= 2 or editor_gimmicks.size() >= 8:
+		_show_message(_t("この区間／コースにはこれ以上置けません", "No room for more here"))
+		return false
+	editor_gimmicks.append({"id": id, "seg": seg})
+	_editor_invalidate_test()
+	_editor_rebuild_preview()
+	_refresh_overlay()
+	return true
+
+func _editor_remove_gimmick(index: int) -> bool:
+	if index < 0 or index >= editor_gimmicks.size():
+		return false
+	editor_gimmicks.remove_at(index)
+	_editor_invalidate_test()
+	_editor_rebuild_preview()
+	_refresh_overlay()
+	return true
+
+# ----- real test run: the empty train actually runs the preview -----
 func _editor_test_run() -> void:
-	# estimate top speed from the highest drop and peak G from curvature
-	var top_y := 1.0
-	for pt in _editor_pts():
-		top_y = maxf(top_y, (pt as Vector3).y)
-	var vmax := sqrt(2.0 * 9.8 * maxf(0.0, top_y - 1.0)) * 0.92
-	var max_g := 1.0
-	var full: Array = _prefab_pts(1).slice(0, 7)
-	for pt2 in _editor_pts():
-		full.append(pt2)
-	var c := _make_curve_from_pts(full, Vector3.ZERO)
-	var length := c.get_baked_length()
-	var step := 2.2
-	var s_pos := 0.0
-	while s_pos < length:
-		var p0 := c.sample_baked(fmod(s_pos, length))
-		var p1 := c.sample_baked(fmod(s_pos + step, length))
-		var p2 := c.sample_baked(fmod(s_pos + step * 2.0, length))
-		var d1 := (p1 - p0).normalized()
-		var d2 := (p2 - p1).normalized()
-		var ang := d1.angle_to(d2)
-		if ang > 0.001:
-			var radius := step / ang
-			var v_here := sqrt(maxf(1.0, 2.0 * 9.8 * maxf(0.0, top_y - p1.y))) * 0.78
-			max_g = maxf(max_g, 1.0 + v_here * v_here / (radius * 9.8))
-		s_pos += step
-	var ok := max_g <= 6.5 and vmax <= 19.0
-	editor_test_text = _t("試運転：全長 %.0fm 最高速度 約%.0fkm/h 最大G 約%.1fG %s" % [
-		length, vmax * 3.6, max_g, "→ 営業OK" if ok else "→ Gが強いので緩やかに"],
-		"Test: %.0fm, top speed %.0fkm/h, max %.1fG %s" % [
-		length, vmax * 3.6, max_g, "OK" if ok else "too intense"])
+	var problems := _editor_validate()
+	if not problems.is_empty():
+		editor_test_text = str(problems[0])
+		editor_test_done = false
+		editor_test_ok = false
+		_play_sfx("denied", -12.0)
+		_refresh_overlay()
+		return
+	editor_test_active = true
+	editor_test_done = false
+	editor_test_ok = false
+	editor_test_travelled = 0.0
+	editor_test_v = 0.0
+	var slot := editor_slot
+	editor_test_s = station_s if slot == 0 else station2_s
+	editor_test_result = {"vmax": 0.0, "max_g": 1.0, "stall": false,
+		"stall_seconds": 0.0, "min_inversion_v": 99.0, "completed": false}
+	editor_test_text = _t("実走行テスト中…空の列車がコースを走っています",
+		"Real test run: the empty train is running the course")
+	_refresh_overlay()
+
+func _update_editor_test(delta: float) -> void:
+	if not editor_test_active:
+		return
+	var slot := editor_slot
+	var length := track_length if slot == 0 else track2_length
+	var st_s := station_s if slot == 0 else station2_s
+	var lf_a := fmod((lift_start_s if slot == 0 else lift2_start_s) - st_s + length, length)
+	var lf_b := fmod((lift_top_s if slot == 0 else lift2_top_s) - st_s + length, length)
+	var top_y := _lift_top_y(slot)
+	var fr := _frame_at(slot, editor_test_s)
+	var h := (fr["pos"] as Vector3).y
+	var remaining := length - editor_test_travelled
+	var target_v := 0.0
+	if editor_test_travelled < lf_a:
+		target_v = 3.2
+	elif editor_test_travelled < lf_b:
+		target_v = 2.6
+	else:
+		target_v = sqrt(maxf(0.0, 2.0 * 9.8 * 0.55 * (top_y + 0.2 - h) + 9.0))
+		if remaining < 16.0:
+			target_v = minf(target_v, maxf(0.9, remaining * 0.30))
+		else:
+			target_v = _span_speed_adjust(slot, editor_test_s, target_v)
+	editor_test_v = move_toward(editor_test_v, target_v, delta * 4.5)
+	# measured G from real curvature at the train's position
+	var fr0 := _frame_at(slot, editor_test_s - 1.2)
+	var fr2 := _frame_at(slot, editor_test_s + 1.2)
+	var ang := (fr0["tan"] as Vector3).angle_to(fr2["tan"])
+	if ang > 0.001:
+		var radius := 2.4 / ang
+		var g := 1.0 + editor_test_v * editor_test_v / (radius * 9.8)
+		if g > float(editor_test_result["max_g"]):
+			editor_test_result["max_g"] = g
+			editor_test_result["max_g_s"] = editor_test_s
+			editor_test_result["max_g_v"] = editor_test_v
+			editor_test_result["max_g_r"] = radius
+	editor_test_result["vmax"] = maxf(float(editor_test_result["vmax"]), editor_test_v)
+	var frd: Dictionary = track_frames[slot]
+	if not _span_at(frd["inversion_spans"], editor_test_s, length).is_empty():
+		editor_test_result["min_inversion_v"] = minf(
+			float(editor_test_result["min_inversion_v"]), editor_test_v)
+	if editor_test_travelled > lf_b and remaining > 6.0 and editor_test_v < 0.8:
+		editor_test_result["stall_seconds"] = float(editor_test_result["stall_seconds"]) + delta
+		if float(editor_test_result["stall_seconds"]) > 2.0:
+			editor_test_result["stall"] = true
+			_editor_finish_test(false)
+			return
+	editor_test_travelled += editor_test_v * delta
+	editor_test_s = fmod(editor_test_s + editor_test_v * delta, length)
+	if slot == 0:
+		train_s = editor_test_s
+		_update_train_transform()
+	else:
+		c2_s = editor_test_s
+		_place_c2_train()
+	if editor_test_travelled >= length - 0.6:
+		editor_test_result["completed"] = true
+		_editor_finish_test(true)
+
+func _editor_finish_test(completed: bool) -> void:
+	editor_test_active = false
+	editor_test_done = true
+	var limits := _material_limits(editor_material)
+	var vmax := float(editor_test_result["vmax"])
+	var max_g := float(editor_test_result["max_g"])
+	var warnings: Array = []
+	var ok := completed and not bool(editor_test_result["stall"])
+	if max_g > float(limits["max_g"]):
+		ok = false
+		warnings.append(_t("G過大（上限 %.1fG）" % float(limits["max_g"]), "G too high"))
+	elif max_g > float(limits["max_g"]) - 0.7:
+		warnings.append(_t("Gが強めです", "Strong G"))
+	if vmax > float(limits["max_v"]):
+		ok = false
+		warnings.append(_t("速度過大（上限 %.0fkm/h）" % (float(limits["max_v"]) * 3.6),
+			"Too fast"))
+	if bool(editor_test_result["stall"]) or not completed:
+		warnings.append(_t("速度不足で止まります（丘を低く／ランチ追加）",
+			"Stalls: lower hills or add a launch"))
+	var min_inv := float(editor_test_result["min_inversion_v"])
+	if min_inv < 90.0 and min_inv < 5.0:
+		ok = false
+		warnings.append(_t("反転区間で速度不足", "Too slow in inversion"))
+	editor_test_ok = ok
+	editor_test_text = _t("実走行テスト：全長 %.0fm 最高 %.0fkm/h 最大 %.1fG %s%s" % [
+		_editor_quote()["length"], vmax * 3.6, max_g,
+		"完走→適用OK" if ok else "適用不可",
+		"（" + "／".join(warnings) + "）" if not warnings.is_empty() else ""],
+		"Real test: %.0fm, top %.0fkm/h, max %.1fG %s" % [
+		_editor_quote()["length"], vmax * 3.6, max_g, "OK" if ok else "blocked"])
 	_play_sfx("purchase" if ok else "denied", -8.0)
 	_refresh_overlay()
+
+# ----- custom removal with partial refund -----
+func _remove_custom_course(slot: int) -> bool:
+	if not _course_is_custom(slot):
+		_play_sfx("denied", -12.0)
+		_show_message(_t("既製コースは撤去ではなく下取りです（建て替え時に50パーセント）",
+			"Prefab courses are traded in, not removed"))
+		return false
+	var basis: int = c_custom_cost[slot] if c_custom_cost[slot] > 0 else c_cost[slot]
+	var refund: int = basis / 2
+	coins += refund
+	if slot == 0:
+		custom_active = false
+	else:
+		custom2_active = false
+	c_gimmicks[slot] = []
+	c_custom_cost[slot] = 0
+	c_material[slot] = _prefab_material(maxi(1, c_lv[slot]))
+	c_cost[slot] = _prefab_price(maxi(1, c_lv[slot]))
+	remove_custom_armed = -1
+	if slot == 0:
+		_build_track_curve()
+		_build_track_mesh()
+		train_s = station_s
+		_update_train_transform()
+	else:
+		_build_c2()
+		_reset_c2()
+	_play_sfx("coin", -5.0)
+	_show_message(_t("%d台目の自作コースを撤去しました（返金 +%d コイン、既製 Lv%d に戻ります）" % [
+		slot + 1, refund, maxi(1, c_lv[slot])],
+		"Custom course removed (refund +%d)" % refund))
+	if phase == Phase.MANAGEMENT or phase == Phase.SUMMARY:
+		_save_game()
+	_refresh_overlay()
+	return true
+
+func _remove_custom_gimmick(slot: int, index: int) -> bool:
+	if not _course_is_custom(slot) or index < 0 or index >= c_gimmicks[slot].size():
+		return false
+	var g: Dictionary = c_gimmicks[slot][index]
+	var fee := int(_gimmick_def(str(g["id"])).get("fee", 0))
+	var value := int(round(float(fee) * float(_material_limits(c_material[slot])["mult"]))) \
+		* PACE_PRICE_MULT
+	var refund := value / 2
+	coins += refund
+	c_gimmicks[slot].remove_at(index)
+	c_custom_cost[slot] = maxi(0, c_custom_cost[slot] - value)
+	c_cost[slot] = maxi(0, c_cost[slot] - value)
+	if slot == 0:
+		_build_track_curve()
+		_build_track_mesh()
+		train_s = station_s
+		_update_train_transform()
+	else:
+		_build_c2()
+		_reset_c2()
+	_play_sfx("coin", -6.0)
+	_show_message(_t("%sを撤去しました（返金 +%d コイン）" % [_gimmick_name(str(g["id"])), refund],
+		"Removed (refund +%d)" % refund))
+	if phase == Phase.MANAGEMENT or phase == Phase.SUMMARY:
+		_save_game()
+	_refresh_overlay()
+	return true
 
 func _ov_editor() -> void:
 	_ov_label(_t("自作コースエディタ（%d台目）" % (editor_slot + 1),
 		"Custom course editor (coaster %d)" % (editor_slot + 1)), 19)
-	if editor_slot == 1 and c_lv[1] <= 0:
-		_ov_label(_t("2台目は自作コースから始まります。適用すると建設費 %d コインで建設されます。" % _second_coaster_cost(),
-			"Coaster 2 starts custom. Applying builds it for %d coins." % _second_coaster_cost()),
-			13, Color(0.42, 0.38, 0.32))
-	_ov_label(_t("左の画面をクリック／タップすると選択中の制御点がそこへ移動します。"
-		+ "WASDでカメラ移動、ホイール／ピンチで拡大。駅の直線は固定です。"
-		+ "支柱は自動で立ちます。",
-		"Click/tap the scene to move the selected point. WASD pans, wheel/pinch zooms. "
-		+ "The station straight is fixed; supports are automatic."),
+	var quote := _editor_quote()
+	var charge := _editor_charge()
+	var limits := _material_limits(editor_material)
+	_ov_label(_t("全長 %.0fm　最高 %.1fm　素材 %s（上限 高さ%.0fm／%.1fG／%.0fkm/h）" % [
+		quote["length"], quote["height"], _material_name(editor_material),
+		limits["max_h"], limits["max_g"], float(limits["max_v"]) * 3.6],
+		"Length %.0fm Height %.1fm Material %s" % [
+		quote["length"], quote["height"], _material_name(editor_material)]), 13)
+	_ov_label(_t("建設費 %d コイン（差額 %s%d）＝（500＋全長×10＋高さ×80＋ギミック料 %d）×素材%.1f×ペース17%s" % [
+		quote["price"], "-" if charge >= 0 else "+", absi(charge), quote["fees"],
+		limits["mult"], "＋駅・エリア基礎4500×17" if editor_slot == 1 and c_lv[1] <= 0 else ""],
+		"Build %d coins (charge %d)" % [quote["price"], charge]),
 		12, Color(0.42, 0.38, 0.32))
-	var pt: Vector3 = _editor_pts()[editor_sel]
-	_ov_label(_t("選択中：制御点 %d / 13（高さ %.1fm）%s" % [editor_sel + 1, pt.y,
-		" ← 巻き上げ頂上" if editor_sel == 3 else ""],
-		"Selected point %d / 13 (height %.1fm)" % [editor_sel + 1, pt.y]), 15)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	overlay_box.add_child(row)
-	_make_button(row, _t("◀ 前の点", "< Prev"), func() -> void:
-		editor_sel = (editor_sel + 12) % 13
-		_editor_rebuild_preview()
+	var mode_row := HBoxContainer.new()
+	mode_row.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(mode_row)
+	_make_button(mode_row, _t("[ポイント方式]" if editor_mode == "points" else "ポイント方式",
+		"Points"), func() -> void: _editor_set_mode("points"), false, 42, 14)
+	_make_button(mode_row, _t("[パーツ方式]" if editor_mode == "parts" else "パーツ方式",
+		"Parts"), func() -> void: _editor_set_mode("parts"), false, 42, 14)
+	_make_button(mode_row, _t("[木]" if editor_material == "wood" else "木（安い・上限低め）",
+		"Wood"), func() -> void: _editor_set_material("wood"), false, 42, 14)
+	_make_button(mode_row, _t("[鉄]" if editor_material == "steel" else "鉄（×1.6・上限高め）",
+		"Steel"), func() -> void: _editor_set_material("steel"), false, 42, 14)
+	if editor_mode == "points":
+		_ov_label(_t("左画面クリックで選択点が移動。WASDカメラ、ホイール拡大。駅直線は固定、支柱は自動。",
+			"Click the scene to move the selected point."), 12, Color(0.42, 0.38, 0.32))
+		var pts := _editor_pts()
+		editor_sel = clampi(editor_sel, 0, pts.size() - 1)
+		var pt: Vector3 = pts[editor_sel]
+		_ov_label(_t("選択中：制御点 %d / %d（高さ %.1fm）%s" % [editor_sel + 1, pts.size(), pt.y,
+			" ← 巻き上げ頂上" if editor_sel == 3 else ""],
+			"Selected point %d / %d" % [editor_sel + 1, pts.size()]), 15)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		overlay_box.add_child(row)
+		_make_button(row, _t("◀ 前の点", "< Prev"), func() -> void:
+			editor_sel = (editor_sel + _editor_pts().size() - 1) % _editor_pts().size()
+			_editor_rebuild_preview()
+			_refresh_overlay(), false, 42, 14)
+		_make_button(row, _t("次の点 ▶", "Next >"), func() -> void:
+			editor_sel = (editor_sel + 1) % _editor_pts().size()
+			_editor_rebuild_preview()
+			_refresh_overlay(), false, 42, 14)
+		_make_button(row, _t("高さ −1m", "Height -1m"),
+			func() -> void: _editor_set_height(-1.0), false, 42, 14)
+		_make_button(row, _t("高さ +1m", "Height +1m"),
+			func() -> void: _editor_set_height(1.0), false, 42, 14)
+		var row2 := HBoxContainer.new()
+		row2.add_theme_constant_override("separation", 8)
+		overlay_box.add_child(row2)
+		_make_button(row2, _t("点を追加（中間）", "Add point"),
+			func() -> void: _editor_add_point(), false, 42, 14)
+		_make_button(row2, _t("点を削除", "Delete point"),
+			func() -> void: _editor_delete_point(), false, 42, 14)
+		_ov_label(_t("形のプリセット", "Shape presets"), 14)
+		var row3 := HBoxContainer.new()
+		row3.add_theme_constant_override("separation", 8)
+		overlay_box.add_child(row3)
+		_make_button(row3, _t("丘コース", "Hills"),
+			func() -> void: _editor_preset("hill"), false, 42, 14)
+		_make_button(row3, _t("カーブ多め", "Curvy"),
+			func() -> void: _editor_preset("curve"), false, 42, 14)
+		_make_button(row3, _t("大ドロップ", "Big drop"),
+			func() -> void: _editor_preset("drop"), false, 42, 14)
+	else:
+		_ov_label(_t("パーツを順に繋いでコースを作ります。帰りは駅へ自動で繋がります。",
+			"Chain parts to build the course; the return auto-connects."), 12,
+			Color(0.42, 0.38, 0.32))
+		var names: Array = []
+		for part in editor_parts:
+			for d in EDITOR_PARTS:
+				if d["id"] == part:
+					names.append(_t(str(d["ja"]), str(d["en"])))
+		_ov_label(_t("パーツ列（%d個）：%s" % [editor_parts.size(),
+			"→".join(names) if not names.is_empty() else "なし"],
+			"Parts (%d)" % editor_parts.size()), 13)
+		var prow: HBoxContainer = null
+		for i in EDITOR_PARTS.size():
+			if i % 4 == 0:
+				prow = HBoxContainer.new()
+				prow.add_theme_constant_override("separation", 6)
+				overlay_box.add_child(prow)
+			var d: Dictionary = EDITOR_PARTS[i]
+			var pid := str(d["id"])
+			_make_button(prow, _t(str(d["ja"]), str(d["en"])),
+				func() -> void: _editor_add_part(pid), false, 40, 13)
+		var urow := HBoxContainer.new()
+		urow.add_theme_constant_override("separation", 8)
+		overlay_box.add_child(urow)
+		_make_button(urow, _t("最後のパーツを外す", "Undo part"),
+			func() -> void: _editor_undo_part(), editor_parts.is_empty(), 42, 14)
+		_make_button(urow, _t("最初から", "Clear parts"), func() -> void:
+			editor_parts = []
+			_editor_apply_parts(), false, 42, 14)
+	# gimmick placement
+	_ov_label(_t("ギミック配置（評判Lvで解放・鉄専用あり）", "Gimmicks"), 15)
+	var gd := _gimmick_def(editor_gimmick_id)
+	_ov_label(_t("選択中：%s（解放Lv%d／料 %d%s）　区間 %d（点%d→点%d）" % [
+		_gimmick_name(editor_gimmick_id), int(gd.get("lv", 1)), int(gd.get("fee", 0)),
+		"・鉄専用" if bool(gd.get("steel", false)) else "",
+		editor_gimmick_seg, editor_gimmick_seg + 1, editor_gimmick_seg + 2],
+		"Selected gimmick"), 13)
+	var grow := HBoxContainer.new()
+	grow.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(grow)
+	_make_button(grow, _t("◀ ギミック", "< Gimmick"), func() -> void:
+		var idx := 0
+		for i in GIMMICK_DEFS.size():
+			if GIMMICK_DEFS[i]["id"] == editor_gimmick_id:
+				idx = i
+		editor_gimmick_id = str(GIMMICK_DEFS[(idx + GIMMICK_DEFS.size() - 1) % GIMMICK_DEFS.size()]["id"])
 		_refresh_overlay(), false, 42, 14)
-	_make_button(row, _t("次の点 ▶", "Next >"), func() -> void:
-		editor_sel = (editor_sel + 1) % 13
-		_editor_rebuild_preview()
+	_make_button(grow, _t("ギミック ▶", "Gimmick >"), func() -> void:
+		var idx2 := 0
+		for i in GIMMICK_DEFS.size():
+			if GIMMICK_DEFS[i]["id"] == editor_gimmick_id:
+				idx2 = i
+		editor_gimmick_id = str(GIMMICK_DEFS[(idx2 + 1) % GIMMICK_DEFS.size()]["id"])
 		_refresh_overlay(), false, 42, 14)
-	var row2 := HBoxContainer.new()
-	row2.add_theme_constant_override("separation", 8)
-	overlay_box.add_child(row2)
-	_make_button(row2, _t("高さ −1m", "Height -1m"), func() -> void:
-		_editor_set_height(-1.0), false, 42, 14)
-	_make_button(row2, _t("高さ +1m", "Height +1m"), func() -> void:
-		_editor_set_height(1.0), false, 42, 14)
-	_ov_label(_t("形のプリセット", "Shape presets"), 14)
-	var row3 := HBoxContainer.new()
-	row3.add_theme_constant_override("separation", 8)
-	overlay_box.add_child(row3)
-	_make_button(row3, _t("丘コース", "Hills"), func() -> void:
-		_editor_preset("hill"), false, 42, 14)
-	_make_button(row3, _t("カーブ多め", "Curvy"), func() -> void:
-		_editor_preset("curve"), false, 42, 14)
-	_make_button(row3, _t("大ドロップ", "Big drop"), func() -> void:
-		_editor_preset("drop"), false, 42, 14)
-	_ov_button(_t("試運転（速度・Gチェック）", "Test run (speed / G check)"),
-		func() -> void: _editor_test_run())
+	_make_button(grow, _t("区間 −", "Seg -"), func() -> void:
+		editor_gimmick_seg = clampi(editor_gimmick_seg - 1, 1, _editor_pts().size() - 1)
+		_refresh_overlay(), false, 42, 14)
+	_make_button(grow, _t("区間 ＋", "Seg +"), func() -> void:
+		editor_gimmick_seg = clampi(editor_gimmick_seg + 1, 1, _editor_pts().size() - 1)
+		_refresh_overlay(), false, 42, 14)
+	_ov_button(_t("この区間に配置する", "Place on this segment"),
+		func() -> void: _editor_add_gimmick(editor_gimmick_id, editor_gimmick_seg),
+		editor_mode == "parts")
+	for i in editor_gimmicks.size():
+		var g: Dictionary = editor_gimmicks[i]
+		var captured := i
+		_ov_button(_t("配置済み：%s（区間%d）を取り外す" % [_gimmick_name(str(g["id"])), int(g["seg"])],
+			"Remove placed gimmick"),
+			func() -> void: _editor_remove_gimmick(captured), editor_mode == "parts")
+	_ov_button(_t("実走行試運転（空の列車を実際に走らせる）", "Real test run"),
+		func() -> void: _editor_test_run(), editor_test_active)
 	if editor_test_text != "":
-		_ov_label(editor_test_text, 13, Color(0.30, 0.45, 0.25))
-	_ov_button(_t("このコースで営業する（適用）", "Apply and operate this course"),
-		func() -> void: _editor_close(true))
+		_ov_label(editor_test_text, 13,
+			Color(0.30, 0.45, 0.25) if editor_test_ok else Color(0.72, 0.30, 0.20))
+	_ov_button(_t("このコースで営業する（適用・%s%d コイン）" % [
+		"-" if charge >= 0 else "+", absi(charge)], "Apply and operate"),
+		func() -> void: _editor_close(true), not editor_test_ok)
 	_ov_button(_t("やめる（元のコースに戻す）", "Cancel (restore previous course)"),
 		func() -> void: _editor_close(false))
 
@@ -6823,6 +8533,14 @@ func _build_input(event: InputEvent) -> bool:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if editor_active:
 				_editor_move_selected(build_hover)
+			elif terrain_mode:
+				var changed := _terrain_apply(build_hover, terrain_tool)
+				if changed > 0:
+					_play_sfx("click", -10.0)
+					_save_game()
+				else:
+					_show_message(_t("そこは保護エリアです（駅・待ち列・歩行路・コース下）",
+						"Protected area (station/queue/paths/track)"))
 			else:
 				_place_decor(decor_selected, build_hover, decor_rot)
 			return true
@@ -9009,6 +10727,36 @@ func _ov_mgmt_decor() -> void:
 			decor_items.size(), _decor_sat_bonus(0), _decor_sat_bonus(1)],
 		"Placed %d Satisfaction bonus +%0.1f (coaster 1) / +%0.1f (coaster 2)" % [
 			decor_items.size(), _decor_sat_bonus(0), _decor_sat_bonus(1)]), 14)
+	_ov_label(_t("地形編集（担当エリア全体：盛り土・掘り下げ・丘・水辺）", "Terrain editing"), 16)
+	_ov_label(_t("地形モード中は左画面クリックでブラシ適用。駅・待ち列・店・歩行路・コース下は保護されます。",
+		"Click the scene to brush terrain; station/queue/paths/track are protected."),
+		12, Color(0.42, 0.38, 0.32))
+	var trow := HBoxContainer.new()
+	trow.add_theme_constant_override("separation", 6)
+	overlay_box.add_child(trow)
+	_make_button(trow, _t("[地形モード]" if terrain_mode else "地形モード", "Terrain"),
+		func() -> void:
+			terrain_mode = not terrain_mode
+			_refresh_overlay(), false, 42, 14)
+	for tool_def in [["raise", "盛り土", "Raise"], ["dig", "掘り下げ", "Dig"],
+			["hill", "丘", "Hill"], ["water", "水辺", "Water"], ["flat", "平らに", "Flatten"]]:
+		var tid := str(tool_def[0])
+		_make_button(trow, _t(("[%s]" % tool_def[1]) if terrain_tool == tid else str(tool_def[1]),
+			str(tool_def[2])), func() -> void:
+			terrain_tool = tid
+			terrain_mode = true
+			_refresh_overlay(), false, 42, 14)
+	var brow := HBoxContainer.new()
+	brow.add_theme_constant_override("separation", 6)
+	overlay_box.add_child(brow)
+	_make_button(brow, _t("ブラシ −", "Brush -"), func() -> void:
+		terrain_brush = clampf(terrain_brush - 1.0, 2.0, 9.0)
+		_refresh_overlay(), false, 42, 14)
+	_make_button(brow, _t("ブラシ %.0fm" % terrain_brush, "Brush"), func() -> void: pass,
+		true, 42, 14)
+	_make_button(brow, _t("ブラシ ＋", "Brush +"), func() -> void:
+		terrain_brush = clampf(terrain_brush + 1.0, 2.0, 9.0)
+		_refresh_overlay(), false, 42, 14)
 	for d in _decor_defs():
 		var row:= HBoxContainer.new()
 		row.add_theme_constant_override("separation", 10)
@@ -9143,6 +10891,27 @@ func _ov_mgmt_coasters() -> void:
 	if c_lv[1] > 0:
 		_ov_button(_t("2台目の自作コースエディタを開く", "Open coaster 2 custom editor"),
 			func() -> void: _editor_open(1), unlocked_lv < 6)
+	for slot in 2:
+		if _course_is_custom(slot):
+			var captured_slot: int = slot
+			_ov_label(_t("%d台目 自作コース（%s・ギミック%d個・建設費基準 %d）" % [
+				slot + 1, _material_name(c_material[slot]), c_gimmicks[slot].size(),
+				c_custom_cost[slot]], "Custom course"), 13)
+			for gi in c_gimmicks[slot].size():
+				var captured_gi: int = gi
+				_ov_button(_t("　%s（区間%d）を撤去（50パーセント返金）" % [
+					_gimmick_name(str(c_gimmicks[slot][gi]["id"])),
+					int(c_gimmicks[slot][gi]["seg"])], "Remove gimmick"),
+					func() -> void: _remove_custom_gimmick(captured_slot, captured_gi))
+			if remove_custom_armed == slot:
+				_ov_button(_t("本当に自作コースを撤去する（返金 +%d コイン）" % (c_custom_cost[slot] / 2),
+					"Really remove custom course"),
+					func() -> void: _remove_custom_course(captured_slot))
+			else:
+				_ov_button(_t("%d台目の自作コースを撤去（50パーセント返金・既製に戻る）" % (slot + 1),
+					"Remove custom course (50 percent refund)"), func() -> void:
+					remove_custom_armed = captured_slot
+					_refresh_overlay())
 	if custom_active:
 		_ov_button(_t("1台目を既製コースに戻す", "Coaster 1 back to prefab course"), func() -> void:
 			custom_active = false
@@ -9952,14 +11721,22 @@ func _save_game() -> void:
 	for it in decor_items:
 		var pos: Vector3 = it["pos"]
 		decor_data.append({"type": it["type"], "x": pos.x, "z": pos.z, "rot": float(it["rot"])})
+	_terrain_init()
+	var terrain_data: Array = []
+	for idx in terrain_heights.size():
+		if absf(terrain_heights[idx]) > 0.001 or terrain_water[idx] == 1:
+			terrain_data.append([idx, snappedf(terrain_heights[idx], 0.001),
+				int(terrain_water[idx])])
 	var data := {
-		"version": 7, "day": save_day, "coins": coins, "rep_pt": rep_pt,
+		"version": 8, "day": save_day, "coins": coins, "rep_pt": rep_pt,
 		"c_rep_pt": c_rep_pt,
 		"unlocked_lv": unlocked_lv, "ticket_price": ticket_price,
 		"custom_active": custom_active,
 		"custom_pts": custom_pts.map(func(pt: Vector3) -> Array: return [pt.x, pt.y, pt.z]),
 		"custom2_active": custom2_active,
 		"custom2_pts": custom2_pts.map(func(pt: Vector3) -> Array: return [pt.x, pt.y, pt.z]),
+		"c_material": c_material, "c_gimmicks": c_gimmicks,
+		"c_custom_cost": c_custom_cost, "terrain": terrain_data,
 		"up_motor": up_motor, "up_auto_dispatch": up_auto_dispatch,
 		"up_auto_bar": up_auto_bar, "up_extra_car": up_extra_car,
 		"up_second_train": up_second_train, "up_attract_lv": up_attract_lv,
@@ -10004,7 +11781,7 @@ func _load_game() -> void:
 	for arr in parsed.get("custom_pts", []):
 		if arr is Array and arr.size() == 3:
 			custom_pts.append(Vector3(float(arr[0]), float(arr[1]), float(arr[2])))
-	if custom_pts.size() != 13:
+	if custom_pts.size() < 8 or custom_pts.size() > 24:
 		custom_active = false
 	# batch 1 (absent in v1-v4 saves): per-coaster reputation starts as
 	# all park reputation on coaster 1; coaster 2 custom course absent.
@@ -10020,7 +11797,7 @@ func _load_game() -> void:
 	for arr2 in parsed.get("custom2_pts", []):
 		if arr2 is Array and arr2.size() == 3:
 			custom2_pts.append(Vector3(float(arr2[0]), float(arr2[1]), float(arr2[2])))
-	if custom2_pts.size() != 13:
+	if custom2_pts.size() < 8 or custom2_pts.size() > 24:
 		custom2_active = false
 	up_motor = bool(parsed.get("up_motor", false))
 	up_auto_dispatch = bool(parsed.get("up_auto_dispatch", false))
@@ -10100,6 +11877,38 @@ func _load_game() -> void:
 	for slot in 2:
 		if slot < cost_data.size():
 			c_cost[slot] = maxi(0, int(cost_data[slot]))
+	# batch 4 (absent in v1-v7 saves): legacy 13-point custom courses
+	# keep operating as wood with no gimmicks; their cost basis is the
+	# construction quote so renovation/removal refunds still work.
+	var mat_data: Array = parsed.get("c_material", [])
+	for slot in 2:
+		c_material[slot] = "steel" if slot < mat_data.size() and str(mat_data[slot]) == "steel" \
+			else ("wood" if _course_is_custom(slot) else _prefab_material(maxi(1, c_lv[slot])))
+	var gim_data: Array = parsed.get("c_gimmicks", [])
+	c_gimmicks = [[], []]
+	for slot in 2:
+		if slot < gim_data.size() and gim_data[slot] is Array:
+			for g in gim_data[slot]:
+				if typeof(g) == TYPE_DICTIONARY and not _gimmick_def(str(g.get("id", ""))).is_empty():
+					c_gimmicks[slot].append({"id": str(g["id"]),
+						"seg": clampi(int(g.get("seg", 5)), 0, 23)})
+	var ccost_data: Array = parsed.get("c_custom_cost", [])
+	for slot in 2:
+		if slot < ccost_data.size():
+			c_custom_cost[slot] = maxi(0, int(ccost_data[slot]))
+		elif _course_is_custom(slot):
+			c_custom_cost[slot] = int(_construction_quote(_custom_pts_of(slot),
+				c_gimmicks[slot], c_material[slot])["price"])
+		else:
+			c_custom_cost[slot] = 0
+	_terrain_init()
+	terrain_heights.fill(0.0)
+	terrain_water.fill(0)
+	for entry in parsed.get("terrain", []):
+		if entry is Array and entry.size() >= 3:
+			var tidx := clampi(int(entry[0]), 0, terrain_heights.size() - 1)
+			terrain_heights[tidx] = clampf(float(entry[1]), -1.6, 4.5)
+			terrain_water[tidx] = 1 if int(entry[2]) == 1 else 0
 	decor_items = []
 	for entry in parsed.get("decor", []):
 		if typeof(entry) == TYPE_DICTIONARY and not _decor_def(str(entry.get("type", ""))).is_empty():
@@ -10799,7 +12608,7 @@ func _seat_passenger(p: Dictionary) -> void:
 	p["node"].reparent(c2_cars[ci] if int(p.get("coaster", 0)) == 1 else (train2_cars[ci] if int(p.get("train", 1)) == 2 else cars[ci]))
 	p["node"].position = Vector3(SEAT_X[si], 0.78, 0.28)
 	p["node"].rotation = Vector3.ZERO
-	p["stand"].position.y = -0.12
+	p["stand"].position.y = -0.075 if p.get("quat", false) else -0.12
 	p["stand"].rotation.y = 0.0
 	p["stand"].visible = true
 	p["sit"].visible = false
@@ -10854,13 +12663,18 @@ func _process(delta: float) -> void:
 	if cloud_root:
 		cloud_root.position.x = fmod(cloud_root.position.x + delta * 0.55, 340.0)
 	_update_dynamic_quality(delta)
+	_update_editor_test(delta)
 	# hired guide post: automatic guiding for the main coaster
 	if phase == Phase.OPEN and _staff_stars("guide") > 0 and shot_mode == 0:
 		guide_auto_timer -= delta
 		if guide_auto_timer <= 0.0:
 			guide_auto_timer = 0.8 / _training_factor()
 			_auto_guide_batch(0)
-	# people LOD: far guests stop casting shadows and hide small props
+	# people LOD (Quaternius bodies are ~15k tris): beyond 34m guests
+	# stop casting shadows, hide hair/seasonal layers/badge/umbrella,
+	# and their AnimationPlayer switches to manual advance at ~10Hz
+	# (accumulated, so motion speed is unchanged). Android/Web keep the
+	# same logic; PC simply reaches the distance less often.
 	lod_timer -= delta
 	if lod_timer <= 0.0:
 		lod_timer = 0.5
@@ -10873,6 +12687,25 @@ func _process(delta: float) -> void:
 				_set_shadow_recursive(p["node"], not far)
 				if p.has("badge"):
 					p["badge"].visible = p["priority"] and not far
+				for hn in p.get("hair_nodes", []):
+					if is_instance_valid(hn):
+						hn.visible = not far
+				if p.has("season_outfits"):
+					for outfit_set in p["season_outfits"]:
+						for key in outfit_set:
+							outfit_set[key].visible = (key == _season()) and not far
+				var ap_lod: AnimationPlayer = p.get("anim")
+				if ap_lod:
+					ap_lod.callback_mode_process = AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL if far else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
+					p["lod_accum"] = 0.0
+	for p in passengers:
+		if p.get("lod_far", false) and p["phase"] != "gone":
+			p["lod_accum"] = float(p.get("lod_accum", 0.0)) + delta
+			if float(p["lod_accum"]) >= 0.1:
+				var ap_far: AnimationPlayer = p.get("anim")
+				if ap_far and ap_far.is_playing():
+					ap_far.advance(float(p["lod_accum"]))
+				p["lod_accum"] = 0.0
 	# air gates animate: each car's pair of doors swings toward the platform
 	gate_open = move_toward(gate_open, gate_target, delta * 1.4)
 	gate_open_alight = move_toward(gate_open_alight, gate_target_alight, delta * 1.4)
@@ -11164,6 +12997,8 @@ func _update_train_step(delta: float) -> void:
 		var target_v := sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(0) + 0.2 - h) + 9.0)) * _speed_factor()
 		if remaining < 16.0:
 			target_v = minf(target_v, maxf(0.9, remaining * 0.30))
+		else:
+			target_v = _span_speed_adjust(0, train_s, target_v)
 		train_v = move_toward(train_v, target_v, delta * 4.5)
 	# block working: never run into the second train ahead
 	if up_second_train:
@@ -11187,13 +13022,12 @@ func _update_train_transform() -> void:
 	_place_train(train2_cars, train2_s)
 
 func _place_train(car_list: Array, center_s: float) -> void:
+	if track_frames[0].is_empty():
+		return
 	for ci in car_list.size():
-		var s: float = center_s + CAR_OFFSETS[ci]
-		var p := _sample(s)
-		var t := _tangent(s)
-		var side := t.cross(Vector3.UP).normalized()
-		var up := side.cross(t).normalized()
-		car_list[ci].global_transform = Transform3D(Basis(side, up, -t), p + up * 0.16)
+		var fr := _frame_at(0, center_s + CAR_OFFSETS[ci])
+		car_list[ci].global_transform = Transform3D(fr["basis"],
+			(fr["pos"] as Vector3) + (fr["up"] as Vector3) * 0.16)
 
 func _toggle_ride_cam() -> void:
 	if state != State.RUNNING or pedal_active:
@@ -11206,17 +13040,17 @@ func _update_ride_camera() -> void:
 	# passenger eye point in the lead car, looking down the track
 	var lead: float = CAR_OFFSETS[0] if up_extra_car else CAR_OFFSETS[1]
 	var s := train_s + lead + 0.45
-	var p := _sample(s)
-	var t := _tangent(s)
-	var side := t.cross(Vector3.UP).normalized()
-	var up := side.cross(t).normalized()
+	var fr := _frame_at(0, s)
+	var p: Vector3 = fr["pos"]
+	var up: Vector3 = fr["up"]
 	camera.global_position = p + up * 1.28
 	if cam_shake > 0.0:
 		cam_shake = maxf(0.0, cam_shake - get_process_delta_time() * 2.4)
 		var amt := cam_shake * 0.06
 		camera.global_position += Vector3(randf_range(-amt, amt),
 			randf_range(-amt, amt), randf_range(-amt, amt))
-	var ahead := _sample(s + 9.0) + Vector3(0, 0.55, 0)
+	var ahead_fr := _frame_at(0, s + 9.0)
+	var ahead: Vector3 = (ahead_fr["pos"] as Vector3) + (ahead_fr["up"] as Vector3) * 0.55
 	camera.look_at(ahead, up)
 
 func _set_shadow_recursive(node: Node, on: bool) -> void:
@@ -11230,7 +13064,7 @@ func _set_shadow_recursive(node: Node, on: bool) -> void:
 func _ground_height(pos: Vector3) -> float:
 	# walkable floor height: platforms, ramps, otherwise the park ground.
 	# Both coaster areas share the same local layout (slot 1 offset east).
-	var h := 0.0
+	var h := _terrain_height_at(pos.x, pos.z)
 	var offsets := [Vector3.ZERO]
 	if c_lv[1] > 0:
 		offsets.append(C2_OFFSET)
@@ -11642,6 +13476,30 @@ func _setup_seated(bars_closed: bool) -> void:
 			b["pivot"].rotation.x = BAR_CLOSED
 		else:
 			b["pivot"].rotation.x = BAR_OPEN
+
+func _snap_queue_to_rows(slot: int) -> void:
+	# place queued guests exactly on their two-abreast row slots
+	# (screenshots / verification; normal play walks there)
+	var rows_n := _queue_rows(slot, false)
+	var rows_p := _queue_rows(slot, true)
+	for g in _queue_of(slot):
+		if g["phase"] != "queue":
+			continue
+		var path: Array = _fastpass_path(slot) if g["priority"] else _queue_path(slot)
+		var info: Dictionary = (rows_p if g["priority"] else rows_n).get(
+			g["node"].get_instance_id(), {"row": 0, "offset": 0.0})
+		var d := maxf(0.0, _path_total(path) - 3.0 - float(info.get("row", 0)) * 1.05)
+		g["queue_d"] = d
+		g["queue_row"] = int(info.get("row", 0))
+		g["queue_offset"] = float(info.get("offset", 0.0))
+		var pos := _path_pos_at(path, d) + _queue_side_offset(path, d, float(info.get("offset", 0.0)))
+		g["node"].global_position = pos
+		var ahead := _path_pos_at(path, minf(_path_total(path), d + 0.6))
+		var dir := ahead - _path_pos_at(path, d)
+		dir.y = 0.0
+		if dir.length() > 0.01:
+			g["node"].rotation.y = atan2(dir.x, dir.z)
+		_pose_neutral(g)
 
 func _setup_shot(n: int) -> void:
 	# sample mid-game values so the status bar reads realistically in shots
@@ -12534,6 +14392,171 @@ func _setup_shot(n: int) -> void:
 			_update_wait_sign()
 			camera.global_position = Vector3(14.5, 3.0, 25.5)
 			camera.look_at(Vector3(10.6, 2.2, 19.2))
+		73:
+			# batch 4: parts-mode editor
+			phase = Phase.MANAGEMENT
+			unlocked_lv = 10
+			coins = 5000000
+			_editor_open(0)
+			_editor_set_mode("parts")
+			_editor_add_part("loop")
+			print("[parts-check] pts=", _editor_pts().size(), " len=", snappedf(track_length, 0.1),
+				" max_gap=", snappedf(float(track_frames[0]["max_gap"]), 0.001),
+				" max_angle=", snappedf(float(track_frames[0]["max_angle_deg"]), 0.1),
+				" min_up=", snappedf(float(track_frames[0]["min_up_y"]), 0.01), " pts_list=", _editor_pts())
+			_refresh_overlay()
+			camera.global_position = Vector3(0.0, 36.0, 18.0)
+			camera.look_at(Vector3(0.0, 0.0, -11.0))
+		74:
+			# batch 4: wood (coaster 1) vs steel (coaster 2) construction
+			phase = Phase.OPEN
+			unlocked_lv = 10
+			coins = 5000000
+			custom_active = true
+			custom_pts = _prefab_pts(2).slice(7)
+			c_material[0] = "wood"
+			c_gimmicks[0] = [{"id": "helix", "seg": 9}]
+			c_lv[1] = 3
+			custom2_active = true
+			custom2_pts = _prefab_pts(3).slice(7)
+			c_material[1] = "steel"
+			c_gimmicks[1] = [{"id": "loop", "seg": 5}, {"id": "corkscrew", "seg": 7}]
+			_build_track_curve()
+			_build_track_mesh()
+			_build_c2()
+			_place_c2_train()
+			_show_message("左：木コース（木の枕木・支柱）　右：鉄コース（鉄の枕木・支柱・ループ）")
+			message_timer = 99.0
+			camera.global_position = Vector3(26.0, 32.0, 36.0)
+			camera.look_at(Vector3(26.0, 0.0, -12.0))
+		75:
+			# batch 4: gimmick placement in the points editor
+			phase = Phase.MANAGEMENT
+			unlocked_lv = 10
+			coins = 5000000
+			_editor_open(0)
+			_editor_set_material("steel")
+			_editor_add_gimmick("loop", 5)
+			_editor_add_gimmick("corkscrew", 7)
+			_editor_add_gimmick("tunnel", 9)
+			editor_gimmick_id = "zero_g"
+			editor_gimmick_seg = 8
+			_refresh_overlay()
+			camera.global_position = Vector3(6.0, 30.0, 20.0)
+			camera.look_at(Vector3(0.0, 0.0, -12.0))
+		76:
+			# batch 4: train inverted at the top of the prefab Lv3 loop
+			c_lv[0] = 3
+			_build_track_curve()
+			_build_track_mesh()
+			_setup_seated(true)
+			state = State.RUNNING
+			var fr76: Dictionary = track_frames[0]
+			print("[loop-check] len=", snappedf(track_length, 0.1),
+				" min_up=", snappedf(float(fr76["min_up_y"]), 0.01),
+				" max_gap=", snappedf(float(fr76["max_gap"]), 0.001),
+				" max_angle=", snappedf(float(fr76["max_angle_deg"]), 0.1),
+				" closure=", snappedf(float(fr76["closure_deg"]), 0.1))
+			var best_i := 0
+			for i in int(fr76["count"]):
+				if (fr76["up"][i] as Vector3).y < (fr76["up"][best_i] as Vector3).y:
+					best_i = i
+			train_s = float(best_i) * float(fr76["step"]) - CAR_OFFSETS[2]
+			train_v = 7.0
+			_update_train_transform()
+			var lead76 := _frame_at(0, train_s + CAR_OFFSETS[2])
+			camera.global_position = (lead76["pos"] as Vector3) + Vector3(9.0, 2.5, 10.0)
+			camera.look_at(lead76["pos"])
+			_show_message("ループ頂上で列車が実反転中（安全バー・乗客も一緒に回転）")
+			message_timer = 99.0
+		77:
+			# batch 4: terrain editing (hill + waterside, protected station)
+			phase = Phase.MANAGEMENT
+			mgmt_tab = 3
+			terrain_mode = true
+			terrain_tool = "hill"
+			for i in 3:
+				_terrain_apply(Vector3(-18.0, 0, -24.0), "hill", 7.0)
+			_terrain_apply(Vector3(18.0, 0, -25.0), "water", 6.0)
+			_terrain_apply(Vector3(2.0, 0, -27.0), "raise", 5.0)
+			_build_track_curve()
+			_build_track_mesh()
+			build_target = Vector3(-6, 0, -20)
+			build_height = 24.0
+			build_yaw = 0.2
+			_refresh_overlay()
+			_update_build_camera(0.016)
+			_show_message("地形編集：丘・水辺（駅・待ち列・コース下は保護）")
+			message_timer = 99.0
+		78:
+			# batch 4: English signs fitted inside their boards
+			lang = "en"
+			_refresh_dynamic_signs()
+			_spawn_burst(14, true)
+			spawned_visitors = 20
+			state = State.WAIT_GATE
+			_snap_queue_to_rows(0)
+			_update_wait_sign()
+			camera.global_position = Vector3(15.5, 3.2, 26.5)
+			camera.look_at(Vector3(10.6, 2.4, 19.0))
+		79:
+			# batch 4: two-abreast queue (groups form 2+1 rows)
+			priority_enabled = true
+			for spec in [[9101, 3, 0], [9102, 2, 0], [9103, 4, 0], [9104, 3, 0],
+					[9105, 2, 1], [9106, 3, 1]]:
+				for i in int(spec[1]):
+					_spawn_guest(true, int(spec[0]), 0, 240.0, int(spec[2]))
+			spawned_visitors = queue.size()
+			state = State.WAIT_GATE
+			_snap_queue_to_rows(0)
+			_update_wait_sign()
+			camera.global_position = Vector3(-15.0, 6.0, 24.0)
+			camera.look_at(Vector3(1.0, 1.0, 13.0))
+			_show_message("待ち列は2人横並び（3人グループは2+1、優先パスも2列）")
+			message_timer = 99.0
+		80:
+			# Quaternius final: whole station with guests + staff
+			_debug_add_staff("佐藤 葵", 2, "operator")
+			_debug_add_staff("鈴木 健", 3, "guide")
+			_rebuild_staff_visuals()
+			_spawn_burst(18, true)
+			spawned_visitors = 24
+			state = State.WAIT_GATE
+			_snap_queue_to_rows(0)
+			camera.global_position = Vector3(16.5, 6.0, 24.0)
+			camera.look_at(Vector3(-2.0, 1.4, 6.0))
+		81:
+			# Quaternius final: in front of the air gates, two per car
+			_spawn_burst(8, true)
+			_auto_guide_batch(0)
+			state = State.WAIT_GATE
+			for g in _staged_guests(0):
+				for wp in g["wp"]:
+					g["node"].global_position = wp
+				g["node"].rotation = Vector3(0, PI, 0)
+				_pose_neutral(g)
+			camera.global_position = Vector3(5.5, PLATFORM_Y + 2.2, 9.5)
+			camera.look_at(Vector3(-1.0, PLATFORM_Y + 0.9, 2.8))
+		82:
+			# Quaternius final: seated with lap bar
+			_setup_seated(true)
+			state = State.READY
+			camera.global_position = Vector3(4.6, PLATFORM_Y + 2.0, 5.2)
+			camera.look_at(Vector3(-0.5, PLATFORM_Y + 0.85, 0.0))
+		83:
+			# Quaternius final: winter clothing
+			forced_season = "winter"
+			_apply_weather_season()
+			_spawn_burst(12, true)
+			spawned_visitors = 18
+			state = State.WAIT_GATE
+			_snap_queue_to_rows(0)
+			for i in mini(8, queue.size()):
+				queue[i]["node"].global_position = Vector3(-6.3 + float(i) * 1.8, 0, 18.6)
+				queue[i]["node"].rotation = Vector3.ZERO
+				_pose_neutral(queue[i])
+			camera.global_position = Vector3(0.0, 2.4, 25.5)
+			camera.look_at(Vector3(0.0, 1.0, 18.2))
 		63:
 			# opening hours with no always-on status bar (objective only)
 			_spawn_burst(18, true)
@@ -13500,9 +15523,23 @@ func _run_autotest(delta: float) -> void:
 				if not _editor_open(1):
 					_autotest_fail("second coaster editor did not open")
 					return
-				_editor_close(true)
+				var c2_charge := _editor_charge()
+				if _editor_close(true):
+					_autotest_fail("editor applied without a real test run")
+					return
+				_editor_test_run()
+				var guard_c2 := 0
+				while editor_test_active and guard_c2 < 6000:
+					_update_editor_test(0.1)
+					guard_c2 += 1
+				if not editor_test_ok:
+					_autotest_fail("coaster2 real test run failed: " + editor_test_text)
+					return
+				if not _editor_close(true):
+					_autotest_fail("second coaster apply failed after test")
+					return
 				if c_lv[1] != 1 or not custom2_active or not c2_cars[0].visible \
-						or coins != coins_before_c2 - _second_coaster_cost():
+						or coins != coins_before_c2 - c2_charge:
 					_autotest_fail("second coaster custom build failed lv=%d custom=%s coins=%d" % [c_lv[1], str(custom2_active), coins])
 					return
 				_set_coaster_name(1, "神殿急行")
@@ -13597,7 +15634,8 @@ func _run_autotest(delta: float) -> void:
 					_autotest_fail("stage3 save mismatch coins=%d lv=%s names=%s decor=%d" % [coins, str(c_lv), str(c_name), decor_items.size()])
 					return
 				var coins_before3 := coins
-				if not _remove_coaster(1) or c_lv[1] != 0 or custom2_active or coins != coins_before3 + _second_coaster_cost() / 2:
+				var c2_refund_expect: int = c_cost[1] / 2
+				if not _remove_coaster(1) or c_lv[1] != 0 or custom2_active or coins != coins_before3 + c2_refund_expect:
 					_autotest_fail("coaster removal refund wrong coins=%d" % coins)
 					return
 				if stats_history.size() != 3 or total_days != 3 or total_income <= 0 \
@@ -13680,6 +15718,214 @@ func _run_autotest(delta: float) -> void:
 						day, coins, str(up_motor), str(c_lv), str(c_rep_pt)])
 					return
 				print("[autotest] v1/v3 save compatibility ok")
+				# ---- batch 4 + Quaternius + signs + queue rows ----
+				phase = Phase.MANAGEMENT
+				coins = 5000000
+				unlocked_lv = 10
+				# signs fit their boards in both languages (measured)
+				for test_lang in ["ja", "en"]:
+					lang = test_lang
+					_refresh_dynamic_signs()
+					for e in dynamic_signs:
+						if float(e.get("max_w", 0.0)) > 0.0 and is_instance_valid(e["node"]):
+							var fw := float(e["node"].get_meta("fitted_width", 0.0))
+							if fw > float(e["max_w"]) + 0.01:
+								_autotest_fail("sign overflow lang=%s ja=%s fitted=%f max=%f" % [
+									test_lang, e["ja"], fw, float(e["max_w"])])
+								return
+				lang = "ja"
+				_refresh_dynamic_signs()
+				print("[autotest] batch4 signs fit boards in ja/en (%d signs)" % dynamic_signs.size())
+				# two-abreast queue rows: 3 = 2+1, priority lane separate
+				queue.clear()
+				queue2.clear()
+				priority_enabled = true
+				for spec in [[9201, 3, 0], [9202, 2, 0], [9205, 2, 1]]:
+					for i in int(spec[1]):
+						_spawn_guest(true, int(spec[0]), 0, 240.0, int(spec[2]))
+				var rows_n := _queue_rows(0, false)
+				var rows_p := _queue_rows(0, true)
+				var row_seq: Array = []
+				var off_seq: Array = []
+				for g in queue:
+					if not g["priority"]:
+						var info: Dictionary = rows_n[g["node"].get_instance_id()]
+						row_seq.append(int(info["row"]))
+						off_seq.append(snappedf(float(info["offset"]), 0.01))
+				if row_seq != [0, 0, 1, 2, 2] or off_seq != [-0.36, 0.36, 0.0, -0.36, 0.36]:
+					_autotest_fail("queue rows wrong rows=%s offsets=%s" % [str(row_seq), str(off_seq)])
+					return
+				if rows_p.size() != 2:
+					_autotest_fail("priority queue rows wrong n=%d" % rows_p.size())
+					return
+				_snap_queue_to_rows(0)
+				for g in queue:
+					g["node"].visible = false
+				queue.clear()
+				print("[autotest] batch4 queue two-abreast rows ok (3=2+1, priority separate)")
+				# Quaternius people: skeleton, hair merged, clips, winter outfit
+				if char_mode != "quaternius":
+					_autotest_fail("char_mode not quaternius")
+					return
+				_spawn_guest(true, 9301, 0, 240.0, 0)
+				var qg: Dictionary = queue[queue.size() - 1]
+				if not qg.get("quat", false) or qg.get("hair_nodes", []).is_empty() \
+						or not qg["anim"].has_animation("walk") \
+						or not qg["anim"].has_animation("drive") \
+						or not qg["anim"].has_animation("pedal"):
+					_autotest_fail("quaternius guest incomplete quat=%s hair=%d" % [
+						str(qg.get("quat", false)), qg.get("hair_nodes", []).size()])
+					return
+				forced_season = "winter"
+				_apply_person_season(qg)
+				if not qg["season_outfits"][0]["winter"].visible:
+					_autotest_fail("winter outfit not visible on quaternius guest")
+					return
+				forced_season = ""
+				qg["node"].visible = false
+				queue.clear()
+				print("[autotest] quaternius guest ok (hair merged, clips, winter outfit)")
+				# editor: parts mode + steel + loop/corkscrew, real test, apply
+				c_lv[0] = 3
+				custom_active = false
+				c_gimmicks[0] = []
+				c_custom_cost[0] = 0
+				_build_track_curve()
+				_build_track_mesh()
+				if not _editor_open(0):
+					_autotest_fail("batch4 editor did not open")
+					return
+				_editor_set_mode("parts")
+				_editor_add_part("loop")
+				if _editor_pts().size() < 8 or editor_gimmicks.is_empty():
+					_autotest_fail("parts mode produced no course pts=%d gim=%d" % [
+						_editor_pts().size(), editor_gimmicks.size()])
+					return
+				var wood_quote := _construction_quote(_editor_pts(), editor_gimmicks, "wood")
+				var steel_quote := _construction_quote(_editor_pts(), editor_gimmicks, "steel")
+				if int(steel_quote["price"]) <= int(wood_quote["price"]):
+					_autotest_fail("steel not pricier wood=%d steel=%d" % [
+						int(wood_quote["price"]), int(steel_quote["price"])])
+					return
+				if not _editor_set_material("steel"):
+					_autotest_fail("steel material rejected")
+					return
+				_editor_set_mode("points")
+				var pts_before := _editor_pts().size()
+				editor_sel = 6
+				if not _editor_add_point() or _editor_pts().size() != pts_before + 1:
+					_autotest_fail("add point failed")
+					return
+				if not _editor_delete_point() or _editor_pts().size() != pts_before:
+					_autotest_fail("delete point failed")
+					return
+				if not _editor_add_gimmick("corkscrew", 4):
+					_autotest_fail("corkscrew placement failed")
+					return
+				unlocked_lv = 8
+				if _editor_add_gimmick("hydraulic", 6):
+					_autotest_fail("locked gimmick placed")
+					return
+				unlocked_lv = 10
+				var charge4 := _editor_charge()
+				var coins_before4 := coins
+				_editor_test_run()
+				var guard4 := 0
+				while editor_test_active and guard4 < 8000:
+					_update_editor_test(0.1)
+					guard4 += 1
+				if not editor_test_ok:
+					_autotest_fail("batch4 real test run failed: " + editor_test_text + " " + str(editor_test_result))
+					return
+				if not _editor_close(true) or not custom_active or c_material[0] != "steel" \
+						or coins != coins_before4 - charge4:
+					_autotest_fail("batch4 apply/charge wrong coins=%d charge=%d" % [coins, charge4])
+					return
+				var fr4: Dictionary = track_frames[0]
+				print("[autotest] batch4 editor ok charge=%d len=%.0fm min_up_y=%.2f max_gap=%.3f max_angle=%.1fdeg" % [
+					charge4, track_length, float(fr4["min_up_y"]),
+					float(fr4["max_gap"]), float(fr4["max_angle_deg"])])
+				if float(fr4["min_up_y"]) > -0.85 or float(fr4["max_gap"]) > 0.45 \
+						or float(fr4["max_angle_deg"]) > 35.0:
+					_autotest_fail("inversion/continuity wrong min_up=%f gap=%f ang=%f" % [
+						float(fr4["min_up_y"]), float(fr4["max_gap"]), float(fr4["max_angle_deg"])])
+					return
+				# renovation difference: removing a gimmick refunds half the diff
+				if not _editor_open(0):
+					_autotest_fail("renovation editor did not open")
+					return
+				_editor_remove_gimmick(editor_gimmicks.size() - 1)
+				var reno_charge := _editor_charge()
+				if reno_charge >= 0:
+					_autotest_fail("cheaper renovation should refund, charge=%d" % reno_charge)
+					return
+				_editor_test_run()
+				guard4 = 0
+				while editor_test_active and guard4 < 8000:
+					_update_editor_test(0.1)
+					guard4 += 1
+				var coins_before_reno := coins
+				if not editor_test_ok or not _editor_close(true) \
+						or coins != coins_before_reno - reno_charge:
+					_autotest_fail("renovation apply wrong: " + editor_test_text)
+					return
+				print("[autotest] batch4 renovation diff refund ok (%d)" % -reno_charge)
+				# custom gimmick + course removal refunds; prefab is trade-in only
+				var coins_before_rm := coins
+				if c_gimmicks[0].is_empty() or not _remove_custom_gimmick(0, 0) \
+						or coins <= coins_before_rm:
+					_autotest_fail("custom gimmick removal refund failed")
+					return
+				coins_before_rm = coins
+				var basis_rm: int = c_custom_cost[0]
+				if not _remove_custom_course(0) or custom_active \
+						or coins != coins_before_rm + basis_rm / 2:
+					_autotest_fail("custom course removal refund failed coins=%d" % coins)
+					return
+				if _remove_custom_course(0):
+					_autotest_fail("prefab course removed instead of trade-in")
+					return
+				print("[autotest] batch4 custom removal refunds ok")
+				# terrain: hill/water/protected/ground/save round-trip
+				var changed_hill := 0
+				for i in 3:
+					changed_hill += _terrain_apply(Vector3(-18.0, 0, -24.0), "hill", 7.0)
+				var changed_water := _terrain_apply(Vector3(18.0, 0, -25.0), "water", 6.0)
+				var changed_protected := _terrain_apply(Vector3(0.0, 0, 12.0), "raise", 5.0)
+				if changed_hill <= 0 or changed_water <= 0 or changed_protected != 0 \
+						or _terrain_height_at(-18.0, -24.0) <= 0.3 \
+						or _ground_height(Vector3(-18.0, 0, -24.0)) <= 0.3:
+					_autotest_fail("terrain wrong hill=%d water=%d prot=%d h=%f" % [
+						changed_hill, changed_water, changed_protected,
+						_terrain_height_at(-18.0, -24.0)])
+					return
+				_save_game()
+				terrain_heights.fill(0.0)
+				terrain_water.fill(0)
+				_load_game()
+				_build_terrain()
+				if _terrain_height_at(-18.0, -24.0) <= 0.3:
+					_autotest_fail("terrain not persisted")
+					return
+				_terrain_apply(Vector3(-18.0, 0, -24.0), "flat", 9.0)
+				_terrain_apply(Vector3(18.0, 0, -25.0), "flat", 9.0)
+				print("[autotest] batch4 terrain ok (hill/water/protected/save)")
+				# legacy v7 save: 13-point custom course still loads
+				var legacy_pts: Array = []
+				for pt in _prefab_pts(1).slice(7):
+					legacy_pts.append([pt.x, pt.y, pt.z])
+				var f7 := FileAccess.open(save_path, FileAccess.WRITE)
+				f7.store_string(JSON.stringify({"version": 7, "day": 20, "coins": 99999,
+					"rep_pt": 900.0, "unlocked_lv": 6, "ticket_price": 40,
+					"custom_active": true, "custom_pts": legacy_pts, "c_lv": [1, 0]}))
+				f7.close()
+				_load_game()
+				if not custom_active or custom_pts.size() != 13 or c_material[0] != "wood" \
+						or c_custom_cost[0] <= 0:
+					_autotest_fail("legacy custom course migration failed active=%s pts=%d basis=%d" % [
+						str(custom_active), custom_pts.size(), c_custom_cost[0]])
+					return
+				print("[autotest] batch4 legacy v7 custom course migration ok")
 				print("[autotest] PASS stage1+2+3+4 in %.1f game-sec (day=%d coins=%d rep=%.1f staff=%d decor=%d audio_init=%dms)" % [
 					autotest_timer, day, coins, rep_pt, staff.size(), decor_items.size(), audio_init_ms])
 				get_tree().quit()
