@@ -1605,8 +1605,8 @@ func _ready() -> void:
 		_spawn_burst(8, true)
 		_auto_guide_batch(0)
 		_refresh_overlay()
-		camera.global_position = Vector3(13.5, 5.4, 14.5)
-		movie_look = Vector3(-1.0, 1.2, 1.5)
+		camera.global_position = Vector3(13.5, PLATFORM_Y + 2.6, 14.5)
+		movie_look = Vector3(-1.0, PLATFORM_Y + 1.0, 1.5)
 		camera.look_at(movie_look)
 		print("[movie] start, track length=", track_length)
 
@@ -4524,8 +4524,8 @@ func _pose_avatar() -> void:
 
 func _update_pedal_camera() -> void:
 	# fixed side angle: pedalling player in front, train climbing behind
-	camera.global_position = Vector3(8.0, 3.1, 8.6)
-	camera.look_at(Vector3(13.2, 3.0, -6.0))
+	camera.global_position = Vector3(7.4, PLATFORM_Y + 1.65, 5.6)
+	camera.look_at(Vector3(11.6, PLATFORM_Y + 0.80, -1.5))
 
 func _pedal_mash() -> void:
 	mash_timer = 0.0
@@ -14556,6 +14556,30 @@ func _setup_shot(n: int) -> void:
 			_snap_queue_to_rows(0)
 			camera.global_position = Vector3(16.5, 6.0, 24.0)
 			camera.look_at(Vector3(-2.0, 1.4, 6.0))
+		88:
+			# camera fix: pedal side camera on the 2F platform
+			_setup_seated(true)
+			state = State.RUNNING
+			pedal_active = true
+			avatar["node"].visible = true
+			_pose_avatar()
+			_update_pedal_camera()
+		89:
+			# camera fix: station wide from 2F height
+			_spawn_burst(18, true)
+			spawned_visitors = 24
+			state = State.WAIT_GATE
+			_snap_queue_to_rows(0)
+			camera.global_position = Vector3(13.5, PLATFORM_Y + 2.6, 14.5)
+			camera.look_at(Vector3(-1.0, PLATFORM_Y + 1.0, 1.5))
+		90:
+			# camera fix: gate / boarding from platform eye height
+			_spawn_burst(18, true)
+			spawned_visitors = 24
+			state = State.WAIT_GATE
+			_snap_queue_to_rows(0)
+			camera.global_position = Vector3(4.5, PLATFORM_Y + 1.7, 8.5)
+			camera.look_at(Vector3(-1.5, PLATFORM_Y + 0.9, 1.8))
 		81:
 			# Quaternius final: in front of the air gates, two per car
 			_spawn_burst(8, true)
@@ -16066,16 +16090,16 @@ func _run_movie() -> void:
 			Engine.time_scale = 1.0
 			var hold := 150 if movie_cycle == 0 else 90
 			var k := clampf(movie_phase_frame / float(hold), 0.0, 1.0)
-			_movie_cam(Vector3(13.5, 5.4, 14.5).lerp(Vector3(11.0, 4.3, 12.0), k),
-				Vector3(-1.0, 1.2, 1.5))
+			_movie_cam(Vector3(13.5, PLATFORM_Y + 2.6, 14.5).lerp(Vector3(11.0, PLATFORM_Y + 2.1, 12.0), k),
+				Vector3(-1.0, PLATFORM_Y + 1.0, 1.5))
 			if movie_phase_frame >= hold:
 				_press_panel_button("gate_open")
 				_movie_next_phase(1)
 		1:  # boarding through each car's air gate
 			Engine.time_scale = 1.15 if movie_cycle == 0 else 1.7
 			var k := clampf(movie_phase_frame / 150.0, 0.0, 1.0)
-			_movie_cam(Vector3(9.0, 3.2, 9.5).lerp(Vector3(4.5, 2.7, 8.5), k),
-				Vector3(-1.5, 1.2, 1.8))
+			_movie_cam(Vector3(9.0, PLATFORM_Y + 1.9, 9.5).lerp(Vector3(4.5, PLATFORM_Y + 1.7, 8.5), k),
+				Vector3(-1.5, PLATFORM_Y + 0.9, 1.8))
 			if state == State.WAIT_CLOSE:
 				_press_panel_button("gate_close")
 				movie_bar_index = 0
@@ -16085,7 +16109,7 @@ func _run_movie() -> void:
 			Engine.time_scale = 0.85 if movie_cycle == 0 else 1.4
 			var idx: int = movie_bar_list[mini(movie_bar_index, movie_bar_list.size() - 1)]
 			var cx: float = CAR_OFFSETS[bars[idx]["car"]]
-			_movie_cam(Vector3(cx + 2.1, 2.35, 3.7), Vector3(cx - 0.2, 1.45, 0.1), 3.2)
+			_movie_cam(Vector3(cx + 2.1, PLATFORM_Y + 1.75, 3.7), Vector3(cx - 0.2, PLATFORM_Y + 0.85, 0.1), 3.2)
 			if movie_phase_frame > 15 and (movie_phase_frame - 15) % 19 == 0 \
 					and movie_bar_index < movie_bar_list.size() \
 					and bars[movie_bar_list[movie_bar_index]]["lowered"]:
@@ -16098,7 +16122,7 @@ func _run_movie() -> void:
 		3:  # signal, then dispatch from the control panel
 			Engine.time_scale = 1.0
 			var btn: Vector3 = panel_buttons["dispatch"]["pos"]
-			_movie_cam(Vector3(7.7, 2.45, 5.1), btn + Vector3(-0.5, 0.25, -0.4))
+			_movie_cam(Vector3(7.7, PLATFORM_Y + 1.75, 5.1), btn + Vector3(-0.5, 0.25, -0.4))
 			if movie_phase_frame == 14:
 				_press_panel_button("signal")
 			if movie_phase_frame == 38:
@@ -16136,7 +16160,7 @@ func _run_movie() -> void:
 		5:  # arrival: open the gates and let passengers alight
 			Engine.time_scale = 1.0
 			camera.fov = 72.0
-			_movie_cam(Vector3(-15.5, 4.6, 5.5), Vector3(1.5, 1.1, -3.0))
+			_movie_cam(Vector3(-15.5, PLATFORM_Y + 2.2, 5.5), Vector3(1.5, PLATFORM_Y + 0.9, -3.0))
 			if movie_phase_frame == 18:
 				_press_panel_button("gate_open")
 			if movie_phase_frame >= 210:
@@ -16163,7 +16187,7 @@ func _run_movie() -> void:
 				_play_sfx("purchase", -4.0)
 			var k6 := clampf(movie_phase_frame / 270.0, 0.0, 1.0)
 			_movie_cam(Vector3(24.0, 15.0, 26.0).lerp(Vector3(15.0, 7.0, 17.0), k6),
-				Vector3(-1.0, 1.2, -3.0))
+				Vector3(-1.0, PLATFORM_Y + 0.9, -3.0))
 			if movie_phase_frame >= 270:
 				movie_cycle = 1
 				movie_ride_cut = false
