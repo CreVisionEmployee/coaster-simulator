@@ -5460,11 +5460,15 @@ func _build_car_body(car: Node3D, ci: int, slot: int, paint: Material) -> void:
 	var seat_m: Material = MATS["black"] if photo else MATS["leather"]
 	var sill := CAR_NOTCH_SILL_Y
 	var top_y := 0.86
-	var wall_h := top_y - sill
-	var wall_cy := (top_y + sill) * 0.5
+	# wall panels stop above the rail top (local y=0) so the body
+	# visibly rides on its bogies; only the notch threshold reaches
+	# down to the platform-flush sill
+	var wall_bot := 0.04
+	var wall_h := top_y - wall_bot
+	var wall_cy := (top_y + wall_bot) * 0.5
 	# chassis + underframe (below the notch sill, between the bogies)
-	boxm(car, Vector3(0, 0.10, 0), Vector3(1.30, 0.30, 2.02), MATS["steel_dark"])
-	boxm(car, Vector3(0, -0.10, 0), Vector3(1.10, 0.14, 1.70), MATS["black"])
+	boxm(car, Vector3(0, 0.34, 0), Vector3(1.30, 0.28, 2.02), MATS["steel_dark"])
+	boxm(car, Vector3(0, 0.16, 0), Vector3(1.02, 0.10, 1.66), MATS["black"])
 	# threshold plate across the notch, top flush with platform floor
 	boxm(car, Vector3(0, sill - 0.03, CAR_NOTCH_Z),
 		Vector3(1.56, 0.06, CAR_NOTCH_HALF * 2.0), MATS["steel_dark"])
@@ -5488,7 +5492,7 @@ func _build_car_body(car: Node3D, ci: int, slot: int, paint: Material) -> void:
 			# top rail + painted stripe + iron bands (segment-local)
 			boxm(car, Vector3(sx, top_y + 0.03, cz), Vector3(0.10, 0.07, len_z), trim_m)
 			boxm(car, Vector3(sx * 1.03, 0.74, cz), Vector3(0.04, 0.12, len_z), paint)
-			for by in [0.02, 0.52]:
+			for by in [0.14, 0.52]:
 				boxm(car, Vector3(sx * 1.03, by, cz), Vector3(0.045, 0.07, len_z), MATS["steel_dark"])
 				var nr := int(len_z / 0.26)
 				for ri in nr + 1:
@@ -5507,7 +5511,7 @@ func _build_car_body(car: Node3D, ci: int, slot: int, paint: Material) -> void:
 					MATS["wood"])
 		# notch edge posts + grab rail over the opening (both sides)
 		for ez in [CAR_NOTCH_Z - CAR_NOTCH_HALF, CAR_NOTCH_Z + CAR_NOTCH_HALF]:
-			cylm(car, Vector3(sx, wall_cy, ez), 0.035, 0.035, wall_h, MATS["steel_dark"], Vector3.ZERO, 10)
+			cylm(car, Vector3(sx, (top_y + sill) * 0.5, ez), 0.035, 0.035, top_y - sill, MATS["steel_dark"], Vector3.ZERO, 10)
 		beam(car, Vector3(sx, 0.44, CAR_NOTCH_Z - CAR_NOTCH_HALF),
 			Vector3(sx, 0.44, CAR_NOTCH_Z + CAR_NOTCH_HALF), 0.028, MATS["black"])
 		# gold expedition emblem on the front panel
@@ -5515,7 +5519,7 @@ func _build_car_body(car: Node3D, ci: int, slot: int, paint: Material) -> void:
 			Vector3(0, 0, PI / 2), 20)
 	# front wall: low sloped nose (blueprint trolley / photo car alike),
 	# rear wall full height behind the seat back
-	boxm(car, Vector3(0, 0.16, -1.09), Vector3(1.52, 0.84, 0.07), body_m)
+	boxm(car, Vector3(0, 0.45, -1.09), Vector3(1.52, 0.82, 0.07), body_m)
 	var nose := boxm(car, Vector3(0, 0.66, -0.94), Vector3(1.46, 0.07, 0.52), trim_m)
 	nose.rotation.x = -0.42
 	boxm(car, Vector3(0, 0.74, -1.10), Vector3(1.52, 0.12, 0.05), paint)
@@ -5551,14 +5555,20 @@ func _build_car_body(car: Node3D, ci: int, slot: int, paint: Material) -> void:
 	boxm(car, Vector3(0, 0.82, 0.30), Vector3(0.07, 0.34, 0.5), seat_m)
 	for hx in SEAT_X:
 		boxm(car, Vector3(hx, 1.20, 0.66), Vector3(0.44, 0.20, 0.10), seat_m)
-	# bogies: frame, axles, flanged wheels
+	# bogies: frame, axles, flanged wheels. Wheel tread bottom sits
+	# exactly on the rail top (car-local y=0), so the body visibly
+	# rides on the wheels with a gap under the chassis.
 	for bz in [-0.72, 0.72]:
-		boxm(car, Vector3(0, 0.16, bz), Vector3(1.05, 0.18, 0.62), MATS["black"])
+		boxm(car, Vector3(0, 0.30, bz), Vector3(1.05, 0.16, 0.62), MATS["black"])
+		for sx2 in [-0.52, 0.52]:
+			boxm(car, Vector3(sx2, 0.20, bz), Vector3(0.07, 0.30, 0.58), MATS["steel_dark"])
 		for wz in [-0.20, 0.20]:
-			cylm(car, Vector3(0, 0.05, bz + wz), 0.045, 0.045, 0.95, MATS["steel_dark"], Vector3(0, 0, PI / 2), 10)
+			cylm(car, Vector3(0, 0.20, bz + wz), 0.045, 0.045, 0.98, MATS["steel_dark"], Vector3(0, 0, PI / 2), 10)
 			for wx in [-0.45, 0.45]:
-				cylm(car, Vector3(wx, 0.05, bz + wz), 0.16, 0.16, 0.07, MATS["steel_dark"], Vector3(0, 0, PI / 2), 20)
-				cylm(car, Vector3(wx * 0.92, 0.05, bz + wz), 0.185, 0.185, 0.03, MATS["steel"], Vector3(0, 0, PI / 2), 20)
+				# tread (r=0.20, bottom at rail top) + inner flange
+				cylm(car, Vector3(wx, 0.20, bz + wz), 0.20, 0.20, 0.075, MATS["steel_dark"], Vector3(0, 0, PI / 2), 24)
+				cylm(car, Vector3(wx * 0.90, 0.20, bz + wz), 0.235, 0.235, 0.03, MATS["steel"], Vector3(0, 0, PI / 2), 24)
+				cylm(car, Vector3(wx * 1.09, 0.20, bz + wz), 0.07, 0.07, 0.04, MATS["gold"], Vector3(0, 0, PI / 2), 14)
 
 func _refresh_car_bodies(slot := -1) -> void:
 	# restyle bodies after a prefab level change / save load
@@ -6805,9 +6815,18 @@ func _update_queue(delta: float, slot: int) -> void:
 						target = MERGE_QUEUE_D - float(row_info.get("row", 0)) * 1.05
 						break
 		var d: float = g["queue_d"]
-		if absf(target - d) > 0.03:
+		# never roll back: row/merge recomputation (a priority group
+		# joining ahead, a pair partner leaving) can move the target
+		# behind the guest; hold position instead of walking backwards
+		target = maxf(target, d)
+		# smooth the lateral row offset so pair changes don't teleport
+		var disp_off := float(g.get("queue_offset_disp", side_off))
+		disp_off = move_toward(disp_off, side_off, delta * 0.9)
+		g["queue_offset_disp"] = disp_off
+		side_off = disp_off
+		if target - d > 0.03:
 			var speed := 2.6 if g["priority"] else 1.45
-			var step := clampf(target - d, -speed * delta, speed * delta)
+			var step := clampf(target - d, 0.0, speed * delta)
 			g["queue_d"] = d + step
 			g["walk_phase"] += delta * 7.4
 			var gait_cos := _pose_walk(g, g["walk_phase"])
@@ -6815,7 +6834,7 @@ func _update_queue(delta: float, slot: int) -> void:
 				+ _queue_side_offset(path, float(g["queue_d"]), side_off)
 			pos.y += absf(gait_cos) * 0.035
 			g["node"].global_position = pos
-			var ahead := _path_pos_at(path, clampf(g["queue_d"] + (0.6 if step > 0.0 else -0.6), 0.0, path_total))
+			var ahead := _path_pos_at(path, clampf(g["queue_d"] + 0.6, 0.0, path_total))
 			var dir: Vector3 = ahead - g["node"].global_position
 			dir.y = 0.0
 			if dir.length() > 0.01:
@@ -12938,11 +12957,20 @@ func _seat_passenger(p: Dictionary) -> void:
 	p["node"].reparent(c2_cars[ci] if int(p.get("coaster", 0)) == 1 else (train2_cars[ci] if int(p.get("train", 1)) == 2 else cars[ci]))
 	p["node"].position = Vector3(SEAT_X[si], 0.68, 0.44)
 	p["node"].rotation = Vector3.ZERO
-	p["stand"].position.y = -0.34 if p.get("quat", false) else -0.12
-	p["stand"].rotation.y = PI
-	p["stand"].visible = true
-	p["sit"].visible = false
-	_play_person(p, "drive")
+	if p.get("quat", false):
+		# Rocketbox/Quaternius: seated via drive animation on stand rig
+		p["stand"].position.y = -0.34
+		p["stand"].rotation.y = PI
+		p["stand"].visible = true
+		p["sit"].visible = false
+		_play_person(p, "drive")
+	else:
+		# procedural fallback has no animation: show its seated rig,
+		# otherwise guests stand inside the car
+		p["stand"].visible = false
+		p["sit"].visible = true
+		p["sit"].position.y = 0.0
+		p["sit"].rotation.y = 0.0
 	p["phase"] = "seated"
 	_schedule_passenger_bar(p)
 
