@@ -3682,13 +3682,12 @@ func _build_air_gates(side: float = 1.0) -> void:
 			_gate_leaf(cx - GATE_HALF, 1.0, z, side, root)
 			_gate_leaf(cx + GATE_HALF, -1.0, z, side, root)
 			if side > 0.0:
-				# carved stone car-number plate (numbering follows the
-				# running formation: 1-4 normally, 1-6 with extra cars)
+				# car number painted on the platform floor in front of
+				# the gate (numbering follows the running formation:
+				# 1-4 normally, 1-6 with extra cars)
 				var num: int = ci + 1 if extra else ci
-				_sign_board(root, Vector3(cx, PLATFORM_Y + 1.50, z), 0.40, 0.40)
-				_carved_text(root, Vector3(cx, PLATFORM_Y + 1.50, z + 0.085), str(num), 0.30, 0.0, null, 0.30, 0.32)
-				for px in [cx - 0.14, cx + 0.14]:
-					cylm(root, Vector3(px, PLATFORM_Y + 1.22, z), 0.025, 0.025, 0.14, MATS["wood_dark"])
+				var floor_num := _carved_text(root, Vector3(cx, PLATFORM_Y + 0.04, z + 1.25), str(num), 0.42, 0.0, null, 0.55, 0.55)
+				floor_num.rotation.x = -PI * 0.5
 		root.visible = extra == up_extra_car
 		gate_config_roots.append([root, extra])
 		var excl: Array = []
