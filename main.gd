@@ -9179,13 +9179,14 @@ func _save_renderer_pref(pending: bool) -> void:
 	cfg.save("user://renderer.cfg")
 
 func _renderer_relaunch_if_needed() -> bool:
-	renderer_current = "vulkan" if RenderingServer.get_current_rendering_method() == "forward_plus" else "opengl"
+	var method := RenderingServer.get_current_rendering_method()
+	renderer_current = "vulkan" if (method == "forward_plus" or method == "mobile") else "opengl"
 	var cfg := _renderer_cfg()
 	renderer_pref = str(cfg.get_value("renderer", "pref", "opengl"))
 	if renderer_pref != "vulkan":
 		renderer_pref = "opengl"
 	if not _renderer_switchable():
-		renderer_pref = "opengl"
+		renderer_pref = renderer_current
 		return false
 	if bool(cfg.get_value("renderer", "pending", false)):
 		# A relaunch was attempted last time. If we are not on the chosen
