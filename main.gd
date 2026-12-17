@@ -112,6 +112,15 @@ func _play_person(p: Dictionary, anim: String, speed := 1.0) -> void:
 		if ap_same:
 			ap_same.speed_scale = speed
 		return
+	# skinning is the big cost: idle (standing) people and far people
+	# advance their AnimationPlayer manually at ~10Hz (see _process);
+	# only near, moving people run at full rate
+	var ap_mode: AnimationPlayer = p.get("anim")
+	if ap_mode:
+		ap_mode.callback_mode_process = \
+			AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL \
+			if anim == "idle" or p.get("lod_far", false) \
+			else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
 	p["cur_anim"] = anim
 	p["cur_anim_season"] = _season()
 	var ap: AnimationPlayer = p.get("anim")
@@ -2658,6 +2667,11 @@ func _sign_chains(parent: Node, top_y: float, board_top: Vector3, spread: float)
 			parent.add_child(link)
 
 func _sign_glow(pos: Vector3, energy := 0.55, range_m := 6.5) -> void:
+	# Android (Mobile renderer): skip the point lights entirely.
+	# The gilt lettering is emissive, so signs still read as glowing;
+	# each OmniLight otherwise taxes every mesh's shader.
+	if OS.has_feature("android"):
+		return
 	# warm lantern light so the gilt lettering glints (no shadows: llvmpipe)
 	var omni := OmniLight3D.new()
 	omni.position = pos
@@ -3598,8 +3612,8 @@ func _building(pos: Vector3, w: float, h: float, d: float) -> void:
 		m.uv1_scale = Vector3(maxf(1.0, w / 3.5), maxf(1.0, h / 3.5), 1)
 	else:
 		m.uv1_scale = Vector3(maxf(1.0, w / 17.0), maxf(1.0, h / 17.0), 1)
-	boxm(self, pos + Vector3(0, h * 0.5, 0), Vector3(w, h, d), m)
-	boxm(self, pos + Vector3(0, h + 0.25, 0), Vector3(w + 0.5, 0.5, d + 0.5), MATS["concrete_dark"])
+	boxm(self, pos + Vector3(0, h * 0.5, 0), Vector3(w, h, d), m).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	boxm(self, pos + Vector3(0, h + 0.25, 0), Vector3(w + 0.5, 0.5, d + 0.5), MATS["concrete_dark"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if rng.randf() < 0.45:
 		boxm(self, pos + Vector3(rng.randf_range(-w * 0.25, w * 0.25), h + 1.1, rng.randf_range(-d * 0.25, d * 0.25)),
 			Vector3(2.2, 1.4, 2.2), MATS["concrete"])
@@ -3609,10 +3623,10 @@ func _building(pos: Vector3, w: float, h: float, d: float) -> void:
 func _build_ferris() -> void:
 	var base := Vector3(-58, 0, -64)
 	var hub := base + Vector3(0, 17, 0)
-	beam(self, base + Vector3(-6, 0, 0), hub, 0.35, MATS["steel"])
-	beam(self, base + Vector3(6, 0, 0), hub, 0.35, MATS["steel"])
-	beam(self, base + Vector3(0, 0, -5), hub, 0.28, MATS["steel_dark"])
-	beam(self, base + Vector3(0, 0, 5), hub, 0.28, MATS["steel_dark"])
+	beam(self, base + Vector3(-6, 0, 0), hub, 0.35, MATS["steel"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam(self, base + Vector3(6, 0, 0), hub, 0.35, MATS["steel"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam(self, base + Vector3(0, 0, -5), hub, 0.28, MATS["steel_dark"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam(self, base + Vector3(0, 0, 5), hub, 0.28, MATS["steel_dark"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	ferris_wheel = Node3D.new()
 	ferris_wheel.position = hub
 	add_child(ferris_wheel)
@@ -3649,15 +3663,16 @@ func _build_ferris() -> void:
 	_merge_subtree(ferris_wheel)
 
 func _fence_run(p1: Vector3, p2: Vector3) -> void:
-	# park-style timber fence: posts + two rails
-	beam(self, p1 + Vector3(0, 1.05, 0), p2 + Vector3(0, 1.05, 0), 0.05, MATS["bark_rail"])
-	beam(self, p1 + Vector3(0, 0.55, 0), p2 + Vector3(0, 0.55, 0), 0.04, MATS["bark_rail"])
+	# park-style timber fence: posts + two rails (thin parts cast no
+	# shadow: they only cost shadow-map draws)
+	beam(self, p1 + Vector3(0, 1.05, 0), p2 + Vector3(0, 1.05, 0), 0.05, MATS["bark_rail"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam(self, p1 + Vector3(0, 0.55, 0), p2 + Vector3(0, 0.55, 0), 0.04, MATS["bark_rail"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var len := p1.distance_to(p2)
 	var n := int(len / 2.6)
 	for i in n + 1:
 		var pp := p1.lerp(p2, float(i) / maxf(1.0, float(n)))
-		cylm(self, pp + Vector3(0, 0.58, 0), 0.06, 0.07, 1.16, MATS["bark_post"])
-		spherem(self, pp + Vector3(0, 1.18, 0), 0.075, MATS["bark_post"])
+		cylm(self, pp + Vector3(0, 0.58, 0), 0.06, 0.07, 1.16, MATS["bark_post"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		spherem(self, pp + Vector3(0, 1.18, 0), 0.075, MATS["bark_post"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func _build_fence() -> void:
 	# fence encloses the level station throats (east x=24, west x=-23.5)
@@ -13778,18 +13793,35 @@ func _process(delta: float) -> void:
 		if guide_auto_timer <= 0.0:
 			guide_auto_timer = 0.8 / _training_factor()
 			_auto_guide_batch(0)
-	# people LOD (Quaternius bodies are ~15k tris): beyond 34m guests
-	# stop casting shadows, hide hair/seasonal layers/badge/umbrella,
-	# and their AnimationPlayer switches to manual advance at ~10Hz
-	# (accumulated, so motion speed is unchanged). Android/Web keep the
-	# same logic; PC simply reaches the distance less often.
+	# people LOD (bodies are ~10-15k tris, skinning dominates): beyond
+	# 18m guests/staff stop casting shadows, hide hair/seasonal layers/
+	# badge, and their AnimationPlayer switches to manual advance at
+	# ~10Hz (accumulated, so motion speed is unchanged). Idle people
+	# are manual at any distance; people behind the camera are not
+	# advanced at all.
 	lod_timer -= delta
 	if lod_timer <= 0.0:
 		lod_timer = 0.5
+		for st in staff:
+			if not st.has("person") or not is_instance_valid(st.get("node")):
+				continue
+			var sp: Dictionary = st["person"]
+			var sfar: bool = camera.global_position.distance_to(
+				st["node"].global_position) > 18.0
+			if sp.get("lod_far", false) != sfar:
+				sp["lod_far"] = sfar
+				_set_shadow_recursive(st["node"], not sfar)
+				for hn in sp.get("hair_nodes", []):
+					if is_instance_valid(hn):
+						hn.visible = not sfar
+				var sap: AnimationPlayer = sp.get("anim")
+				if sap:
+					sap.callback_mode_process = \
+						AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 		for p in passengers:
 			if p["phase"] == "gone" or not p["node"].visible:
 				continue
-			var far: bool = camera.global_position.distance_to(p["node"].global_position) > 34.0
+			var far: bool = camera.global_position.distance_to(p["node"].global_position) > 18.0
 			if p.get("lod_far", false) != far:
 				p["lod_far"] = far
 				_set_shadow_recursive(p["node"], not far)
@@ -13804,16 +13836,31 @@ func _process(delta: float) -> void:
 							outfit_set[key].visible = (key == _season()) and not far
 				var ap_lod: AnimationPlayer = p.get("anim")
 				if ap_lod:
-					ap_lod.callback_mode_process = AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL if far else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
+					ap_lod.callback_mode_process = AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL if far or p.get("cur_anim", "") == "idle" else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
 					p["lod_accum"] = 0.0
 	for p in passengers:
-		if p.get("lod_far", false) and p["phase"] != "gone":
-			p["lod_accum"] = float(p.get("lod_accum", 0.0)) + delta
-			if float(p["lod_accum"]) >= 0.1:
+		if p["phase"] == "gone":
+			continue
+		if not p.get("lod_far", false) and p.get("cur_anim", "") != "idle":
+			continue
+		p["lod_accum"] = minf(float(p.get("lod_accum", 0.0)) + delta, 0.25)
+		if float(p["lod_accum"]) >= 0.1:
+			if not camera.is_position_behind(p["node"].global_position):
 				var ap_far: AnimationPlayer = p.get("anim")
 				if ap_far and ap_far.is_playing():
 					ap_far.advance(float(p["lod_accum"]))
-				p["lod_accum"] = 0.0
+			p["lod_accum"] = 0.0
+	for st in staff:
+		if not st.has("person") or not is_instance_valid(st.get("node")):
+			continue
+		var sp2: Dictionary = st["person"]
+		sp2["lod_accum"] = minf(float(sp2.get("lod_accum", 0.0)) + delta, 0.25)
+		if float(sp2["lod_accum"]) >= 0.1:
+			if not camera.is_position_behind(st["node"].global_position):
+				var sap2: AnimationPlayer = sp2.get("anim")
+				if sap2 and sap2.is_playing():
+					sap2.advance(float(sp2["lod_accum"]))
+			sp2["lod_accum"] = 0.0
 	# air gates animate: each car's pair of doors swings toward the platform
 	gate_open = move_toward(gate_open, gate_target, delta * 1.4)
 	gate_open_alight = move_toward(gate_open_alight, gate_target_alight, delta * 1.4)
@@ -13843,10 +13890,16 @@ func _process(delta: float) -> void:
 	# (ratchet clicks tooth by tooth, pawl blocks any swing back);
 	# staff then pull-test it (short tug against the pawl) to confirm.
 	# Opening at alighting is a smooth powered release swing up/forward.
-	var bar_sizes := Vector3i(bars.size(), train2_bars.size(), c2_bars.size())
+	var bar_sizes := Vector3i(bars.size(),
+		train2_bars.size() if up_second_train else 0,
+		c2_bars.size() if c_lv[1] > 0 else 0)
 	if bar_sizes != _all_bars_sizes:
 		_all_bars_sizes = bar_sizes
-		_all_bars_cache = bars + train2_bars + c2_bars
+		_all_bars_cache = bars.duplicate()
+		if up_second_train:
+			_all_bars_cache += train2_bars
+		if c_lv[1] > 0:
+			_all_bars_cache += c2_bars
 	for b in _all_bars_cache:
 		var piv: Node3D = b["pivot"]
 		if b["checked"]:
