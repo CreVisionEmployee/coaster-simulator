@@ -97,6 +97,15 @@ func _find_anim(n: Node) -> AnimationPlayer:
 	return null
 
 func _play_person(p: Dictionary, anim: String, speed := 1.0) -> void:
+	# called every frame for every guest; skip the shader/outfit
+	# updates when neither the animation nor the season changed
+	if p.get("cur_anim", "") == anim and p.get("cur_anim_season", "") == _season():
+		var ap_same: AnimationPlayer = p.get("anim")
+		if ap_same:
+			ap_same.speed_scale = speed
+		return
+	p["cur_anim"] = anim
+	p["cur_anim_season"] = _season()
 	var ap: AnimationPlayer = p.get("anim")
 	if ap and ap.has_animation(anim):
 		if ap.current_animation != anim:
@@ -725,6 +734,8 @@ var cloud_root: Node3D
 var cam_shake := 0.0
 var lod_timer := 0.0
 var hud_timer := 0.0
+var _all_bars_cache: Array = []
+var _all_bars_sizes := Vector3i(-1, -1, -1)
 var guide_auto_timer := 0.0
 var closing_checks: Array = []
 var closing_done_day := -1
@@ -1280,6 +1291,8 @@ var _detail_meshes := {}
 var _detail_shadow_mat: StandardMaterial3D
 var sky_mat: ProceduralSkyMaterial
 var rain_mm: MultiMesh
+var _rain_last_t := -1.0
+var _snow_last_t := -1.0
 var rain_node: MultiMeshInstance3D
 # --- batch 3: guest personality / seasons / circulation / live reviews ---
 # Personality is assigned to every guest and used by patience, satisfaction,
@@ -4308,11 +4321,13 @@ func _update_panel_visuals(delta: float) -> void:
 	for kind in panel_buttons:
 		var b: Dictionary = panel_buttons[kind]
 		var en := _panel_button_enabled(kind)
-		b["mat"].emission_energy_multiplier = 1.25 if en else 0.10
-		b["mat"].albedo_color = b["color"] if en else b["color"].darkened(0.45)
+		if b.get("en_shown", null) != en:
+			b["en_shown"] = en
+			b["mat"].emission_energy_multiplier = 1.25 if en else 0.10
+			b["mat"].albedo_color = b["color"] if en else b["color"].darkened(0.45)
 		if b["press"] > 0.0:
 			b["press"] = maxf(0.0, b["press"] - delta * 5.0)
-		b["node"].position = b["base"] - b["normal"] * 0.028 * sin(b["press"] * PI)
+			b["node"].position = b["base"] - b["normal"] * 0.028 * sin(b["press"] * PI)
 	var all_checked := _bars_done(bars) >= _capacity()
 	panel_lamps["gate"].emission_energy_multiplier = 1.2 if (gate_target > 0.5 or gate_target_alight > 0.5) else 0.12
 	panel_lamps["check"].emission_energy_multiplier = 1.2 if all_checked else 0.12
@@ -4787,9 +4802,22 @@ func _staff_at(post: String) -> Dictionary:
 			best = st
 	return best
 
+var _staff_stars_cache := {}
+var _staff_stars_frame := -1
+
 func _staff_stars(post: String) -> int:
+	# called many times per frame (guide/operator checks, per guest);
+	# staff assignments only change on hire/fire, so cache per frame
+	var frame := Engine.get_process_frames()
+	if frame != _staff_stars_frame:
+		_staff_stars_frame = frame
+		_staff_stars_cache.clear()
+	if _staff_stars_cache.has(post):
+		return int(_staff_stars_cache[post])
 	var st := _staff_at(post)
-	return int(st["stars"]) if not st.is_empty() else 0
+	var stars := int(st["stars"]) if not st.is_empty() else 0
+	_staff_stars_cache[post] = stars
+	return stars
 
 func _staff_capacity() -> int:
 	return clampi(unlocked_lv - 2, 0, 8)
@@ -6435,10 +6463,12 @@ func _queue_rows(slot: int, priority_lane: bool) -> Dictionary:
 			out[key]["pair"] = false
 	return out
 
-func _queue_side_offset(path: Array, d: float, offset: float) -> Vector3:
+func _queue_side_offset(path: Array, d: float, offset: float,
+		total := -1.0) -> Vector3:
 	if absf(offset) < 0.01:
 		return Vector3.ZERO
-	var total := _path_total(path)
+	if total < 0.0:
+		total = _path_total(path)
 	var a := _path_pos_at(path, clampf(d - 0.4, 0.0, total))
 	var b := _path_pos_at(path, clampf(d + 0.4, 0.0, total))
 	var dir := b - a
@@ -6701,6 +6731,17 @@ func _update_queue(delta: float, slot: int) -> void:
 	var q := _queue_of(slot)
 	var rows_normal := _queue_rows(slot, false)
 	var rows_prio := _queue_rows(slot, true)
+	# paths and their lengths are constant; compute once per frame
+	# instead of rebuilding the offset path for every guest
+	var path_normal := _queue_path(slot)
+	var path_prio := _fastpass_path(slot)
+	var total_normal := _path_total(path_normal)
+	var total_prio := _path_total(path_prio)
+	var has_prio_waiting := false
+	for g0 in q:
+		if g0["phase"] == "queue" and g0["priority"]:
+			has_prio_waiting = true
+			break
 	var i := 0
 	var staged_before := 0
 	while i < q.size():
@@ -6710,8 +6751,8 @@ func _update_queue(delta: float, slot: int) -> void:
 			i += 1
 			continue
 		g["wait_time"] += delta
-		var path: Array = _fastpass_path(slot) if g["priority"] else _queue_path(slot)
-		var path_total := _path_total(path)
+		var path: Array = path_prio if g["priority"] else path_normal
+		var path_total := total_prio if g["priority"] else total_normal
 		var target: float
 		var row_info: Dictionary = (rows_prio if g["priority"] else rows_normal).get(
 			g["node"].get_instance_id(), {"row": 0, "offset": 0.0})
@@ -6724,11 +6765,9 @@ func _update_queue(delta: float, slot: int) -> void:
 			target = _queue_slot_d(int(row_info.get("row", 0)))
 			# merge rule: while priority guests are waiting, normal
 			# guests who have not passed the merge point hold there
-			if float(g["queue_d"]) < MERGE_QUEUE_D and target > MERGE_QUEUE_D:
-				for g2 in q:
-					if g2["phase"] == "queue" and g2["priority"]:
-						target = MERGE_QUEUE_D - float(row_info.get("row", 0)) * 1.05
-						break
+			if has_prio_waiting and float(g["queue_d"]) < MERGE_QUEUE_D \
+					and target > MERGE_QUEUE_D:
+				target = MERGE_QUEUE_D - float(row_info.get("row", 0)) * 1.05
 		var d: float = g["queue_d"]
 		# never roll back: row/merge recomputation (a priority group
 		# joining ahead, a pair partner leaving) can move the target
@@ -6746,7 +6785,7 @@ func _update_queue(delta: float, slot: int) -> void:
 			g["walk_phase"] += delta * 7.4
 			var gait_cos := _pose_walk(g, g["walk_phase"])
 			var pos := _path_pos_at(path, g["queue_d"]) \
-				+ _queue_side_offset(path, float(g["queue_d"]), side_off)
+				+ _queue_side_offset(path, float(g["queue_d"]), side_off, path_total)
 			pos.y += absf(gait_cos) * 0.035
 			g["node"].global_position = pos
 			var ahead := _path_pos_at(path, clampf(g["queue_d"] + 0.6, 0.0, path_total))
@@ -6756,7 +6795,7 @@ func _update_queue(delta: float, slot: int) -> void:
 				g["node"].rotation.y = atan2(dir.x, dir.z)
 		else:
 			_pose_neutral(g)
-			var pos2 := _path_pos_at(path, d) + _queue_side_offset(path, d, side_off)
+			var pos2 := _path_pos_at(path, d) + _queue_side_offset(path, d, side_off, path_total)
 			g["node"].global_position = pos2
 			var ahead2 := _path_pos_at(path, minf(path_total, d + 0.6))
 			var dir2 := ahead2 - pos2
@@ -11341,17 +11380,25 @@ func _date_parts() -> Array:
 		m += 1
 	return [m + 1, doy + 1]
 
+var _season_cache := ""
+var _season_cache_day := -1
+
 func _season() -> String:
 	if forced_season != "":
 		return forced_season
+	if _season_cache_day == day and _season_cache != "":
+		return _season_cache
 	var m: int = _date_parts()[0]
+	_season_cache_day = day
 	if m >= 3 and m <= 5:
-		return "spring"
-	if m >= 6 and m <= 8:
-		return "summer"
-	if m >= 9 and m <= 11:
-		return "autumn"
-	return "winter"
+		_season_cache = "spring"
+	elif m >= 6 and m <= 8:
+		_season_cache = "summer"
+	elif m >= 9 and m <= 11:
+		_season_cache = "autumn"
+	else:
+		_season_cache = "winter"
+	return _season_cache
 
 func _season_name() -> String:
 	match _season():
@@ -11448,6 +11495,10 @@ func _build_rain() -> void:
 func _update_rain(t: float) -> void:
 	if rain_node == null or not rain_node.visible:
 		return
+	# 700 instance transforms + buffer upload: 30Hz is plenty
+	if t - _rain_last_t < 0.033:
+		return
+	_rain_last_t = t
 	var basis := Basis(Vector3(0, 0, 1), 0.16)
 	for i in 700:
 		var fx := fmod(float(i) * 37.31, 76.0) - 38.0
@@ -11504,6 +11555,9 @@ func _build_snow() -> void:
 func _update_snow(t: float) -> void:
 	if snow_node == null or not snow_node.visible:
 		return
+	if t - _snow_last_t < 0.033:
+		return
+	_snow_last_t = t
 	for i in 650:
 		var fx := fmod(float(i) * 41.73 + sin(t * 0.7 + float(i)) * 1.4, 112.0) - 36.0
 		var fz := fmod(float(i) * 57.31, 68.0) - 36.0
@@ -12976,8 +13030,9 @@ func _process(delta: float) -> void:
 	_update_guests(delta)
 	_update_day(delta)
 	_update_live_reviews(delta)
-	_update_rain(Time.get_ticks_msec() / 1000.0)
-	_update_snow(Time.get_ticks_msec() / 1000.0)
+	var now_s := Time.get_ticks_msec() / 1000.0
+	_update_rain(now_s)
+	_update_snow(now_s)
 	if state == State.BOARDING and _all_seated():
 		state = State.WAIT_CLOSE
 		_show_message(_t("全員乗車しました。ゲートを閉めてください",
@@ -12990,7 +13045,11 @@ func _process(delta: float) -> void:
 	# (ratchet clicks tooth by tooth, pawl blocks any swing back);
 	# staff then pull-test it (short tug against the pawl) to confirm.
 	# Opening at alighting is a smooth powered release swing up/forward.
-	for b in bars + train2_bars + c2_bars:
+	var bar_sizes := Vector3i(bars.size(), train2_bars.size(), c2_bars.size())
+	if bar_sizes != _all_bars_sizes:
+		_all_bars_sizes = bar_sizes
+		_all_bars_cache = bars + train2_bars + c2_bars
+	for b in _all_bars_cache:
 		var piv: Node3D = b["pivot"]
 		if b["checked"]:
 			var base_ang := BAR_CLOSED + (UNLATCH_ANGLE if b.get("unlatched", false) else 0.0)
@@ -13056,7 +13115,7 @@ func _process(delta: float) -> void:
 			var amt2: float = c2_gate_open if g["side"] > 0.0 else c2_gate_open_alight
 			var swing2 := amt2 * amt2 * (3.0 - 2.0 * amt2)
 			g["pivot"].rotation.y = g["sign"] * swing2 * 1.78
-	_update_staff_idle(Time.get_ticks_msec() / 1000.0)
+	_update_staff_idle(now_s)
 	if photo_panel_timer > 0.0:
 		photo_panel_timer -= delta
 		if photo_panel_timer <= 0.0 and photo_panel:
