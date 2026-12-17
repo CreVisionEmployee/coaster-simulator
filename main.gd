@@ -32,7 +32,6 @@ extends Node3D
 # mobile browsers, or after the first touch; keyboard + mouse play is
 # unchanged. --touch / --shot=30 are developer overrides for screenshots.
 
-var _kenney_char_scenes: Array = []
 var _kenney_scenes := {}
 
 func _kenney_scene(path: String) -> PackedScene:
@@ -725,6 +724,7 @@ var wait_sign_mid_root: Node3D
 var cloud_root: Node3D
 var cam_shake := 0.0
 var lod_timer := 0.0
+var hud_timer := 0.0
 var guide_auto_timer := 0.0
 var closing_checks: Array = []
 var closing_done_day := -1
@@ -1492,16 +1492,6 @@ func _queue_total(slot := 0) -> float:
 		total += path[i].distance_to(path[i + 1])
 	return total
 
-func _queue_pos_at(d: float, slot := 0) -> Vector3:
-	var path := _queue_path(slot)
-	var acc := 0.0
-	for i in path.size() - 1:
-		var seg: float = path[i].distance_to(path[i + 1])
-		if d <= acc + seg:
-			return path[i].lerp(path[i + 1], (d - acc) / seg)
-		acc += seg
-	return path[path.size() - 1]
-
 func _queue_of(slot: int) -> Array:
 	return queue if slot == 0 else queue2
 
@@ -1673,19 +1663,6 @@ func sphere(parent: Node, pos: Vector3, radius: float, c: Color, scale_v := Vect
 	mi.mesh = sm
 	mi.position = pos
 	mi.scale = scale_v
-	parent.add_child(mi)
-	return mi
-
-func capsule(parent: Node, pos: Vector3, radius: float, height: float, c: Color, rot := Vector3.ZERO) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var cm := CapsuleMesh.new()
-	cm.radius = radius
-	cm.height = height
-	cm.radial_segments = 12
-	cm.material = mat(c)
-	mi.mesh = cm
-	mi.position = pos
-	mi.rotation = rot
 	parent.add_child(mi)
 	return mi
 
@@ -2537,15 +2514,6 @@ func _prefab_pts(lv: int) -> Array:
 		pts[i].y += 2.3  # elevated station: whole course starts at 2F height
 	return pts
 
-func _make_curve(lv: int, offset: Vector3) -> Curve3D:
-	return _make_curve_from_pts(_prefab_pts(lv), offset)
-
-func _custom_full_pts() -> Array:
-	var pts: Array = _prefab_pts(1).slice(0, 7)
-	for pt in custom_pts:
-		pts.append(pt)
-	return pts
-
 func _make_curve_from_pts(pts: Array, offset: Vector3) -> Curve3D:
 	var c := Curve3D.new()
 	c.bake_interval = 0.10
@@ -2602,9 +2570,6 @@ func _lift_top_y(slot: int) -> float:
 
 func _sample(s: float) -> Vector3:
 	return curve.sample_baked(fmod(s + track_length, track_length))
-
-func _tangent(s: float) -> Vector3:
-	return (_sample(s + 0.6) - _sample(s - 0.6)).normalized()
 
 func _sample_c(c: Curve3D, length: float, s: float) -> Vector3:
 	return c.sample_baked(fmod(s + length, length))
@@ -2976,34 +2941,6 @@ func _build_kenney_nature() -> void:
 		_kenney_instance("res://assets/kenney/" + d[0] + ".glb", root, d[1], d[2], d[3])
 	print("[kenney] nature placed=", placed, " density=", density)
 
-func _street_lamp(pos: Vector3) -> void:
-	cylm(self, pos + Vector3(0, 2.6, 0), 0.055, 0.075, 5.2, MATS["steel_dark"])
-	var dir := 1.0 if pos.z < 30.5 else -1.0
-	beam(self, pos + Vector3(0, 5.15, 0), pos + Vector3(0, 5.45, dir * 1.5), 0.045, MATS["steel_dark"])
-	boxm(self, pos + Vector3(0, 5.42, dir * 1.65), Vector3(0.28, 0.10, 0.75), MATS["steel_dark"])
-	var bulb := _pmat(Color(1.0, 0.94, 0.78), 0.4)
-	bulb.emission_enabled = true
-	bulb.emission = Color(1.0, 0.92, 0.72)
-	bulb.emission_energy_multiplier = 0.7
-	boxm(self, pos + Vector3(0, 5.36, dir * 1.65), Vector3(0.20, 0.04, 0.6), bulb)
-
-func _parked_car(pos: Vector3, paint: Color) -> void:
-	var car := Node3D.new()
-	car.position = pos
-	add_child(car)
-	var pm := _pmat(paint, 0.28, 0.25)
-	boxm(car, Vector3(0, 0.52, 0), Vector3(4.3, 0.62, 1.78), pm)
-	boxm(car, Vector3(-0.15, 1.02, 0), Vector3(2.3, 0.55, 1.62), MATS["glass"])
-	boxm(car, Vector3(-0.15, 1.33, 0), Vector3(2.15, 0.08, 1.66), pm)
-	for wx in [-1.45, 1.45]:
-		for wz in [-0.82, 0.82]:
-			cylm(car, Vector3(wx, 0.34, wz), 0.34, 0.34, 0.22, MATS["tire"], Vector3(PI / 2, 0, 0), 18)
-			cylm(car, Vector3(wx, 0.34, wz * 1.02), 0.17, 0.17, 0.23, MATS["steel"], Vector3(PI / 2, 0, 0), 12)
-	boxm(car, Vector3(2.16, 0.58, -0.55), Vector3(0.06, 0.16, 0.42), MATS["cream"])
-	boxm(car, Vector3(2.16, 0.58, 0.55), Vector3(0.06, 0.16, 0.42), MATS["cream"])
-	boxm(car, Vector3(-2.16, 0.60, -0.55), Vector3(0.06, 0.14, 0.42), _pmat(Color(0.65, 0.16, 0.14), 0.4))
-	boxm(car, Vector3(-2.16, 0.60, 0.55), Vector3(0.06, 0.14, 0.42), _pmat(Color(0.65, 0.16, 0.14), 0.4))
-
 func _building(pos: Vector3, w: float, h: float, d: float) -> void:
 	var keys := ["facade1", "facade2", "facade3", "brick"]
 	var base: StandardMaterial3D = MATS[keys[rng.randi_range(0, 3)]]
@@ -3019,27 +2956,6 @@ func _building(pos: Vector3, w: float, h: float, d: float) -> void:
 			Vector3(2.2, 1.4, 2.2), MATS["concrete"])
 	if rng.randf() < 0.3:
 		cylm(self, pos + Vector3(rng.randf_range(-w * 0.3, w * 0.3), h + 2.4, 0), 0.05, 0.09, 4.0, MATS["steel_dark"])
-
-func _build_city() -> void:
-	# skyline behind the coaster (backdrop for the platform view)
-	for i in 26:
-		var bx: float = -105.0 + i * 8.4 + rng.randf_range(-2.5, 2.5)
-		var bz := rng.randf_range(-118, -76)
-		_building(Vector3(bx, 0, bz), rng.randf_range(11, 19), rng.randf_range(14, 38), rng.randf_range(11, 17))
-	# city across the road
-	for i in 20:
-		var bx: float = -95.0 + i * 10.0 + rng.randf_range(-3, 3)
-		var bz := rng.randf_range(54, 96)
-		_building(Vector3(bx, 0, bz), rng.randf_range(12, 20), rng.randf_range(12, 34), rng.randf_range(12, 18))
-	# side streets
-	for side_x in [-1.0, 1.0]:
-		for i in 9:
-			var bx: float = side_x * rng.randf_range(66, 104)
-			var bz := -48.0 + i * 11.0 + rng.randf_range(-3, 3)
-			_building(Vector3(bx, 0, bz), rng.randf_range(11, 18), rng.randf_range(12, 34), rng.randf_range(11, 16))
-	# low park buildings flanking the plaza
-	_building(Vector3(-41, 0, 17), 13, 7.5, 10)
-	_building(Vector3(42, 0, 18), 15, 9, 11)
 
 func _build_ferris() -> void:
 	var base := Vector3(-58, 0, -64)
@@ -7323,17 +7239,6 @@ func _remove_coaster(slot: int) -> bool:
 	return true
 
 # ----- gimmick structures (visual; satisfaction/price reflect them) -----
-func _ring(parent: Node, center: Vector3, r: float, material: Material, plane := "xy") -> void:
-	var prev := Vector3.ZERO
-	for i in 25:
-		var a := TAU * float(i % 24) / 24.0
-		var pt := center + (Vector3(cos(a) * r, sin(a) * r, 0) if plane == "xy"
-			else Vector3(0, sin(a) * r, cos(a) * r))
-		if i > 0:
-			beam(parent, prev, pt, 0.09, material, 8)
-		prev = pt
-
-# ----- terrain editing (batch 4) -----
 func _terrain_init() -> void:
 	if terrain_heights.size() == TERRAIN_NX * TERRAIN_NZ:
 		return
@@ -12989,12 +12894,6 @@ func _all_off_train() -> bool:
 			return false
 	return true
 
-func _all_gone() -> bool:
-	for p in riders:
-		if p["phase"] != "gone":
-			return false
-	return true
-
 func _reset_cycle() -> void:
 	for b in bars:
 		_reset_bar(b)
@@ -13181,7 +13080,10 @@ func _process(delta: float) -> void:
 		_pose_avatar()
 	_update_panel_visuals(delta)
 	_update_interact()
-	_update_hud()
+	hud_timer -= delta
+	if hud_timer <= 0.0:
+		hud_timer = 0.1
+		_update_hud()
 	_update_audio(delta)
 	_update_tutorial()
 	if autotest:
@@ -15201,7 +15103,6 @@ var autotest_manual_started := false
 var autotest_found_before := 0
 var autotest_op_cycle_done := false
 var autotest_saw_smooth := false
-var autotest_debug_timer := 0.0
 
 func _press_panel_button(kind: String) -> bool:
 	player_pos = PANEL_POS + Vector3(0, 0, 1.7)
