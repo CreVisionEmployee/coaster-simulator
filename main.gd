@@ -32,7 +32,6 @@ extends Node3D
 # mobile browsers, or after the first touch; keyboard + mouse play is
 # unchanged. --touch / --shot=30 are developer overrides for screenshots.
 
-var _kenney_char_scenes: Array = []
 var _kenney_scenes := {}
 
 func _kenney_scene(path: String) -> PackedScene:
@@ -98,6 +97,15 @@ func _find_anim(n: Node) -> AnimationPlayer:
 	return null
 
 func _play_person(p: Dictionary, anim: String, speed := 1.0) -> void:
+	# called every frame for every guest; skip the shader/outfit
+	# updates when neither the animation nor the season changed
+	if p.get("cur_anim", "") == anim and p.get("cur_anim_season", "") == _season():
+		var ap_same: AnimationPlayer = p.get("anim")
+		if ap_same:
+			ap_same.speed_scale = speed
+		return
+	p["cur_anim"] = anim
+	p["cur_anim_season"] = _season()
 	var ap: AnimationPlayer = p.get("anim")
 	if ap and ap.has_animation(anim):
 		if ap.current_animation != anim:
@@ -725,6 +733,9 @@ var wait_sign_mid_root: Node3D
 var cloud_root: Node3D
 var cam_shake := 0.0
 var lod_timer := 0.0
+var hud_timer := 0.0
+var _all_bars_cache: Array = []
+var _all_bars_sizes := Vector3i(-1, -1, -1)
 var guide_auto_timer := 0.0
 var closing_checks: Array = []
 var closing_done_day := -1
@@ -1280,6 +1291,8 @@ var _detail_meshes := {}
 var _detail_shadow_mat: StandardMaterial3D
 var sky_mat: ProceduralSkyMaterial
 var rain_mm: MultiMesh
+var _rain_last_t := -1.0
+var _snow_last_t := -1.0
 var rain_node: MultiMeshInstance3D
 # --- batch 3: guest personality / seasons / circulation / live reviews ---
 # Personality is assigned to every guest and used by patience, satisfaction,
@@ -1492,16 +1505,6 @@ func _queue_total(slot := 0) -> float:
 		total += path[i].distance_to(path[i + 1])
 	return total
 
-func _queue_pos_at(d: float, slot := 0) -> Vector3:
-	var path := _queue_path(slot)
-	var acc := 0.0
-	for i in path.size() - 1:
-		var seg: float = path[i].distance_to(path[i + 1])
-		if d <= acc + seg:
-			return path[i].lerp(path[i + 1], (d - acc) / seg)
-		acc += seg
-	return path[path.size() - 1]
-
 func _queue_of(slot: int) -> Array:
 	return queue if slot == 0 else queue2
 
@@ -1673,19 +1676,6 @@ func sphere(parent: Node, pos: Vector3, radius: float, c: Color, scale_v := Vect
 	mi.mesh = sm
 	mi.position = pos
 	mi.scale = scale_v
-	parent.add_child(mi)
-	return mi
-
-func capsule(parent: Node, pos: Vector3, radius: float, height: float, c: Color, rot := Vector3.ZERO) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var cm := CapsuleMesh.new()
-	cm.radius = radius
-	cm.height = height
-	cm.radial_segments = 12
-	cm.material = mat(c)
-	mi.mesh = cm
-	mi.position = pos
-	mi.rotation = rot
 	parent.add_child(mi)
 	return mi
 
@@ -2537,15 +2527,6 @@ func _prefab_pts(lv: int) -> Array:
 		pts[i].y += 2.3  # elevated station: whole course starts at 2F height
 	return pts
 
-func _make_curve(lv: int, offset: Vector3) -> Curve3D:
-	return _make_curve_from_pts(_prefab_pts(lv), offset)
-
-func _custom_full_pts() -> Array:
-	var pts: Array = _prefab_pts(1).slice(0, 7)
-	for pt in custom_pts:
-		pts.append(pt)
-	return pts
-
 func _make_curve_from_pts(pts: Array, offset: Vector3) -> Curve3D:
 	var c := Curve3D.new()
 	c.bake_interval = 0.10
@@ -2602,9 +2583,6 @@ func _lift_top_y(slot: int) -> float:
 
 func _sample(s: float) -> Vector3:
 	return curve.sample_baked(fmod(s + track_length, track_length))
-
-func _tangent(s: float) -> Vector3:
-	return (_sample(s + 0.6) - _sample(s - 0.6)).normalized()
 
 func _sample_c(c: Curve3D, length: float, s: float) -> Vector3:
 	return c.sample_baked(fmod(s + length, length))
@@ -2976,34 +2954,6 @@ func _build_kenney_nature() -> void:
 		_kenney_instance("res://assets/kenney/" + d[0] + ".glb", root, d[1], d[2], d[3])
 	print("[kenney] nature placed=", placed, " density=", density)
 
-func _street_lamp(pos: Vector3) -> void:
-	cylm(self, pos + Vector3(0, 2.6, 0), 0.055, 0.075, 5.2, MATS["steel_dark"])
-	var dir := 1.0 if pos.z < 30.5 else -1.0
-	beam(self, pos + Vector3(0, 5.15, 0), pos + Vector3(0, 5.45, dir * 1.5), 0.045, MATS["steel_dark"])
-	boxm(self, pos + Vector3(0, 5.42, dir * 1.65), Vector3(0.28, 0.10, 0.75), MATS["steel_dark"])
-	var bulb := _pmat(Color(1.0, 0.94, 0.78), 0.4)
-	bulb.emission_enabled = true
-	bulb.emission = Color(1.0, 0.92, 0.72)
-	bulb.emission_energy_multiplier = 0.7
-	boxm(self, pos + Vector3(0, 5.36, dir * 1.65), Vector3(0.20, 0.04, 0.6), bulb)
-
-func _parked_car(pos: Vector3, paint: Color) -> void:
-	var car := Node3D.new()
-	car.position = pos
-	add_child(car)
-	var pm := _pmat(paint, 0.28, 0.25)
-	boxm(car, Vector3(0, 0.52, 0), Vector3(4.3, 0.62, 1.78), pm)
-	boxm(car, Vector3(-0.15, 1.02, 0), Vector3(2.3, 0.55, 1.62), MATS["glass"])
-	boxm(car, Vector3(-0.15, 1.33, 0), Vector3(2.15, 0.08, 1.66), pm)
-	for wx in [-1.45, 1.45]:
-		for wz in [-0.82, 0.82]:
-			cylm(car, Vector3(wx, 0.34, wz), 0.34, 0.34, 0.22, MATS["tire"], Vector3(PI / 2, 0, 0), 18)
-			cylm(car, Vector3(wx, 0.34, wz * 1.02), 0.17, 0.17, 0.23, MATS["steel"], Vector3(PI / 2, 0, 0), 12)
-	boxm(car, Vector3(2.16, 0.58, -0.55), Vector3(0.06, 0.16, 0.42), MATS["cream"])
-	boxm(car, Vector3(2.16, 0.58, 0.55), Vector3(0.06, 0.16, 0.42), MATS["cream"])
-	boxm(car, Vector3(-2.16, 0.60, -0.55), Vector3(0.06, 0.14, 0.42), _pmat(Color(0.65, 0.16, 0.14), 0.4))
-	boxm(car, Vector3(-2.16, 0.60, 0.55), Vector3(0.06, 0.14, 0.42), _pmat(Color(0.65, 0.16, 0.14), 0.4))
-
 func _building(pos: Vector3, w: float, h: float, d: float) -> void:
 	var keys := ["facade1", "facade2", "facade3", "brick"]
 	var base: StandardMaterial3D = MATS[keys[rng.randi_range(0, 3)]]
@@ -3019,27 +2969,6 @@ func _building(pos: Vector3, w: float, h: float, d: float) -> void:
 			Vector3(2.2, 1.4, 2.2), MATS["concrete"])
 	if rng.randf() < 0.3:
 		cylm(self, pos + Vector3(rng.randf_range(-w * 0.3, w * 0.3), h + 2.4, 0), 0.05, 0.09, 4.0, MATS["steel_dark"])
-
-func _build_city() -> void:
-	# skyline behind the coaster (backdrop for the platform view)
-	for i in 26:
-		var bx: float = -105.0 + i * 8.4 + rng.randf_range(-2.5, 2.5)
-		var bz := rng.randf_range(-118, -76)
-		_building(Vector3(bx, 0, bz), rng.randf_range(11, 19), rng.randf_range(14, 38), rng.randf_range(11, 17))
-	# city across the road
-	for i in 20:
-		var bx: float = -95.0 + i * 10.0 + rng.randf_range(-3, 3)
-		var bz := rng.randf_range(54, 96)
-		_building(Vector3(bx, 0, bz), rng.randf_range(12, 20), rng.randf_range(12, 34), rng.randf_range(12, 18))
-	# side streets
-	for side_x in [-1.0, 1.0]:
-		for i in 9:
-			var bx: float = side_x * rng.randf_range(66, 104)
-			var bz := -48.0 + i * 11.0 + rng.randf_range(-3, 3)
-			_building(Vector3(bx, 0, bz), rng.randf_range(11, 18), rng.randf_range(12, 34), rng.randf_range(11, 16))
-	# low park buildings flanking the plaza
-	_building(Vector3(-41, 0, 17), 13, 7.5, 10)
-	_building(Vector3(42, 0, 18), 15, 9, 11)
 
 func _build_ferris() -> void:
 	var base := Vector3(-58, 0, -64)
@@ -4392,11 +4321,13 @@ func _update_panel_visuals(delta: float) -> void:
 	for kind in panel_buttons:
 		var b: Dictionary = panel_buttons[kind]
 		var en := _panel_button_enabled(kind)
-		b["mat"].emission_energy_multiplier = 1.25 if en else 0.10
-		b["mat"].albedo_color = b["color"] if en else b["color"].darkened(0.45)
+		if b.get("en_shown", null) != en:
+			b["en_shown"] = en
+			b["mat"].emission_energy_multiplier = 1.25 if en else 0.10
+			b["mat"].albedo_color = b["color"] if en else b["color"].darkened(0.45)
 		if b["press"] > 0.0:
 			b["press"] = maxf(0.0, b["press"] - delta * 5.0)
-		b["node"].position = b["base"] - b["normal"] * 0.028 * sin(b["press"] * PI)
+			b["node"].position = b["base"] - b["normal"] * 0.028 * sin(b["press"] * PI)
 	var all_checked := _bars_done(bars) >= _capacity()
 	panel_lamps["gate"].emission_energy_multiplier = 1.2 if (gate_target > 0.5 or gate_target_alight > 0.5) else 0.12
 	panel_lamps["check"].emission_energy_multiplier = 1.2 if all_checked else 0.12
@@ -4871,9 +4802,22 @@ func _staff_at(post: String) -> Dictionary:
 			best = st
 	return best
 
+var _staff_stars_cache := {}
+var _staff_stars_frame := -1
+
 func _staff_stars(post: String) -> int:
+	# called many times per frame (guide/operator checks, per guest);
+	# staff assignments only change on hire/fire, so cache per frame
+	var frame := Engine.get_process_frames()
+	if frame != _staff_stars_frame:
+		_staff_stars_frame = frame
+		_staff_stars_cache.clear()
+	if _staff_stars_cache.has(post):
+		return int(_staff_stars_cache[post])
 	var st := _staff_at(post)
-	return int(st["stars"]) if not st.is_empty() else 0
+	var stars := int(st["stars"]) if not st.is_empty() else 0
+	_staff_stars_cache[post] = stars
+	return stars
 
 func _staff_capacity() -> int:
 	return clampi(unlocked_lv - 2, 0, 8)
@@ -6519,10 +6463,12 @@ func _queue_rows(slot: int, priority_lane: bool) -> Dictionary:
 			out[key]["pair"] = false
 	return out
 
-func _queue_side_offset(path: Array, d: float, offset: float) -> Vector3:
+func _queue_side_offset(path: Array, d: float, offset: float,
+		total := -1.0) -> Vector3:
 	if absf(offset) < 0.01:
 		return Vector3.ZERO
-	var total := _path_total(path)
+	if total < 0.0:
+		total = _path_total(path)
 	var a := _path_pos_at(path, clampf(d - 0.4, 0.0, total))
 	var b := _path_pos_at(path, clampf(d + 0.4, 0.0, total))
 	var dir := b - a
@@ -6785,6 +6731,17 @@ func _update_queue(delta: float, slot: int) -> void:
 	var q := _queue_of(slot)
 	var rows_normal := _queue_rows(slot, false)
 	var rows_prio := _queue_rows(slot, true)
+	# paths and their lengths are constant; compute once per frame
+	# instead of rebuilding the offset path for every guest
+	var path_normal := _queue_path(slot)
+	var path_prio := _fastpass_path(slot)
+	var total_normal := _path_total(path_normal)
+	var total_prio := _path_total(path_prio)
+	var has_prio_waiting := false
+	for g0 in q:
+		if g0["phase"] == "queue" and g0["priority"]:
+			has_prio_waiting = true
+			break
 	var i := 0
 	var staged_before := 0
 	while i < q.size():
@@ -6794,8 +6751,8 @@ func _update_queue(delta: float, slot: int) -> void:
 			i += 1
 			continue
 		g["wait_time"] += delta
-		var path: Array = _fastpass_path(slot) if g["priority"] else _queue_path(slot)
-		var path_total := _path_total(path)
+		var path: Array = path_prio if g["priority"] else path_normal
+		var path_total := total_prio if g["priority"] else total_normal
 		var target: float
 		var row_info: Dictionary = (rows_prio if g["priority"] else rows_normal).get(
 			g["node"].get_instance_id(), {"row": 0, "offset": 0.0})
@@ -6808,11 +6765,9 @@ func _update_queue(delta: float, slot: int) -> void:
 			target = _queue_slot_d(int(row_info.get("row", 0)))
 			# merge rule: while priority guests are waiting, normal
 			# guests who have not passed the merge point hold there
-			if float(g["queue_d"]) < MERGE_QUEUE_D and target > MERGE_QUEUE_D:
-				for g2 in q:
-					if g2["phase"] == "queue" and g2["priority"]:
-						target = MERGE_QUEUE_D - float(row_info.get("row", 0)) * 1.05
-						break
+			if has_prio_waiting and float(g["queue_d"]) < MERGE_QUEUE_D \
+					and target > MERGE_QUEUE_D:
+				target = MERGE_QUEUE_D - float(row_info.get("row", 0)) * 1.05
 		var d: float = g["queue_d"]
 		# never roll back: row/merge recomputation (a priority group
 		# joining ahead, a pair partner leaving) can move the target
@@ -6830,7 +6785,7 @@ func _update_queue(delta: float, slot: int) -> void:
 			g["walk_phase"] += delta * 7.4
 			var gait_cos := _pose_walk(g, g["walk_phase"])
 			var pos := _path_pos_at(path, g["queue_d"]) \
-				+ _queue_side_offset(path, float(g["queue_d"]), side_off)
+				+ _queue_side_offset(path, float(g["queue_d"]), side_off, path_total)
 			pos.y += absf(gait_cos) * 0.035
 			g["node"].global_position = pos
 			var ahead := _path_pos_at(path, clampf(g["queue_d"] + 0.6, 0.0, path_total))
@@ -6840,7 +6795,7 @@ func _update_queue(delta: float, slot: int) -> void:
 				g["node"].rotation.y = atan2(dir.x, dir.z)
 		else:
 			_pose_neutral(g)
-			var pos2 := _path_pos_at(path, d) + _queue_side_offset(path, d, side_off)
+			var pos2 := _path_pos_at(path, d) + _queue_side_offset(path, d, side_off, path_total)
 			g["node"].global_position = pos2
 			var ahead2 := _path_pos_at(path, minf(path_total, d + 0.6))
 			var dir2 := ahead2 - pos2
@@ -7323,17 +7278,6 @@ func _remove_coaster(slot: int) -> bool:
 	return true
 
 # ----- gimmick structures (visual; satisfaction/price reflect them) -----
-func _ring(parent: Node, center: Vector3, r: float, material: Material, plane := "xy") -> void:
-	var prev := Vector3.ZERO
-	for i in 25:
-		var a := TAU * float(i % 24) / 24.0
-		var pt := center + (Vector3(cos(a) * r, sin(a) * r, 0) if plane == "xy"
-			else Vector3(0, sin(a) * r, cos(a) * r))
-		if i > 0:
-			beam(parent, prev, pt, 0.09, material, 8)
-		prev = pt
-
-# ----- terrain editing (batch 4) -----
 func _terrain_init() -> void:
 	if terrain_heights.size() == TERRAIN_NX * TERRAIN_NZ:
 		return
@@ -11436,17 +11380,25 @@ func _date_parts() -> Array:
 		m += 1
 	return [m + 1, doy + 1]
 
+var _season_cache := ""
+var _season_cache_day := -1
+
 func _season() -> String:
 	if forced_season != "":
 		return forced_season
+	if _season_cache_day == day and _season_cache != "":
+		return _season_cache
 	var m: int = _date_parts()[0]
+	_season_cache_day = day
 	if m >= 3 and m <= 5:
-		return "spring"
-	if m >= 6 and m <= 8:
-		return "summer"
-	if m >= 9 and m <= 11:
-		return "autumn"
-	return "winter"
+		_season_cache = "spring"
+	elif m >= 6 and m <= 8:
+		_season_cache = "summer"
+	elif m >= 9 and m <= 11:
+		_season_cache = "autumn"
+	else:
+		_season_cache = "winter"
+	return _season_cache
 
 func _season_name() -> String:
 	match _season():
@@ -11543,6 +11495,10 @@ func _build_rain() -> void:
 func _update_rain(t: float) -> void:
 	if rain_node == null or not rain_node.visible:
 		return
+	# 700 instance transforms + buffer upload: 30Hz is plenty
+	if t - _rain_last_t < 0.033:
+		return
+	_rain_last_t = t
 	var basis := Basis(Vector3(0, 0, 1), 0.16)
 	for i in 700:
 		var fx := fmod(float(i) * 37.31, 76.0) - 38.0
@@ -11599,6 +11555,9 @@ func _build_snow() -> void:
 func _update_snow(t: float) -> void:
 	if snow_node == null or not snow_node.visible:
 		return
+	if t - _snow_last_t < 0.033:
+		return
+	_snow_last_t = t
 	for i in 650:
 		var fx := fmod(float(i) * 41.73 + sin(t * 0.7 + float(i)) * 1.4, 112.0) - 36.0
 		var fz := fmod(float(i) * 57.31, 68.0) - 36.0
@@ -12989,12 +12948,6 @@ func _all_off_train() -> bool:
 			return false
 	return true
 
-func _all_gone() -> bool:
-	for p in riders:
-		if p["phase"] != "gone":
-			return false
-	return true
-
 func _reset_cycle() -> void:
 	for b in bars:
 		_reset_bar(b)
@@ -13077,8 +13030,9 @@ func _process(delta: float) -> void:
 	_update_guests(delta)
 	_update_day(delta)
 	_update_live_reviews(delta)
-	_update_rain(Time.get_ticks_msec() / 1000.0)
-	_update_snow(Time.get_ticks_msec() / 1000.0)
+	var now_s := Time.get_ticks_msec() / 1000.0
+	_update_rain(now_s)
+	_update_snow(now_s)
 	if state == State.BOARDING and _all_seated():
 		state = State.WAIT_CLOSE
 		_show_message(_t("全員乗車しました。ゲートを閉めてください",
@@ -13091,7 +13045,11 @@ func _process(delta: float) -> void:
 	# (ratchet clicks tooth by tooth, pawl blocks any swing back);
 	# staff then pull-test it (short tug against the pawl) to confirm.
 	# Opening at alighting is a smooth powered release swing up/forward.
-	for b in bars + train2_bars + c2_bars:
+	var bar_sizes := Vector3i(bars.size(), train2_bars.size(), c2_bars.size())
+	if bar_sizes != _all_bars_sizes:
+		_all_bars_sizes = bar_sizes
+		_all_bars_cache = bars + train2_bars + c2_bars
+	for b in _all_bars_cache:
 		var piv: Node3D = b["pivot"]
 		if b["checked"]:
 			var base_ang := BAR_CLOSED + (UNLATCH_ANGLE if b.get("unlatched", false) else 0.0)
@@ -13157,7 +13115,7 @@ func _process(delta: float) -> void:
 			var amt2: float = c2_gate_open if g["side"] > 0.0 else c2_gate_open_alight
 			var swing2 := amt2 * amt2 * (3.0 - 2.0 * amt2)
 			g["pivot"].rotation.y = g["sign"] * swing2 * 1.78
-	_update_staff_idle(Time.get_ticks_msec() / 1000.0)
+	_update_staff_idle(now_s)
 	if photo_panel_timer > 0.0:
 		photo_panel_timer -= delta
 		if photo_panel_timer <= 0.0 and photo_panel:
@@ -13181,7 +13139,10 @@ func _process(delta: float) -> void:
 		_pose_avatar()
 	_update_panel_visuals(delta)
 	_update_interact()
-	_update_hud()
+	hud_timer -= delta
+	if hud_timer <= 0.0:
+		hud_timer = 0.1
+		_update_hud()
 	_update_audio(delta)
 	_update_tutorial()
 	if autotest:
@@ -15201,7 +15162,6 @@ var autotest_manual_started := false
 var autotest_found_before := 0
 var autotest_op_cycle_done := false
 var autotest_saw_smooth := false
-var autotest_debug_timer := 0.0
 
 func _press_panel_button(kind: String) -> bool:
 	player_pos = PANEL_POS + Vector3(0, 0, 1.7)
