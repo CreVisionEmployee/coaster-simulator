@@ -9908,9 +9908,11 @@ func _ov_settings() -> void:
 			_ov_label(_t("※Vulkanで起動できなかったためOpenGLで動いています。Vulkan 1.1でもGPU/ドライバが必須機能を満たさない場合があります。ドライバ更新後にVulkanを選び直すと再試行できます",
 				"Vulkan failed to start, so OpenGL is in use. Even with Vulkan 1.1, the GPU/driver may lack required features. Update drivers, then reselect Vulkan to retry"),
 				12, Color(0.72, 0.30, 0.18))
-	else:
-		_ov_label(_t("レンダラー：OpenGL（この機種では固定）", "Renderer: OpenGL (fixed on this platform)"),
-			13, Color(0.42, 0.38, 0.32), row3)
+        else:
+		    _ov_label(_t("レンダラー：%s（この機種では固定）" % ("Vulkan" if renderer_current == "vulkan" else "OpenGL"),
+     	   		"Renderer: %s (fixed on this platform)" % ("Vulkan" if renderer_current == "vulkan" else "OpenGL")),
+
+	     		13, Color(0.42, 0.38, 0.32))
 	var qrow := HBoxContainer.new()
 	qrow.add_theme_constant_override("separation", 6)
 	overlay_box.add_child(qrow)
