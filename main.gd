@@ -41,6 +41,12 @@ func _kenney_scene(path: String) -> PackedScene:
 	return _kenney_scenes[path]
 
 func _kenney_instance(path: String, parent: Node, pos: Vector3, scl: float, rot_y := 0.0, nature_tint := false) -> Node3D:
+	if _path_blocked(pos):
+		return null
+	if nature_tint:
+		for sp in sign_positions:
+			if Vector2(pos.x - sp.x, pos.z - sp.z).length() < 3.0:
+				return null
 	var sc := _kenney_scene(path)
 	if sc == null:
 		return null
@@ -109,7 +115,7 @@ func _play_person(p: Dictionary, anim: String, speed := 1.0) -> void:
 				outfit_set[key].visible = (key == _season()) and not seated
 
 # --chars=quaternius (default, adopted 2026-12-16) | procedural fallback
-var char_mode := "quaternius"
+var char_mode := "rocketbox"
 var _quat_lib: AnimationLibrary = null
 var _quat_shader: Shader = null
 const QUAT_BONE_MAP := {
@@ -1339,6 +1345,15 @@ var cars: Array[Node3D] = []
 var bars: Array = []        # {pivot, lamp_mat, checked, lowered, car, seat}
 var passengers: Array = []  # {node, stand, sit, seat, phase, wp:Array, speed, bob}
 var gate_pivots: Array = []  # {pivot, sign, side} side +1 boarding, -1 alighting
+var gate_config_roots: Array = []  # [root, extra_bool]: gates only where a car is
+var gate_lane_roots: Array = []    # [root, car_index]: short lane per active car
+var car_body_entries: Array = []   # {root, ci, slot, paint}: rebuildable car bodies
+# Car side notch (boarding cut-out): sill top sits exactly at platform
+# floor height. Car origin at the station is track y 3.3 + 0.16 lift,
+# platform floor is PLATFORM_Y 3.2, so the sill is local y = -0.26.
+const CAR_NOTCH_SILL_Y := -0.26
+const CAR_NOTCH_Z := 0.32       # centre of the notch along the car
+const CAR_NOTCH_HALF := 0.36    # half width of the notch along the car
 var gate_open := 0.0
 var gate_target := 0.0
 var gate_open_alight := 0.0
@@ -1430,10 +1445,14 @@ const QUEUE_PATH: Array[Vector3] = [
 # along the east side, ramp up and merge at the east end of the
 # boarding platform. Only priority-pass guests use it.
 const FASTPASS_PATH: Array[Vector3] = [
-	Vector3(12.6, 0, 21.8), Vector3(12.6, 0, 16.0), Vector3(12.6, 0, 10.4),
-	Vector3(12.9, 1.6, 9.8), Vector3(12.2, PLATFORM_Y, 7.0),
-	Vector3(11.4, PLATFORM_Y, 6.35),
+	Vector3(12.6, 0, 21.8), Vector3(12.6, 0, 11.6), Vector3(8.8, 0, 11.6),
+	Vector3(-9.6, 0, 11.6), Vector3(-11.0, 0, 10.1),
+	Vector3(-11.0, 1.6, 11.6), Vector3(-11.0, PLATFORM_Y, 8.3),
+	Vector3(-9.4, PLATFORM_Y, 6.9),
 ]
+# merge point distance along each path (priority joins the normal queue)
+const MERGE_QUEUE_D := 44.1
+const MERGE_FASTPASS_D := 14.0
 
 func _fastpass_path(slot: int) -> Array:
 	if slot == 0:
@@ -2053,6 +2072,7 @@ func _sign_board(parent: Node, pos: Vector3, w: float, h: float, rot_y := 0.0,
 	root.position = pos
 	root.rotation.y = rot_y
 	parent.add_child(root)
+	sign_positions.append(pos)
 	var slab: Material = MATS["sign_stone_dark"] if dark else MATS["sign_stone"]
 	boxm(root, Vector3(0, 0, -0.055), Vector3(w + 0.10, h + 0.10, 0.09), MATS["stone_dark"])
 	boxm(root, Vector3(0, 0, 0.0), Vector3(w, h, 0.15), slab)
@@ -2443,6 +2463,8 @@ func _merge_scene_static() -> void:
 		exclude.append(g["pivot"])
 	for cover in gate_covers:
 		exclude.append(cover)
+	for e in gate_config_roots + gate_lane_roots:
+		exclude.append(e[0])
 	for kind in panel_buttons:
 		exclude.append(panel_buttons[kind]["node"])
 	for e in name_signs:
@@ -2481,15 +2503,22 @@ func _prefab_pts(lv: int) -> Array:
 	# Lv1 is a compact kiddie course and Lv5 a long, imposing layout.
 	var sx: float = [0.0, 0.84, 0.96, 1.10, 1.24, 1.40][clampi(lv, 1, 5)]
 	var sz: float = [0.0, 0.88, 0.97, 1.08, 1.18, 1.30][clampi(lv, 1, 5)]
+	# Station exit (2026-12-17): run LEVEL east well past the alighting
+	# exit stairs (foot x=19.9, z=-3.4) before turning north and
+	# climbing, so the track never blocks the exit. The return leg
+	# likewise levels out on a west straight before the station.
+	# Points 7,8 and 18,19 are absolute (never level-scaled) so every
+	# prefab level keeps the same clear, horizontal station throats.
 	var pts := [
 		Vector3(-13, 1, 0), Vector3(-9, 1, 0), Vector3(-4.5, 1, 0), Vector3(0, 1, 0),
 		Vector3(4.5, 1, 0), Vector3(9, 1, 0), Vector3(13, 1, 0),
-		Vector3(18.6 + wide * 0.3, 1.12, -3.4), Vector3(20.2 + wide * 0.4, 1.0 + (top - 1.0) * 0.25, -7.5),
-		Vector3(20.8 + wide * 0.45, 1.0 + (top - 1.0) * 0.65, -12), Vector3(20.8 + wide * 0.45, top, -17 - wide * 0.4),
+		Vector3(19.5, 1, 0), Vector3(24.0, 1, -1.2),
+		Vector3(25.8 + wide * 0.3, 1.0 + (top - 1.0) * 0.38, -7.5 - wide * 0.3),
+		Vector3(24.0 + wide * 0.45, top, -15.0 - wide * 0.4),
 		Vector3(17.5 + wide * 0.4, top - 0.2, -21 - wide * 0.5), Vector3(10.5, 1.0 + (top - 1.0) * 0.25, -22 - wide * 0.5),
 		Vector3(5.2, 1.7 + wide * 0.25, -20.5 - wide * 0.5), Vector3(0, 1.0 + (top - 1.0) * 0.5, -19 - wide * 0.4),
 		Vector3(-5.2, 1.8 + wide * 0.2, -20 - wide * 0.5), Vector3(-10.5 - wide * 0.4, 1.6, -17.5 - wide * 0.3),
-		Vector3(-17.5 - wide * 0.5, 1.3, -12.5), Vector3(-20.2 - wide * 0.5, 1.1, -7.5), Vector3(-18.4 - wide * 0.4, 1, -3.4),
+		Vector3(-17.5 - wide * 0.5, 1.3, -12.5), Vector3(-25.0, 1.02, -7.0), Vector3(-21.5, 1, 0),
 	]
 	# extra hills appear as the level rises (return-leg peaks)
 	if lv >= 3:
@@ -2501,7 +2530,7 @@ func _prefab_pts(lv: int) -> Array:
 		pts[13].y += 2.2
 		pts[15].y += 2.0
 		pts[11].y += 1.2
-	for i in range(7, pts.size()):
+	for i in range(11, 18):  # 9,10 absolute like the throats
 		pts[i].x *= sx
 		pts[i].z *= sz
 	for i in pts.size():
@@ -2526,8 +2555,11 @@ func _make_curve_from_pts(pts: Array, offset: Vector3) -> Curve3D:
 		var prev: Vector3 = pts[(i - 1 + n) % n]
 		var next: Vector3 = pts[(i + 1) % n]
 		var tangent := (next - prev).normalized()
-		if i % n <= 6:
-			tangent = Vector3.RIGHT  # station straight: handles stay level
+		if i % n <= 7 or i % n == n - 1:
+			tangent = Vector3.RIGHT  # station throats: handles stay level
+		if i % n == 8 or i % n == n - 2:
+			tangent.y = 0.0  # still level where the turn begins / ends
+			tangent = tangent.normalized()
 		# per-side handle lengths so long straights do not flatten the
 		# neighbouring bend and short bends do not overshoot
 		var hl_in := pt.distance_to(prev + offset) * 0.36
@@ -2681,11 +2713,15 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 					beam(parent, foot + Vector3(0, 0.06, 0), p + side * ps + Vector3(0, -0.18, 0), 0.07, sup_mat)
 					boxm(parent, foot + Vector3(0, 0.07, 0), Vector3(0.5, 0.14, 0.5), MATS["stone"])
 				beam(parent, p - side * 0.6 + Vector3(0, -0.20, 0), p + side * 0.6 + Vector3(0, -0.20, 0), 0.05, sup_dark)
-		if p.y > 1.7 and not inverted:
+		if p.y > 1.7 and not inverted and not _path_blocked(p) \
+				and not (absf(p.z - offset.z) < 2.4 and absf(p.x - offset.x) < 26.0):
 			var top := p + Vector3(0, -0.22, 0)
 			var spread := clampf(0.55 + p.y * 0.16, 0.7, 1.5)
 			var foot_l := Vector3(p.x, _terrain_height_at(p.x, p.z), p.z) + side * spread
 			var foot_r := Vector3(p.x, _terrain_height_at(p.x, p.z), p.z) - side * spread
+			if _path_blocked(foot_l) or _path_blocked(foot_r):
+				s += 3.6
+				continue  # span the corridor instead of planting a foot in it
 			beam(parent, foot_l + Vector3(0, 0.15, 0), top, sup_r, sup_mat)
 			beam(parent, foot_r + Vector3(0, 0.15, 0), top, sup_r, sup_mat)
 			var mid_y := top.y * 0.52
@@ -2914,9 +2950,11 @@ func _build_kenney_nature() -> void:
 		var is_tree := r.randf() < 0.42
 		var pick: String = trees[r.randi_range(0, trees.size() - 1)] if is_tree \
 				else small[r.randi_range(0, small.size() - 1)]
-		var scl := r.randf_range(2.6, 4.2) if is_tree else r.randf_range(1.4, 2.6)
-		_kenney_instance("res://assets/kenney/" + pick + ".glb", root, pos,
-				scl, r.randf() * TAU, true)
+		if is_tree:
+			_oss_tree(pos, r.randf_range(0.7, 1.15), r)
+		else:
+			_kenney_instance("res://assets/kenney/" + pick + ".glb", root, pos,
+					r.randf_range(1.4, 2.6), r.randf() * TAU, true)
 		placed += 1
 	# station dressing: benches, barrels, lanterns, stone pillars (clear of paths)
 	var dress := [
@@ -3057,35 +3095,81 @@ func _fence_run(p1: Vector3, p2: Vector3) -> void:
 		spherem(self, pp + Vector3(0, 1.18, 0), 0.075, MATS["wood_dark"])
 
 func _build_fence() -> void:
-	_fence_run(Vector3(-19.5, 0, -25.5), Vector3(19.5, 0, -25.5))
-	_fence_run(Vector3(-19.5, 0, -25.5), Vector3(-19.5, 0, 1.4))
-	_fence_run(Vector3(19.5, 0, -25.5), Vector3(19.5, 0, 1.4))
+	# fence encloses the level station throats (east x=24, west x=-23.5)
+	_fence_run(Vector3(-27.0, 0, -25.5), Vector3(27.5, 0, -25.5))
+	_fence_run(Vector3(-27.0, 0, -25.5), Vector3(-27.0, 0, 1.4))
+	_fence_run(Vector3(27.5, 0, -25.5), Vector3(27.5, 0, 1.4))
 	# south side with a gap where the exit path leaves the ride area
-	_fence_run(Vector3(-19.5, 0, 1.4), Vector3(-16.8, 0, 1.4))
+	_fence_run(Vector3(-27.0, 0, 1.4), Vector3(-16.8, 0, 1.4))
 	_fence_run(Vector3(-14.4, 0, 1.4), Vector3(-12.6, 0, 1.4))
-	_fence_run(Vector3(12.6, 0, 1.4), Vector3(19.5, 0, 1.4))
-func _tree(pos: Vector3, scale_v: float) -> void:
-	var trunk_h := 2.6 * scale_v
-	cylm(self, pos + Vector3(0, trunk_h * 0.5, 0), 0.13 * scale_v, 0.24 * scale_v, trunk_h, MATS["bark"], Vector3.ZERO, 10)
-	if rng.randf() < 0.22:
-		# conifer: stacked cones
-		for i in 3:
-			var r := (1.55 - i * 0.38) * scale_v
-			cylm(self, pos + Vector3(0, trunk_h + (0.9 + i * 1.05) * scale_v, 0),
-				0.06, r, 2.0 * scale_v, MATS["conifer"], Vector3.ZERO, 12)
+	_fence_run(Vector3(12.6, 0, 1.4), Vector3(27.5, 0, 1.4))
+const OSS_TREES := ["CommonTree_1", "CommonTree_2", "CommonTree_3",
+	"CommonTree_4", "CommonTree_5", "Pine_1", "Pine_2", "Pine_3",
+	"Pine_4", "Pine_5"]
+var _oss_tree_scenes := {}
+var sign_positions: Array = []
+var tree_positions: Array = []
+
+func _path_blocked(pos: Vector3) -> bool:
+	# keep every guest/player corridor free of props and planting
+	var rects := [
+		Rect2(11.2, 10.6, 2.8, 11.8),    # priority lane + entrance
+		Rect2(-12.2, 10.6, 21.6, 2.0),   # merge + shared queue
+		Rect2(-12.2, 7.8, 2.4, 8.2),     # queue stairs
+		Rect2(-13.0, 5.8, 26.0, 3.4),    # boarding platform walk
+		Rect2(-13.0, -5.2, 26.0, 3.6),   # alighting platform walk
+		Rect2(11.8, -4.6, 8.8, 2.4),     # exit stairs (east)
+		Rect2(17.4, -4.6, 2.6, 24.6),    # east exit path
+		Rect2(-20.0, 6.6, 8.4, 2.0),     # west end stairs
+		Rect2(11.6, 6.6, 8.4, 2.0),      # east end stairs
+		Rect2(-24.0, 20.8, 48.0, 3.6),   # promenade
+		Rect2(-17.0, -4.6, 3.4, 24.6),   # west shop path
+	]
+	for r in rects:
+		if r.has_point(Vector2(pos.x, pos.z)):
+			return true
+		if r.has_point(Vector2(pos.x - 56.0, pos.z)):
+			return true
+	return false
+
+func _planting_blocked(pos: Vector3) -> bool:
+	# no planting inside station/queue/platform footprints or near track
+	if absf(pos.x) < 16.0 and pos.z > -6.0 and pos.z < 20.5:
+		return true
+	if pos.x > 34.0 and pos.x < 78.0 and pos.z > -44.0 and pos.z < 20.5:
+		return true
+	if curve:
+		var cp := curve.get_closest_point(Vector3(pos.x, 1, pos.z))
+		if Vector2(cp.x - pos.x, cp.z - pos.z).length() < 4.2:
+			return true
+	return false
+
+func _oss_tree(pos: Vector3, scale_v: float, r: RandomNumberGenerator) -> void:
+	# Quaternius Stylized Nature MegaKit (CC0): real tree silhouettes
+	# instead of procedural blobs. Models are 7-10m tall at scale 1.
+	if _planting_blocked(pos) or _path_blocked(pos):
 		return
-	for i in 3:
-		var a := rng.randf() * TAU
-		beam(self, pos + Vector3(0, trunk_h * 0.82, 0),
-			pos + Vector3(cos(a) * 0.9 * scale_v, trunk_h + 0.75 * scale_v, sin(a) * 0.9 * scale_v),
-			0.07 * scale_v, MATS["bark"], 8)
-	var keys := ["foliage1", "foliage2", "foliage3"]
-	var blobs := rng.randi_range(4, 6)
-	for i in blobs:
-		var off := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-0.25, 0.85), rng.randf_range(-1.0, 1.0)) * scale_v
-		var r := rng.randf_range(1.05, 1.6) * scale_v
-		spherem(self, pos + Vector3(0, trunk_h + 1.15 * scale_v, 0) + off, r,
-			MATS[keys[rng.randi_range(0, 2)]], Vector3(1.08, 0.86, 1.08))
+	for sp in sign_positions:
+		if Vector2(pos.x - sp.x, pos.z - sp.z).length() < 5.0:
+			return  # keep canopies off signs
+	for tp in tree_positions:
+		if Vector2(pos.x - tp.x, pos.z - tp.z).length() < 4.0:
+			return  # no overlapping trees
+	tree_positions.append(pos)
+	var name: String = OSS_TREES[r.randi_range(0, OSS_TREES.size() - 1)]
+	if not _oss_tree_scenes.has(name):
+		_oss_tree_scenes[name] = load("res://assets/nature/" + name + ".gltf")
+	var sc: PackedScene = _oss_tree_scenes[name]
+	if sc == null:
+		return
+	var inst: Node3D = sc.instantiate()
+	inst.position = pos + Vector3(0, 0.24 * scale_v, 0)
+	inst.scale = Vector3.ONE * scale_v
+	inst.rotation.y = r.randf() * TAU
+	add_child(inst)
+
+func _tree(pos: Vector3, scale_v: float) -> void:
+	_oss_tree(pos, scale_v * 0.85, rng)
 
 func _build_trees() -> void:
 	var placed := 0
@@ -3101,6 +3185,9 @@ func _build_trees() -> void:
 			continue  # second-coaster expansion area
 		if tx > -18.5 and tx < -13.5 and tz > -5.0 and tz < 20.0:
 			continue
+		var cp0 := curve.get_closest_point(Vector3(tx, 1, tz))
+		if Vector2(cp0.x - tx, cp0.z - tz).length() < 4.8:
+			continue  # canopy clear of track incl. east/west throats
 		if absf(tx) < 21.0 and tz > -27.0 and tz < 10.0:
 			# inside the ride area: jungle planting, clear of the track
 			if rng.randf() > 0.42:
@@ -3194,36 +3281,7 @@ func _contact_shadow(pos: Vector3, radius: float, squash := 0.72) -> void:
 
 func _detail_tree(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
 	_contact_shadow(pos, 1.55 * sc)
-	sc *= r.randf_range(0.78, 1.38)
-	var lean := Vector3(r.randf_range(-0.09, 0.09), 0, r.randf_range(-0.09, 0.09))
-	var trunk_h := 2.7 * sc
-	var trunk := _detail_part("cyl", pos + Vector3(lean.x * trunk_h * 2.2, trunk_h * 0.5,
-		lean.z * trunk_h * 2.2), Vector3(0.42 * sc, trunk_h, 0.42 * sc), MATS["bark"])
-	trunk.rotation = Vector3(lean.z, r.randf() * TAU, -lean.x)
-	pos += Vector3(lean.x * trunk_h * 4.4, 0, lean.z * trunk_h * 4.4)
-	if r.randf() < 0.24:
-		for i in 4:
-			var rad := (3.3 - i * 0.62) * sc
-			_detail_part("cone", pos + Vector3(0, trunk_h + (0.75 + i * 0.92) * sc, 0),
-				Vector3(rad, 2.15 * sc, rad), MATS["conifer"])
-		return
-	for i in 4:
-		var a := r.randf() * TAU
-		var from := pos + Vector3(0, trunk_h * 0.80, 0)
-		var to := pos + Vector3(cos(a) * 1.05 * sc, trunk_h + 0.85 * sc, sin(a) * 1.05 * sc)
-		var dir := to - from
-		var branch := _detail_part("cyl", (from + to) * 0.5,
-			Vector3(0.15 * sc, dir.length(), 0.15 * sc), MATS["bark"])
-		branch.basis = Basis(Quaternion(Vector3.UP, dir.normalized())) * Basis.from_scale(branch.scale)
-	var keys := ["foliage1", "foliage2", "foliage3"]
-	for i in r.randi_range(9, 13):
-		var off := Vector3(r.randf_range(-1.45, 1.45), r.randf_range(-0.35, 1.15),
-			r.randf_range(-1.45, 1.45)) * sc
-		var rad := r.randf_range(0.72, 1.28) * sc
-		_detail_part("sphere", pos + Vector3(0, trunk_h + 1.30 * sc, 0) + off,
-			Vector3(rad * r.randf_range(1.8, 2.4), rad * r.randf_range(1.25, 1.7),
-				rad * r.randf_range(1.8, 2.4)), MATS[keys[r.randi_range(0, 2)]],
-			Vector3(r.randf_range(-0.15, 0.15), r.randf() * TAU, r.randf_range(-0.15, 0.15)))
+	_oss_tree(pos, sc * r.randf_range(0.75, 1.15), r)
 
 func _detail_palm(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
 	_contact_shadow(pos, 1.25 * sc)
@@ -3349,6 +3407,12 @@ func _detail_clear(pos: Vector3, track_margin := 3.4, allow_c2_interior := false
 			return false
 		if lx > -21.5 and lx < -11.6 and lz > -5.2 and lz < 20.2:
 			return false
+		if lx > 11.6 and lx < 20.8 and lz > -4.8 and lz < -2.0:
+			return false  # alighting exit stairs (east)
+		if lx > 17.2 and lx < 20.2 and lz > -4.8 and lz < 20.2:
+			return false  # east exit path
+		if lx > 11.0 and lx < 14.2 and lz > 10.4 and lz < 22.6:
+			return false  # priority lane + entrance
 	if pos.z > 19.2 and pos.z < 27.2 and absf(pos.x) < 49.0:
 		return false  # promenade
 	if pos.x > 34.0 and pos.x < 78.0 and pos.z > -44.0 and pos.z < 2.0:
@@ -3489,13 +3553,15 @@ func _build_pc_detail() -> void:
 			continue
 		if hx > -18 and hx < -8:
 			continue
+		if hx > 16 and hx < 26:
+			continue  # east exit gap
 		_detail_hedge(r, Vector3(hx + r.randf_range(-0.6, 0.6), 0, 19.0), 6.4, 0.0)
 		_detail_hedge(r, Vector3(hx + r.randf_range(-0.6, 0.6), 0, 27.6), 6.4, 0.0)
 	for hz in [11.0, 13.0, 15.0, 17.0]:
 		_detail_bush(r, Vector3(-12.6, 0, hz), 0.9)
 		_detail_bush(r, Vector3(14.6, 0, hz), 0.9)
-	for px in [-11, 11]:
-		# planters only at the far ends: the platform access stays open
+	for px in [-6, 6]:
+		# planters mid-platform: stair-top entrances stay completely open
 		_detail_part("box", Vector3(px, PLATFORM_Y + 0.24, 9.62),
 			Vector3(1.7, 0.48, 0.55), MATS["stone_dark"], Vector3.ZERO, true, 90.0)
 		_detail_bush(r, Vector3(px, PLATFORM_Y + 0.42, 9.62), 0.62)
@@ -3543,29 +3609,30 @@ func _build_pc_detail() -> void:
 	print("[render] PC detail layer built density=", density)
 
 
-const GATE_Z := 3.1
+const GATE_Z := 1.05
 const GATE_HALF := 0.75  # half width of each car's boarding opening
 
-func _fence_segment(x1: float, x2: float, z: float = GATE_Z) -> void:
+func _fence_segment(x1: float, x2: float, z: float = GATE_Z, parent: Node = null) -> void:
+	var par: Node = parent if parent else self
 	# fixed platform fence between air gates: rails + vertical bars + end posts
 	var w := x2 - x1
 	var cx := (x1 + x2) * 0.5
-	boxm(self, Vector3(cx, PLATFORM_Y + 1.08, z), Vector3(w, 0.09, 0.08), MATS["wood_dark"])
-	boxm(self, Vector3(cx, PLATFORM_Y + 0.14, z), Vector3(w, 0.07, 0.06), MATS["wood_dark"])
-	boxm(self, Vector3(cx, PLATFORM_Y + 0.61, z), Vector3(w, 0.05, 0.05), MATS["bamboo"])
+	boxm(par, Vector3(cx, PLATFORM_Y + 1.08, z), Vector3(w, 0.09, 0.08), MATS["wood_dark"])
+	boxm(par, Vector3(cx, PLATFORM_Y + 0.14, z), Vector3(w, 0.07, 0.06), MATS["wood_dark"])
+	boxm(par, Vector3(cx, PLATFORM_Y + 0.61, z), Vector3(w, 0.05, 0.05), MATS["bamboo"])
 	var n := int(w / 0.24)
 	for i in n + 1:
 		var bx := x1 + 0.06 + (w - 0.12) * float(i) / maxf(1.0, float(n))
-		cylm(self, Vector3(bx, PLATFORM_Y + 0.61, z), 0.028, 0.028, 0.94, MATS["bamboo"], Vector3.ZERO, 8)
+		cylm(par, Vector3(bx, PLATFORM_Y + 0.61, z), 0.028, 0.028, 0.94, MATS["bamboo"], Vector3.ZERO, 8)
 	for px in [x1 + 0.05, x2 - 0.05]:
-		cylm(self, Vector3(px, PLATFORM_Y + 0.58, z), 0.06, 0.07, 1.16, MATS["wood_dark"])
-		spherem(self, Vector3(px, PLATFORM_Y + 1.18, z), 0.07, MATS["wood_dark"])
+		cylm(par, Vector3(px, PLATFORM_Y + 0.58, z), 0.06, 0.07, 1.16, MATS["wood_dark"])
+		spherem(par, Vector3(px, PLATFORM_Y + 1.18, z), 0.07, MATS["wood_dark"])
 
-func _gate_leaf(hinge_x: float, dir_sign: float, z: float = GATE_Z, side: float = 1.0) -> void:
+func _gate_leaf(hinge_x: float, dir_sign: float, z: float = GATE_Z, side: float = 1.0, parent: Node = null) -> void:
 	# one swinging air-gate leaf; dir_sign +1 extends toward +x from the hinge
 	var pivot := Node3D.new()
 	pivot.position = Vector3(hinge_x, PLATFORM_Y, z)
-	add_child(pivot)
+	(parent if parent else self).add_child(pivot)
 	var lw := GATE_HALF - 0.03
 	var mid := dir_sign * lw * 0.5
 	# frame: orange top rail, steel bottom/mid rails, outer stile
@@ -3585,34 +3652,50 @@ func _gate_leaf(hinge_x: float, dir_sign: float, z: float = GATE_Z, side: float 
 	_merge_subtree(pivot)
 
 func _build_air_gates(side: float = 1.0) -> void:
-	# theme-park air gates: fixed fence along the platform edge, with a pair of
-	# swinging doors only in front of each car. side +1 boarding, -1 alighting.
+	# Air gates exist ONLY in front of cars that actually run: the
+	# middle four cars normally, all six after the extra-car upgrade.
+	# Both configurations are built (fence is continuous where there
+	# is no car) and _apply_upgrades_visual toggles which is shown,
+	# so buying extra cars makes their gates appear with them.
 	var z := GATE_Z * side
-	var centers: Array = []
-	for cx in CAR_OFFSETS:
-		centers.append(cx)
-	centers.sort()
-	var edges: Array = [-12.0]
-	for cx in centers:
-		edges.append(cx - GATE_HALF)
-		edges.append(cx + GATE_HALF)
-	edges.append(12.0)
-	for i in range(0, edges.size() - 1, 2):
-		_fence_segment(edges[i], edges[i + 1], z)
-	for ci in CAR_OFFSETS.size():
-		var cx: float = CAR_OFFSETS[ci]
-		for px in [cx - GATE_HALF, cx + GATE_HALF]:
-			cylm(self, Vector3(px, PLATFORM_Y + 0.62, z), 0.07, 0.08, 1.24, MATS["wood_dark"])
-			spherem(self, Vector3(px, PLATFORM_Y + 1.27, z), 0.08, MATS["wood_dark"])
-			cylm(self, Vector3(px, PLATFORM_Y + 0.03, z), 0.17, 0.19, 0.06, MATS["stone_dark"])
-		_gate_leaf(cx - GATE_HALF, 1.0, z, side)
-		_gate_leaf(cx + GATE_HALF, -1.0, z, side)
-		if side > 0.0:
-			# carved stone car-number plate above the boarding gate
-			_sign_board(self, Vector3(cx, PLATFORM_Y + 1.50, z), 0.40, 0.40)
-			_carved_text(self, Vector3(cx, PLATFORM_Y + 1.50, z + 0.085), str(ci + 1), 0.30, 0.0, null, 0.30, 0.32)
-			for px in [cx - 0.14, cx + 0.14]:
-				cylm(self, Vector3(px, PLATFORM_Y + 1.22, z), 0.025, 0.025, 0.14, MATS["wood_dark"])
+	for extra in [false, true]:
+		var root := Node3D.new()
+		add_child(root)
+		var car_ids: Array = [0, 1, 2, 3, 4, 5] if extra else [1, 2, 3, 4]
+		var centers: Array = []
+		for ci in car_ids:
+			centers.append(CAR_OFFSETS[ci])
+		centers.sort()
+		var edges: Array = [-12.0]
+		for cx in centers:
+			edges.append(cx - GATE_HALF)
+			edges.append(cx + GATE_HALF)
+		edges.append(12.0)
+		for i in range(0, edges.size() - 1, 2):
+			_fence_segment(edges[i], edges[i + 1], z, root)
+		for ci in car_ids:
+			var cx: float = CAR_OFFSETS[ci]
+			for px in [cx - GATE_HALF, cx + GATE_HALF]:
+				cylm(root, Vector3(px, PLATFORM_Y + 0.62, z), 0.07, 0.08, 1.24, MATS["wood_dark"])
+				spherem(root, Vector3(px, PLATFORM_Y + 1.27, z), 0.08, MATS["wood_dark"])
+				cylm(root, Vector3(px, PLATFORM_Y + 0.03, z), 0.17, 0.19, 0.06, MATS["stone_dark"])
+			_gate_leaf(cx - GATE_HALF, 1.0, z, side, root)
+			_gate_leaf(cx + GATE_HALF, -1.0, z, side, root)
+			if side > 0.0:
+				# carved stone car-number plate (numbering follows the
+				# running formation: 1-4 normally, 1-6 with extra cars)
+				var num: int = ci + 1 if extra else ci
+				_sign_board(root, Vector3(cx, PLATFORM_Y + 1.50, z), 0.40, 0.40)
+				_carved_text(root, Vector3(cx, PLATFORM_Y + 1.50, z + 0.085), str(num), 0.30, 0.0, null, 0.30, 0.32)
+				for px in [cx - 0.14, cx + 0.14]:
+					cylm(root, Vector3(px, PLATFORM_Y + 1.22, z), 0.025, 0.025, 0.14, MATS["wood_dark"])
+		root.visible = extra == up_extra_car
+		gate_config_roots.append([root, extra])
+		var excl: Array = []
+		for g in gate_pivots:
+			excl.append(g["pivot"])
+		_merge_subtree(root, excl)
+
 # ---------- themed set dressing ----------
 func _crate(pos: Vector3, sc := 0.62, rot_y := 0.0) -> void:
 	var root := Node3D.new()
@@ -3687,6 +3770,15 @@ func _rock(pos: Vector3, sc: float) -> void:
 		Vector3(1.15, 0.5, 1.0))
 
 func _palm(pos: Vector3, sc: float) -> void:
+	if _planting_blocked(pos) or _path_blocked(pos):
+		return
+	for sp in sign_positions:
+		if Vector2(pos.x - sp.x, pos.z - sp.z).length() < 4.5:
+			return
+	for tp in tree_positions:
+		if Vector2(pos.x - tp.x, pos.z - tp.z).length() < 3.5:
+			return
+	tree_positions.append(pos)
 	var lean := rng.randf_range(-0.10, 0.10)
 	var top := pos + Vector3(lean * 4.2 * sc, 4.2 * sc, rng.randf_range(-0.4, 0.4))
 	beam(self, pos + Vector3(0, 0.1, 0), top, 0.15 * sc, MATS["bark"], 10)
@@ -3881,20 +3973,52 @@ func _rock_at(parent: Node, pos: Vector3, r: float) -> void:
 		spherem(parent, pos + Vector3(0, r * 0.35, 0), r, MATS["stone_dark"],
 			Vector3(1.0, 0.65, 0.9))
 
+func _stairs(parent: Node, low: Vector3, high: Vector3, width: float) -> void:
+	# real steps from low (ground) to high (platform), timber treads
+	var dir := Vector3(high.x - low.x, 0, high.z - low.z)
+	var length := dir.length()
+	dir = dir.normalized()
+	var side := Vector3(-dir.z, 0, dir.x)
+	var steps := 20
+	for i in steps:
+		var t := (float(i) + 0.5) / float(steps)
+		var c: Vector3 = low.lerp(high, t)
+		c.y = PLATFORM_Y * (float(i) + 1.0) / float(steps)
+		var tread := boxm(parent, c + Vector3(0, -0.05, 0),
+			Vector3(width, 0.10, length / float(steps) + 0.06), MATS["wood"])
+		tread.rotation.y = atan2(dir.x, dir.z)
+		var riser := boxm(parent, c - dir * (length / float(steps) * 0.5)
+			+ Vector3(0, -PLATFORM_Y / float(steps) * 0.5, 0),
+			Vector3(width, PLATFORM_Y / float(steps), 0.05), MATS["wood_dark"])
+		riser.rotation.y = atan2(dir.x, dir.z)
+	for sd2 in [-1.0, 1.0]:
+		var mid: Vector3 = low.lerp(high, 0.5) + side * sd2 * width * 0.5
+		mid.y = PLATFORM_Y * 0.5 - 0.25
+		var stringer := boxm(parent, mid, Vector3(0.08, 0.55, length), MATS["wood_dark"])
+		stringer.rotation.y = atan2(dir.x, dir.z)
+		stringer.rotation.x = -atan2(PLATFORM_Y, length)
+	# stringers + handrails
+	for sd in [-1.0, 1.0]:
+		beam(parent, low + side * sd * width * 0.5 + Vector3(0, 0.85, 0),
+			high + side * sd * width * 0.5 + Vector3(0, 0.85, 0), 0.04, MATS["wood_dark"])
+		for i in 5:
+			var t2 := float(i) / 4.0
+			var bp: Vector3 = low.lerp(high, t2) + side * sd * width * 0.5
+			bp.y = PLATFORM_Y * t2
+			cylm(parent, bp + Vector3(0, 0.42, 0), 0.035, 0.04, 0.85, MATS["wood_dark"])
+
 func _build_fastpass_lane(parent: Node, off: Vector3) -> void:
 	# paved lane with a gold carpet, rope rails both sides, carved
 	# stone signs at the entrance and at the merge point
 	var gold := _pmat(Color(0.72, 0.55, 0.22), 0.9)
-	boxm(parent, Vector3(12.6, 0.03, 15.6) + off, Vector3(1.7, 0.06, 12.6), MATS["sandstone"])
-	boxm(parent, Vector3(12.6, 0.065, 15.6) + off, Vector3(0.85, 0.02, 12.6), gold)
-	_queue_rail(Vector3(11.75, 0, 10.4) + off, Vector3(11.75, 0, 20.9) + off, parent)
-	_queue_rail(Vector3(13.45, 0, 10.4) + off, Vector3(13.45, 0, 20.9) + off, parent)
-	# ramp up to the platform + merge paving
-	var ramp := boxm(parent, Vector3(12.75, PLATFORM_Y * 0.5, 10.2) + off, Vector3(1.7, 0.13, 7.0), MATS["wood"])
-	ramp.rotation.x = 0.43
-	beam(parent, Vector3(11.95, 0.75, 10.1) + off, Vector3(11.95, PLATFORM_Y + 0.85, 7.3) + off, 0.04, MATS["wood_dark"])
-	beam(parent, Vector3(13.55, 0.75, 10.1) + off, Vector3(13.55, PLATFORM_Y + 0.85, 7.3) + off, 0.04, MATS["wood_dark"])
-	boxm(parent, Vector3(11.7, PLATFORM_Y + 0.04, 6.35) + off, Vector3(1.9, 0.02, 1.1), gold)
+	boxm(parent, Vector3(12.6, 0.03, 16.2) + off, Vector3(1.7, 0.06, 11.4), MATS["sandstone"])
+	boxm(parent, Vector3(12.6, 0.065, 16.2) + off, Vector3(0.85, 0.02, 11.4), gold)
+	# merge paving west into the normal queue lane
+	boxm(parent, Vector3(10.7, 0.03, 11.6) + off, Vector3(3.8, 0.06, 1.7), MATS["sandstone"])
+	boxm(parent, Vector3(10.7, 0.065, 11.6) + off, Vector3(3.8, 0.02, 0.85), gold)
+	_queue_rail(Vector3(11.75, 0, 12.45) + off, Vector3(11.75, 0, 20.9) + off, parent)
+	_queue_rail(Vector3(13.45, 0, 10.75) + off, Vector3(13.45, 0, 20.9) + off, parent)
+	_queue_rail(Vector3(8.9, 0, 10.75) + off, Vector3(13.45, 0, 10.75) + off, parent)
 	# entrance posts + carved sign
 	for ax in [11.75, 13.45]:
 		cylm(parent, Vector3(ax, 1.55, 21.3) + off, 0.11, 0.14, 3.1, MATS["wood_dark"])
@@ -3907,10 +4031,10 @@ func _build_fastpass_lane(parent: Node, off: Vector3) -> void:
 	_sign_glow(Vector3(12.6, 2.7, 23.0) + off, 0.5, 6.0)
 	_lantern_post(Vector3(13.7, 0, 18.0) + off, 2.5, parent)
 	_lantern_post(Vector3(13.7, 0, 12.5) + off, 2.5, parent)
-	# merge sign on the platform
-	cylm(parent, Vector3(11.55, PLATFORM_Y + 0.85, 7.75) + off, 0.05, 0.06, 1.7, MATS["wood_dark"])
-	_sign_board(parent, Vector3(11.55, PLATFORM_Y + 2.0, 7.75) + off, 1.9, 0.62, 0.0, true)
-	_sign_text(parent, Vector3(11.55, PLATFORM_Y + 2.0, 7.85) + off, "優先パス合流", "PRIORITY MERGE", 0.38, 0.0, null, "", 1.65, 0.48)
+	# merge sign where the priority lane joins the normal queue
+	cylm(parent, Vector3(10.7, 0.85, 12.55) + off, 0.05, 0.06, 1.7, MATS["wood_dark"])
+	_sign_board(parent, Vector3(10.7, 2.0, 12.55) + off, 1.9, 0.62, 0.0, true)
+	_sign_text(parent, Vector3(10.7, 2.0, 12.65) + off, "優先パス合流", "PRIORITY MERGE", 0.38, 0.0, null, "", 1.65, 0.48)
 
 func _build_queue() -> void:
 	# dirt queue yard south of the station
@@ -3941,14 +4065,14 @@ func _build_queue() -> void:
 	_sign_glow(Vector3(10.5, 3.9, 20.6), 0.6, 7.0)
 	_lantern_post(Vector3(8.9, 0, 18.8), 2.7)
 	_lantern_post(Vector3(12.1, 0, 18.8), 2.7)
-	var wb := Vector3(12.6, 0, 17.6)
+	var wb := Vector3(14.6, 0, 19.6)
 	cylm(self, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["wood_dark"])
 	_sign_board(self, wb + Vector3(0, 2.02, 0), 1.45, 1.12)
 	_sign_text(self, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30, 0.0, null, "", 1.2, 0.42)
 	wait_sign_root = _carved_text(self, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"], 1.20, 0.44)
 	_lantern_post(wb + Vector3(1.05, 0, 0.55), 2.3)
 	# second wait-time board halfway through the switchbacks
-	var wb2 := Vector3(-10.35, 0, 12.55)
+	var wb2 := Vector3(-12.9, 0, 13.5)
 	cylm(self, wb2 + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["wood_dark"])
 	_sign_board(self, wb2 + Vector3(0, 2.02, 0), 1.45, 1.12, PI / 2)
 	_sign_text(self, wb2 + Vector3(0.10, 2.30, 0), "待ち時間", "WAIT TIME", 0.30, PI / 2, null, "", 1.2, 0.42)
@@ -3985,13 +4109,10 @@ func _build_queue() -> void:
 	add_child(coil)
 	for lp in [Vector3(-9.7, 0, 14.45), Vector3(9.7, 0, 12.55), Vector3(-9.7, 0, 10.65), Vector3(4.5, 0, 16.4)]:
 		_lantern_post(lp, 2.4)
-	for pp in [Vector3(-8.6, 0, 16.9), Vector3(2.0, 0, 17.2), Vector3(-2.5, 0, 10.1), Vector3(8.9, 0, 17.4)]:
+	for pp in [Vector3(-14.8, 0, 17.5), Vector3(2.0, 0, 20.6), Vector3(-14.8, 0, 9.5), Vector3(15.2, 0, 14.5)]:
 		_palm(pp, rng.randf_range(0.75, 0.95))
 	# ramp up to the boarding platform (west end) + platform south rail
-	var ramp := boxm(self, Vector3(-11.0, PLATFORM_Y * 0.5, 11.6), Vector3(2.3, 0.13, 7.4), MATS["wood"])
-	ramp.rotation.x = 0.41
-	beam(self, Vector3(-12.05, 0.85, 15.0), Vector3(-12.05, PLATFORM_Y + 0.85, 8.1), 0.04, MATS["wood_dark"])
-	beam(self, Vector3(-9.95, 0.85, 15.0), Vector3(-9.95, PLATFORM_Y + 0.85, 8.1), 0.04, MATS["wood_dark"])
+	_stairs(self, Vector3(-11.0, 0, 15.3), Vector3(-11.0, PLATFORM_Y, 8.3), 1.4)
 	_queue_rail(Vector3(-9.8, PLATFORM_Y, 9.05), Vector3(11.9, PLATFORM_Y, 9.05))
 	_build_fastpass_lane(self, Vector3.ZERO)
 
@@ -4049,15 +4170,15 @@ func _build_shop_exit() -> void:
 
 func _build_alight_platform() -> void:
 	# unload platform across the track from the boarding platform
-	_platform_slab(self, Vector3(0, 0, -3.1), Vector3(25.6, 0, 3.0))
-	boxm(self, Vector3(0, PLATFORM_Y + 0.015, -3.1), Vector3(25.6, 0.03, 3.0), MATS["wood"])
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.95), Vector3(25.6, 0.012, 0.16), MATS["white_paint"])
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -2.35), Vector3(25.6, 0.012, 0.42), MATS["yellow"])
+	_platform_slab(self, Vector3(0, 0, -2.78), Vector3(25.6, 0, 3.65))
+	boxm(self, Vector3(0, PLATFORM_Y + 0.015, -2.78), Vector3(25.6, 0.03, 3.65), MATS["wood"])
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.15), Vector3(25.6, 0.012, 0.16), MATS["white_paint"])
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.50), Vector3(25.6, 0.012, 0.42), MATS["yellow"])
 	_build_air_gates(-1.0)
 	# back fence + canvas canopy on timber posts
 	_fence_segment(-12.8, 12.8, -4.6)
-	for px in [-11.0, -5.5, 0.0, 5.5, 11.0]:
-		boxm(self, Vector3(px, PLATFORM_Y + 1.85, -4.35), Vector3(0.22, 3.7, 0.22), MATS["wood_dark"])
+	for px in [-12.35, -6.0, 0.0, 6.0, 12.35]:
+		boxm(self, Vector3(px, PLATFORM_Y + 1.85, -4.45), Vector3(0.17, 3.7, 0.17), MATS["wood_dark"])
 		var beam_i := boxm(self, Vector3(px, PLATFORM_Y + 3.72, -3.1), Vector3(0.16, 0.24, 2.9), MATS["wood_dark"])
 		beam_i.rotation.x = -0.05
 	var canopy := boxm(self, Vector3(0, PLATFORM_Y + 3.95, -3.15), Vector3(25.2, 0.12, 3.7), MATS["canvas"])
@@ -4073,12 +4194,9 @@ func _build_alight_platform() -> void:
 		glow.emission_energy_multiplier = 1.1
 		boxm(self, Vector3(lx, PLATFORM_Y + 3.22, -3.1), Vector3(0.26, 0.36, 0.26), glow)
 	# exit ramp down at the west end toward the shop path
-	var ramp := boxm(self, Vector3(-16.3, PLATFORM_Y * 0.5, -3.4), Vector3(7.2, 0.13, 1.6), MATS["wood"])
-	ramp.rotation.z = 0.42
-	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -4.1), Vector3(-19.6, 0.85, -4.1), 0.04, MATS["wood_dark"])
-	beam(self, Vector3(-12.9, PLATFORM_Y + 0.85, -2.7), Vector3(-19.6, 0.85, -2.7), 0.04, MATS["wood_dark"])
-	_sign_board(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.42), 1.8, 0.62, 0.0, true)
-	_sign_text(self, Vector3(-11.9, PLATFORM_Y + 1.95, -4.32), "出口 →", "EXIT →", 0.40, 0.0, null, "", 1.55, 0.48)
+	_stairs(self, Vector3(19.9, 0, -3.4), Vector3(12.7, PLATFORM_Y, -3.4), 1.3)
+	_sign_board(self, Vector3(11.9, PLATFORM_Y + 1.95, -4.42), 1.8, 0.62, 0.0, true)
+	_sign_text(self, Vector3(11.9, PLATFORM_Y + 1.95, -4.32), "出口 →", "EXIT →", 0.40, 0.0, null, "", 1.55, 0.48)
 func _platform_slab(parent: Node, center: Vector3, size: Vector3) -> void:
 	# elevated slab on pillars: people can walk underneath (2.9m clear)
 	boxm(parent, Vector3(center.x, PLATFORM_Y - 0.16, center.z),
@@ -4093,23 +4211,25 @@ func _platform_slab(parent: Node, center: Vector3, size: Vector3) -> void:
 
 func _build_station() -> void:
 	# platform body + paved top + safety lines
-	_platform_slab(self, Vector3(0, 0, 5.4), Vector3(24, 0, 7.6))
-	boxm(self, Vector3(0, PLATFORM_Y + 0.015, 5.4), Vector3(24, 0.03, 7.6), MATS["sandstone"])
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.95), Vector3(24, 0.012, 0.16), MATS["white_paint"])
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 2.35), Vector3(24, 0.012, 0.42), MATS["yellow"])
+	_platform_slab(self, Vector3(0, 0, 5.08), Vector3(24, 0, 8.25))
+	boxm(self, Vector3(0, PLATFORM_Y + 0.015, 5.08), Vector3(24, 0.03, 8.25), MATS["sandstone"])
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.15), Vector3(24, 0.012, 0.16), MATS["white_paint"])
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.50), Vector3(24, 0.012, 0.42), MATS["yellow"])
 	# access ramp + steps at both ends
 	for sx in [-1.0, 1.0]:
-		var ramp := boxm(self, Vector3(sx * 15.6, PLATFORM_Y * 0.5, 7.6), Vector3(7.4, 0.14, 2.2), MATS["concrete"])
-		ramp.rotation.z = sx * 0.41
+		_stairs(self, Vector3(sx * 19.3, 0, 7.6), Vector3(sx * 12.0, PLATFORM_Y, 7.6), 1.3)
 	# roof: sloped metal panels, fascia, beams, columns
 	var roof := boxm(self, Vector3(0, PLATFORM_Y + 4.42, 5.1), Vector3(25.6, 0.18, 9.2), MATS["thatch"])
 	roof.rotation.x = 0.045
 	var under := boxm(self, Vector3(0, PLATFORM_Y + 4.22, 5.1), Vector3(25.2, 0.06, 8.8), MATS["wood_dark"])
 	under.rotation.x = 0.045
 	boxm(self, Vector3(0, PLATFORM_Y + 4.08, 0.78), Vector3(25.6, 0.62, 0.14), MATS["wood_dark"])
-	for px in [-11.0, -5.5, 0.0, 5.5, 11.0]:
-		boxm(self, Vector3(px, PLATFORM_Y + 2.05, 8.55), Vector3(0.24, 4.1, 0.24), MATS["support"])
-		boxm(self, Vector3(px, PLATFORM_Y + 0.06, 8.55), Vector3(0.55, 0.12, 0.55), MATS["steel_dark"])
+	for px in [-12.35, -6.0, 0.0, 6.0, 12.35]:
+		# slim columns at the platform edge: the old x=-11 column stood
+		# right where the queue stairs arrive (the "big pillar" blocking
+		# the entrance side of the platform)
+		boxm(self, Vector3(px, PLATFORM_Y + 2.05, 8.85), Vector3(0.17, 4.1, 0.17), MATS["support"])
+		boxm(self, Vector3(px, PLATFORM_Y + 0.06, 8.85), Vector3(0.42, 0.12, 0.42), MATS["steel_dark"])
 		var beam_i := boxm(self, Vector3(px, PLATFORM_Y + 4.12, 5.0), Vector3(0.18, 0.30, 7.6), MATS["support_dark"])
 		beam_i.rotation.x = 0.045
 	# station sign: grand carved stone slab on the roof fascia
@@ -4137,19 +4257,29 @@ func _build_station() -> void:
 		bulb.emission = Color(1.0, 0.90, 0.68)
 		bulb.emission_energy_multiplier = 1.1
 		spherem(self, Vector3(lx, PLATFORM_Y + 3.66, 5.2), 0.085, bulb)
-	# queue lanes: one lane in front of each car's air gate
-	for cx in CAR_OFFSETS:
+	# gate lanes: ONE short single-file lane right in front of each
+	# running car's air gate, rails running from the gate (z=1.05)
+	# back to z=3.65 only -- no long lanes across the platform, and
+	# no lane at all where there is no car (outer lanes appear with
+	# the extra-car upgrade, together with their gates).
+	for ci in CAR_OFFSETS.size():
+		var cx: float = CAR_OFFSETS[ci]
+		var lane := Node3D.new()
+		add_child(lane)
 		for lx in [cx - 0.58, cx + 0.58]:
-			beam(self, Vector3(lx, PLATFORM_Y + 0.88, 3.30), Vector3(lx, PLATFORM_Y + 0.88, 6.05), 0.04, MATS["wood_dark"])
-			beam(self, Vector3(lx, PLATFORM_Y + 0.48, 3.30), Vector3(lx, PLATFORM_Y + 0.48, 6.05), 0.028, MATS["bamboo"])
-			for qz in [3.35, 4.70, 6.00]:
-				cylm(self, Vector3(lx, PLATFORM_Y + 0.45, qz), 0.05, 0.06, 0.9, MATS["wood_dark"])
-				cylm(self, Vector3(lx, PLATFORM_Y + 0.03, qz), 0.16, 0.18, 0.06, MATS["stone_dark"])
+			beam(lane, Vector3(lx, PLATFORM_Y + 0.88, 1.30), Vector3(lx, PLATFORM_Y + 0.88, 3.65), 0.04, MATS["wood_dark"])
+			beam(lane, Vector3(lx, PLATFORM_Y + 0.48, 1.30), Vector3(lx, PLATFORM_Y + 0.48, 3.65), 0.028, MATS["bamboo"])
+			for qz in [1.35, 2.50, 3.60]:
+				cylm(lane, Vector3(lx, PLATFORM_Y + 0.45, qz), 0.05, 0.06, 0.9, MATS["wood_dark"])
+				cylm(lane, Vector3(lx, PLATFORM_Y + 0.03, qz), 0.16, 0.18, 0.06, MATS["stone_dark"])
+		lane.visible = up_extra_car or (ci >= 1 and ci <= 4)
+		gate_lane_roots.append([lane, ci])
+		_merge_subtree(lane)
 	# expedition stores corner: crates, barrels, rope
 	# crates tucked into the far west corner, clear of the ramp walkway
-	_crate(Vector3(-12.9, PLATFORM_Y, 8.9), 0.78, 0.2)
-	_crate(Vector3(-12.9, PLATFORM_Y + 0.78, 8.9), 0.60, -0.3)
-	_barrel(Vector3(-11.5, PLATFORM_Y, 7.2))
+	_crate(Vector3(-12.6, PLATFORM_Y, 3.1), 0.78, 0.2)
+	_crate(Vector3(-12.6, PLATFORM_Y + 0.78, 3.1), 0.60, -0.3)
+	_barrel(Vector3(-12.6, PLATFORM_Y, 4.6))
 	_barrel(Vector3(10.4, PLATFORM_Y, 7.9))
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.55, 8.45), Vector3(1.5, 1.9, 0.10), MATS["steel_dark"])
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.38), Vector3(1.3, 1.55, 0.04), MATS["white_paint"])
@@ -4574,19 +4704,6 @@ func _build_stage2_props() -> void:
 		BIKE_POS + Vector3(0.05, 0.92, -0.68))
 	motor_node.visible = false
 	_merge_subtree(motor_node)
-	# covers over the outer air gates until the extra cars are bought
-	for gx in [-6.0, 6.0]:
-		for gz in [GATE_Z, -GATE_Z]:
-			var cover := Node3D.new()
-			cover.position = Vector3(gx, PLATFORM_Y, gz)
-			add_child(cover)
-			for i in 3:
-				boxm(cover, Vector3(0, 0.28 + i * 0.34, 0), Vector3(1.48, 0.30, 0.07),
-					MATS["wood"] if i % 2 == 0 else MATS["wood_dark"])
-			var brace := boxm(cover, Vector3(0, 0.62, 0.055), Vector3(1.70, 0.14, 0.05), MATS["wood_dark"])
-			brace.rotation.z = 0.55
-			gate_covers.append(cover)
-			_merge_subtree(cover)
 	# ride-photo camera on a tripod by the drop, with a flash unit
 	var cam_pos := Vector3(6.1, 0, -18.9)
 	for leg_a in [0.0, 2.1, 4.2]:
@@ -4609,10 +4726,10 @@ func _build_stage2_props() -> void:
 	_sign_text(self, cam_pos + Vector3(-0.80, 1.05, 0.62), "写真", "PHOTO", 0.34, 0.5, null, "", 0.85, 0.4)
 	# priority-pass lane sign + gold carpet at the queue entrance
 	boxm(self, Vector3(11.85, 0.035, 20.6), Vector3(1.05, 0.05, 3.6), _pmat(Color(0.72, 0.55, 0.22), 0.9))
-	cylm(self, Vector3(12.75, 1.05, 19.6), 0.055, 0.07, 2.1, MATS["wood_dark"])
-	_sign_board(self, Vector3(12.75, 2.45, 19.6), 1.85, 0.68)
-	_sign_text(self, Vector3(12.75, 2.45, 19.70), "優先パス", "PRIORITY PASS", 0.44, 0.0, null, "", 1.6, 0.54)
-	_sign_chains(self, 3.05, Vector3(12.75, 2.80, 19.6), 0.70)
+	cylm(self, Vector3(14.35, 1.05, 19.6), 0.055, 0.07, 2.1, MATS["wood_dark"])
+	_sign_board(self, Vector3(14.35, 2.45, 19.6), 1.85, 0.68)
+	_sign_text(self, Vector3(14.35, 2.45, 19.70), "優先パス", "PRIORITY PASS", 0.44, 0.0, null, "", 1.6, 0.54)
+	_sign_chains(self, 3.05, Vector3(14.35, 2.80, 19.6), 0.70)
 	# merchandise display in front of the expedition shop: goods table,
 	# ride-photo board and a live price sign
 	var gt := Vector3(-14.15, 0, 17.9)
@@ -4655,8 +4772,10 @@ func _apply_upgrades_visual() -> void:
 		var outer := ci == 0 or ci == 5
 		cars[ci].visible = up_extra_car or not outer
 		train2_cars[ci].visible = up_second_train and (up_extra_car or not outer)
-	for cover in gate_covers:
-		cover.visible = not up_extra_car
+	for e in gate_config_roots:
+		(e[0] as Node3D).visible = bool(e[1]) == up_extra_car
+	for e in gate_lane_roots:
+		(e[0] as Node3D).visible = up_extra_car or (int(e[1]) >= 1 and int(e[1]) <= 4)
 	if shop_price_label:
 		shop_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]], "%s %d / Photo %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]])
 		_fit_label3d(shop_price_label, 3.4)
@@ -5174,8 +5293,8 @@ func _train2_start_board() -> void:
 		var wp := _guest_approach_wp(p, 0, cx)
 		p["phase"] = "walk"
 		p["dest"] = "seat"
-		wp.append(Vector3(cx, PLATFORM_Y, 2.45))
-		wp.append(Vector3(sx, PLATFORM_Y, 1.85))
+		wp.append(Vector3(sx, PLATFORM_Y, 1.55))
+		wp.append(Vector3(sx, PLATFORM_Y, 0.98))  # through gate + car notch
 		p["wp"] = wp
 	_update_wait_sign()
 
@@ -5195,7 +5314,7 @@ func _train2_start_alight() -> void:
 		p["node"].reparent(self)
 		p["stand"].visible = true
 		p["sit"].visible = false
-		p["node"].global_position = Vector3(sx, PLATFORM_Y, -1.85)
+		p["node"].global_position = Vector3(sx, PLATFORM_Y, -0.98)  # out the far notch
 		p["node"].rotation = Vector3(0, PI, 0)
 		p["phase"] = "walk"
 		p["dest"] = _after_dest(p)
@@ -5319,6 +5438,140 @@ func _update_train2(delta: float) -> void:
 	_place_train(train2_cars, train2_s)
 
 # ---------- train / passengers ----------
+
+func _car_variant(slot: int) -> String:
+	# Lv1/Lv2: blueprint trolley (wood + riveted steel, forward seats).
+	# Lv3+: photo-style steel car. Both keep the same seats/capacity
+	# and the same both-sides boarding notch; Lv2 was not specified
+	# by the user, so it follows Lv1 (notch added, capacity unchanged).
+	return "photo" if c_lv[slot] >= 3 else "trolley"
+
+func _build_car_body(car: Node3D, ci: int, slot: int, paint: Material) -> void:
+	# Rebuildable body under `car` (bars/passengers live on the car
+	# node itself, so swapping prefab level can restyle the body).
+	# Local axes: x = across (world z at station), z = along the car
+	# (front = -z, direction of travel), seat row at z = +0.32 facing
+	# forward (-z). Side walls have a real cut-out notch on BOTH
+	# sides at the seat row: board from one side, alight the other.
+	# The notch sill top is flush with the platform floor.
+	var photo := _car_variant(slot) == "photo"
+	var body_m: Material = MATS["steel"] if photo else MATS["wood"]
+	var trim_m: Material = MATS["steel_dark"] if photo else MATS["wood_dark"]
+	var seat_m: Material = MATS["black"] if photo else MATS["leather"]
+	var sill := CAR_NOTCH_SILL_Y
+	var top_y := 0.86
+	var wall_h := top_y - sill
+	var wall_cy := (top_y + sill) * 0.5
+	# chassis + underframe (below the notch sill, between the bogies)
+	boxm(car, Vector3(0, 0.10, 0), Vector3(1.30, 0.30, 2.02), MATS["steel_dark"])
+	boxm(car, Vector3(0, -0.10, 0), Vector3(1.10, 0.14, 1.70), MATS["black"])
+	# threshold plate across the notch, top flush with platform floor
+	boxm(car, Vector3(0, sill - 0.03, CAR_NOTCH_Z),
+		Vector3(1.56, 0.06, CAR_NOTCH_HALF * 2.0), MATS["steel_dark"])
+	# yellow edge stripes on both threshold lips (platform side)
+	for sx0 in [-0.72, 0.72]:
+		boxm(car, Vector3(sx0, sill + 0.004, CAR_NOTCH_Z),
+			Vector3(0.10, 0.008, CAR_NOTCH_HALF * 2.0), MATS["yellow"])
+	# interior step up from the threshold to the seat floor
+	boxm(car, Vector3(0, 0.02, CAR_NOTCH_Z), Vector3(1.28, 0.08, 0.66), trim_m)
+	boxm(car, Vector3(0, 0.34, 0.10), Vector3(1.28, 0.07, 0.90), trim_m)
+	# side walls: front + rear panels only, notch cut out between them
+	var segs := [[-1.08, CAR_NOTCH_Z - CAR_NOTCH_HALF],
+		[CAR_NOTCH_Z + CAR_NOTCH_HALF, 1.08]]
+	for sx in [-0.73, 0.73]:
+		for seg in segs:
+			var z0: float = seg[0]
+			var z1: float = seg[1]
+			var len_z := z1 - z0
+			var cz := (z0 + z1) * 0.5
+			boxm(car, Vector3(sx, wall_cy, cz), Vector3(0.07, wall_h, len_z), body_m)
+			# top rail + painted stripe + iron bands (segment-local)
+			boxm(car, Vector3(sx, top_y + 0.03, cz), Vector3(0.10, 0.07, len_z), trim_m)
+			boxm(car, Vector3(sx * 1.03, 0.74, cz), Vector3(0.04, 0.12, len_z), paint)
+			for by in [0.02, 0.52]:
+				boxm(car, Vector3(sx * 1.03, by, cz), Vector3(0.045, 0.07, len_z), MATS["steel_dark"])
+				var nr := int(len_z / 0.26)
+				for ri in nr + 1:
+					spherem(car, Vector3(sx * 1.06, by, z0 + 0.10 + float(ri) * 0.26),
+						0.028, MATS["steel"])
+			if not photo:
+				# vertical timber planks on the trolley panels
+				var np := int(len_z / 0.30)
+				for pi in np + 1:
+					boxm(car, Vector3(sx * 1.02, wall_cy, z0 + 0.14 + float(pi) * 0.30),
+						Vector3(0.035, wall_h * 0.92, 0.24),
+						MATS["wood"] if pi % 2 == 0 else MATS["wood_dark"])
+			else:
+				# photo car: wood-look inset panel low on the steel side
+				boxm(car, Vector3(sx * 1.02, 0.22, cz), Vector3(0.035, 0.42, len_z * 0.82),
+					MATS["wood"])
+		# notch edge posts + grab rail over the opening (both sides)
+		for ez in [CAR_NOTCH_Z - CAR_NOTCH_HALF, CAR_NOTCH_Z + CAR_NOTCH_HALF]:
+			cylm(car, Vector3(sx, wall_cy, ez), 0.035, 0.035, wall_h, MATS["steel_dark"], Vector3.ZERO, 10)
+		beam(car, Vector3(sx, 0.44, CAR_NOTCH_Z - CAR_NOTCH_HALF),
+			Vector3(sx, 0.44, CAR_NOTCH_Z + CAR_NOTCH_HALF), 0.028, MATS["black"])
+		# gold expedition emblem on the front panel
+		cylm(car, Vector3(sx * 1.04, 0.30, -0.62), 0.15, 0.15, 0.04, MATS["gold"],
+			Vector3(0, 0, PI / 2), 20)
+	# front wall: low sloped nose (blueprint trolley / photo car alike),
+	# rear wall full height behind the seat back
+	boxm(car, Vector3(0, 0.16, -1.09), Vector3(1.52, 0.84, 0.07), body_m)
+	var nose := boxm(car, Vector3(0, 0.66, -0.94), Vector3(1.46, 0.07, 0.52), trim_m)
+	nose.rotation.x = -0.42
+	boxm(car, Vector3(0, 0.74, -1.10), Vector3(1.52, 0.12, 0.05), paint)
+	boxm(car, Vector3(0, wall_cy, 1.09), Vector3(1.52, wall_h, 0.07), body_m)
+	boxm(car, Vector3(0, top_y + 0.03, 1.09), Vector3(1.56, 0.07, 0.10), trim_m)
+	boxm(car, Vector3(0, 0.74, 1.10), Vector3(1.52, 0.12, 0.05), paint)
+	if ci == 0:
+		# timber prow + lantern headlights on the lead car
+		spherem(car, Vector3(0, 0.42, -1.20), 0.66, trim_m, Vector3(1.02, 0.60, 0.52))
+		boxm(car, Vector3(0, 0.22, -1.42), Vector3(0.9, 0.20, 0.08), MATS["steel_dark"])
+		for hx in [-0.44, 0.44]:
+			var hl := _pmat(Color(1.0, 0.94, 0.72), 0.25)
+			hl.emission_enabled = true
+			hl.emission = Color(1.0, 0.92, 0.66)
+			hl.emission_energy_multiplier = 1.4
+			cylm(car, Vector3(hx, 0.50, -1.40), 0.11, 0.11, 0.07, hl, Vector3(PI / 2, 0, 0), 18)
+			cylm(car, Vector3(hx, 0.50, -1.38), 0.135, 0.135, 0.05, MATS["steel"], Vector3(PI / 2, 0, 0), 18)
+	if ci == 5:
+		for hx in [-0.44, 0.44]:
+			var tl := _pmat(Color(0.80, 0.16, 0.14), 0.3)
+			tl.emission_enabled = true
+			tl.emission = Color(0.85, 0.14, 0.12)
+			tl.emission_energy_multiplier = 1.0
+			cylm(car, Vector3(hx, 0.50, 1.14), 0.09, 0.09, 0.06, tl, Vector3(PI / 2, 0, 0), 16)
+	# coupler
+	boxm(car, Vector3(0, 0.24, 1.22), Vector3(0.22, 0.14, 0.28), MATS["steel_dark"])
+	# floor + forward-facing bench seat, divider, headrests (unchanged
+	# seat position/height: seated pose and lap bars stay aligned)
+	boxm(car, Vector3(0, 0.66, 0.10), Vector3(1.34, 0.06, 1.70), trim_m)
+	boxm(car, Vector3(0, 0.68, 0.32), Vector3(1.28, 0.13, 0.56), seat_m)
+	var back := boxm(car, Vector3(0, 0.92, 0.62), Vector3(1.28, 0.46, 0.13), seat_m)
+	back.rotation.x = 0.10
+	boxm(car, Vector3(0, 0.82, 0.30), Vector3(0.07, 0.34, 0.5), seat_m)
+	for hx in SEAT_X:
+		boxm(car, Vector3(hx, 1.20, 0.66), Vector3(0.44, 0.20, 0.10), seat_m)
+	# bogies: frame, axles, flanged wheels
+	for bz in [-0.72, 0.72]:
+		boxm(car, Vector3(0, 0.16, bz), Vector3(1.05, 0.18, 0.62), MATS["black"])
+		for wz in [-0.20, 0.20]:
+			cylm(car, Vector3(0, 0.05, bz + wz), 0.045, 0.045, 0.95, MATS["steel_dark"], Vector3(0, 0, PI / 2), 10)
+			for wx in [-0.45, 0.45]:
+				cylm(car, Vector3(wx, 0.05, bz + wz), 0.16, 0.16, 0.07, MATS["steel_dark"], Vector3(0, 0, PI / 2), 20)
+				cylm(car, Vector3(wx * 0.92, 0.05, bz + wz), 0.185, 0.185, 0.03, MATS["steel"], Vector3(0, 0, PI / 2), 20)
+
+func _refresh_car_bodies(slot := -1) -> void:
+	# restyle bodies after a prefab level change / save load
+	for e in car_body_entries:
+		if slot >= 0 and int(e["slot"]) != slot:
+			continue
+		var root: Node3D = e["root"]
+		for ch in root.get_children():
+			root.remove_child(ch)
+			ch.queue_free()
+		_build_car_body(root, int(e["ci"]), int(e["slot"]), e["paint"])
+		_merge_subtree(root)
+
 func _build_train() -> void:
 	car_paint_mats = [[], []]
 	_build_one_train(cars, bars, 0)
@@ -5335,68 +5588,12 @@ func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 		add_child(car)
 		car_list.append(car)
 		var car_bar_pivots: Array = []
-		# trolley body: timber planks, iron bands with rivets, dark skirt
-		boxm(car, Vector3(0, 0.50, 0), Vector3(1.52, 0.52, 2.2), MATS["wood"])
-		for sx2 in [-0.75, 0.75]:
-			boxm(car, Vector3(sx2, 0.80, 0), Vector3(0.10, 0.12, 2.24), MATS["wood_dark"])
-		boxm(car, Vector3(0, 0.80, -1.09), Vector3(1.56, 0.12, 0.10), MATS["wood_dark"])
-		boxm(car, Vector3(0, 0.80, 1.09), Vector3(1.56, 0.12, 0.10), MATS["wood_dark"])
-		boxm(car, Vector3(0, 0.28, 0), Vector3(1.40, 0.20, 2.1), MATS["wood_dark"])
-		boxm(car, Vector3(0, 0.62, -1.10), Vector3(1.52, 0.34, 0.06), MATS["wood_dark"])
-		boxm(car, Vector3(0, 0.62, 1.10), Vector3(1.52, 0.34, 0.06), MATS["wood_dark"])
-		# vertical side planks + riveted iron bands
-		for sx in [-0.775, 0.775]:
-			for pi in 7:
-				boxm(car, Vector3(sx, 0.52, -0.90 + pi * 0.30), Vector3(0.035, 0.46, 0.24),
-					MATS["wood"] if pi % 2 == 0 else MATS["wood_dark"])
-			for by in [0.34, 0.70]:
-				boxm(car, Vector3(sx, by, 0), Vector3(0.045, 0.07, 2.14), MATS["steel_dark"])
-				for ri in 8:
-					spherem(car, Vector3(sx * 1.02, by, -0.92 + ri * 0.26), 0.028, MATS["steel"])
-			# gold expedition emblem
-			cylm(car, Vector3(sx * 1.01, 0.52, 0), 0.17, 0.17, 0.04, MATS["gold"],
-				Vector3(0, 0, PI / 2), 20)
-		# painted side stripe + end panels (recoloured by the colour setting)
-		for sx3 in [-0.79, 0.79]:
-			boxm(car, Vector3(sx3, 0.86, 0), Vector3(0.04, 0.13, 2.18), paint)
-		boxm(car, Vector3(0, 0.86, -1.10), Vector3(1.52, 0.13, 0.05), paint)
-		boxm(car, Vector3(0, 0.86, 1.10), Vector3(1.52, 0.13, 0.05), paint)
-		if ci == 0:
-			# timber prow + lantern headlights
-			spherem(car, Vector3(0, 0.55, -1.18), 0.72, MATS["wood_dark"], Vector3(1.02, 0.62, 0.55))
-			boxm(car, Vector3(0, 0.38, -1.42), Vector3(0.9, 0.20, 0.08), MATS["steel_dark"])
-			for hx in [-0.44, 0.44]:
-				var hl := _pmat(Color(1.0, 0.94, 0.72), 0.25)
-				hl.emission_enabled = true
-				hl.emission = Color(1.0, 0.92, 0.66)
-				hl.emission_energy_multiplier = 1.4
-				cylm(car, Vector3(hx, 0.62, -1.40), 0.11, 0.11, 0.07, hl, Vector3(PI / 2, 0, 0), 18)
-				cylm(car, Vector3(hx, 0.62, -1.38), 0.135, 0.135, 0.05, MATS["steel"], Vector3(PI / 2, 0, 0), 18)
-		if ci == 5:
-			for hx in [-0.44, 0.44]:
-				var tl := _pmat(Color(0.80, 0.16, 0.14), 0.3)
-				tl.emission_enabled = true
-				tl.emission = Color(0.85, 0.14, 0.12)
-				tl.emission_energy_multiplier = 1.0
-				cylm(car, Vector3(hx, 0.62, 1.14), 0.09, 0.09, 0.06, tl, Vector3(PI / 2, 0, 0), 16)
-		# coupler
-		boxm(car, Vector3(0, 0.34, 1.22), Vector3(0.22, 0.14, 0.28), MATS["steel_dark"])
-		# floor + bench seat with divider and headrests
-		boxm(car, Vector3(0, 0.72, 0), Vector3(1.34, 0.06, 1.9), MATS["wood_dark"])
-		boxm(car, Vector3(0, 0.78, 0.32), Vector3(1.28, 0.13, 0.56), MATS["leather"])
-		var back := boxm(car, Vector3(0, 1.02, 0.62), Vector3(1.28, 0.46, 0.13), MATS["leather"])
-		back.rotation.x = 0.10
-		boxm(car, Vector3(0, 0.92, 0.30), Vector3(0.07, 0.34, 0.5), MATS["leather"])
-		for hx in SEAT_X:
-			boxm(car, Vector3(hx, 1.30, 0.66), Vector3(0.44, 0.20, 0.10), MATS["leather"])
-		# bogies: frame, axles, flanged wheels
-		for bz in [-0.72, 0.72]:
-			boxm(car, Vector3(0, 0.16, bz), Vector3(1.05, 0.18, 0.62), MATS["black"])
-			for wz in [-0.20, 0.20]:
-				cylm(car, Vector3(0, 0.05, bz + wz), 0.045, 0.045, 0.95, MATS["steel_dark"], Vector3(0, 0, PI / 2), 10)
-				for wx in [-0.45, 0.45]:
-					cylm(car, Vector3(wx, 0.05, bz + wz), 0.16, 0.16, 0.07, MATS["steel_dark"], Vector3(0, 0, PI / 2), 20)
-					cylm(car, Vector3(wx * 0.92, 0.05, bz + wz), 0.185, 0.185, 0.03, MATS["steel"], Vector3(0, 0, PI / 2), 20)
+		var body_root := Node3D.new()
+		car.add_child(body_root)
+		car_body_entries.append({"root": body_root, "ci": ci, "slot": slot,
+			"paint": paint})
+		_build_car_body(body_root, ci, slot, paint)
+		_merge_subtree(body_root)
 		# per-seat ratcheting lap bars + indicator lamps.
 		# Pivot shaft low at the front of the seat base (below the seat
 		# front edge, ahead of the rider's shins); arms rise beside the
@@ -5416,7 +5613,7 @@ func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 			cap.radial_segments = 14
 			cap.material = paint
 			pad.mesh = cap
-			pad.position = Vector3(0, 0.40, 0.30)
+			pad.position = Vector3(0, 0.40, 0.46)
 			pad.rotation.z = PI / 2
 			pivot.add_child(pad)
 			var cushion := MeshInstance3D.new()
@@ -5426,18 +5623,18 @@ func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 			ccap.radial_segments = 12
 			ccap.material = MATS["leather"]
 			cushion.mesh = ccap
-			cushion.position = Vector3(0, 0.375, 0.345)
+			cushion.position = Vector3(0, 0.375, 0.505)
 			cushion.rotation.z = PI / 2
 			pivot.add_child(cushion)
 			# grab grips on top of the crossbar
 			for gx in [-0.17, 0.17]:
-				beam(pivot, Vector3(gx - 0.07, 0.475, 0.27), Vector3(gx + 0.07, 0.475, 0.27), 0.026, MATS["steel_dark"])
-				beam(pivot, Vector3(gx - 0.07, 0.43, 0.29), Vector3(gx - 0.07, 0.475, 0.27), 0.02, MATS["steel_dark"])
-				beam(pivot, Vector3(gx + 0.07, 0.43, 0.29), Vector3(gx + 0.07, 0.475, 0.27), 0.02, MATS["steel_dark"])
+				beam(pivot, Vector3(gx - 0.07, 0.475, 0.43), Vector3(gx + 0.07, 0.475, 0.43), 0.026, MATS["steel_dark"])
+				beam(pivot, Vector3(gx - 0.07, 0.43, 0.45), Vector3(gx - 0.07, 0.475, 0.43), 0.02, MATS["steel_dark"])
+				beam(pivot, Vector3(gx + 0.07, 0.43, 0.45), Vector3(gx + 0.07, 0.475, 0.43), 0.02, MATS["steel_dark"])
 			# side arms from the pivot shaft up to the crossbar ends
 			for ax in [-0.33, 0.33]:
-				beam(pivot, Vector3(ax, 0.0, 0.0), Vector3(ax, 0.40, 0.30), 0.04, MATS["steel"])
-				spherem(pivot, Vector3(ax, 0.40, 0.30), 0.055, MATS["steel_dark"])
+				beam(pivot, Vector3(ax, 0.0, 0.0), Vector3(ax, 0.40, 0.46), 0.04, MATS["steel"])
+				spherem(pivot, Vector3(ax, 0.40, 0.46), 0.055, MATS["steel_dark"])
 				# ratchet quadrant: teeth on a disc that turns with the bar
 				cylm(pivot, Vector3(ax * 1.06, 0, 0), 0.105, 0.105, 0.035, MATS["steel_dark"], Vector3(0, 0, PI / 2), 18)
 				for ti in 9:
@@ -5474,7 +5671,7 @@ func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 			# meshes so Web stays under the visible-instance limit
 			_merge_subtree(pivot)
 
-		_merge_subtree(car, car_bar_pivots)
+		_merge_subtree(car, car_bar_pivots + [body_root])
 
 func _joint(parent: Node, pos: Vector3) -> Node3D:
 	var j := Node3D.new()
@@ -5588,10 +5785,101 @@ func _torso(parent: Node, pelvis_y: float, shirt_m: Material, pants_m: Material)
 	parent.add_child(chest)
 	cylm(parent, Vector3(0, pelvis_y + 0.60, 0), 0.105, 0.125, 0.07, shirt_m, Vector3.ZERO, 14)
 
+# -- Microsoft Rocketbox people (MIT, prototype 2026-12-16) --
+const RB_FEMALE := ["Female_Adult_01", "Female_Adult_02", "Female_Adult_03",
+	"Female_Adult_05", "Female_Adult_07", "Female_Adult_08", "Female_Adult_11",
+	"Female_Adult_12", "Female_Adult_13", "Female_Adult_15", "Female_Adult_17"]
+const RB_MALE := ["Male_Adult_01", "Male_Adult_02", "Male_Adult_04",
+	"Male_Adult_05", "Male_Adult_06", "Male_Adult_07", "Male_Adult_08",
+	"Male_Adult_09", "Male_Adult_10", "Male_Adult_11", "Male_Adult_12",
+	"Male_Adult_13", "Male_Adult_14", "Male_Adult_16", "Male_Adult_17",
+	"Male_Adult_18", "Male_Adult_20"]
+var _rb_libs := {}
+
+func _rb_library(sex: String) -> AnimationLibrary:
+	if _rb_libs.has(sex):
+		return _rb_libs[sex]
+	var sc: PackedScene = load("res://assets/rocketbox/anim_" + sex + ".glb")
+	if sc == null:
+		return null
+	var inst := sc.instantiate()
+	var ap := _find_anim(inst)
+	if ap == null:
+		inst.free()
+		return null
+	var lib := AnimationLibrary.new()
+	for pair in [["idle", "idle"], ["walk", "walk"],
+			["sit_chair_idle", "drive"], ["sit_chair_idle", "pedal"],
+			["wave", "wave"], ["talk", "talk"]]:
+		if lib.has_animation(pair[1]) or not ap.has_animation(pair[0]):
+			continue
+		var a: Animation = ap.get_animation(pair[0]).duplicate()
+		a.loop_mode = Animation.LOOP_LINEAR
+		for t in a.get_track_count():
+			var path := String(a.track_get_path(t))
+			# "Bip01/Bip01 Pelvis/Bip01 Spine" -> "Bip01/Skeleton3D:Bip01 Spine"
+			if path.begins_with("Bip01/"):
+				path = "Bip01/Skeleton3D:" + path.get_file()
+			a.track_set_path(t, NodePath(path))
+		lib.add_animation(pair[1], a)
+	inst.free()
+	_rb_libs[sex] = lib
+	return lib
+
+func _make_person_rocketbox(shirt: Color, pants: Color, skin: Color,
+		hair: Color, style: int, hscale: float) -> Dictionary:
+	var is_staff := shirt.is_equal_approx(Color(0.20, 0.58, 0.55)) \
+		or shirt.is_equal_approx(Color(0.22, 0.64, 0.60))
+	var female := (style * 3 + int(shirt.r * 10.0) + int(pants.b * 10.0)) % 2 == 0
+	var sex := "female" if female else "male"
+	var model_name: String
+	if is_staff:
+		model_name = "Security_Female_01" if female else "Security_Male_01"
+	else:
+		var pool: Array = RB_FEMALE if female else RB_MALE
+		model_name = pool[absi(style * 7 + int(shirt.g * 20.0)) % pool.size()]
+	var sc: PackedScene = load("res://assets/rocketbox/" + model_name + ".glb")
+	if sc == null:
+		return {}
+	var root := Node3D.new()
+	root.scale = Vector3.ONE * hscale
+	var stand := Node3D.new()
+	root.add_child(stand)
+	var shadow_mat := _pmat(Color(0.05, 0.07, 0.05, 0.42), 1.0)
+	shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var disc := cylm(stand, Vector3(0.06, 0.02, 0.04), 0.34, 0.34, 0.015,
+		shadow_mat, Vector3.ZERO, 20)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var model: Node3D = sc.instantiate()
+	stand.add_child(model)
+	var ap := AnimationPlayer.new()
+	var lib := _rb_library(sex)
+	if lib:
+		ap.add_animation_library("", lib)
+	model.add_child(ap)
+	var sit := Node3D.new()
+	sit.visible = false
+	root.add_child(sit)
+	var joints := {}
+	for jn in ["sh_l", "el_l", "sh_r", "el_r", "hip_l", "knee_l",
+			"ankle_l", "hip_r", "knee_r", "ankle_r"]:
+		joints[jn] = Node3D.new()
+	if ap.has_animation("idle"):
+		ap.play("idle")
+		ap.seek(randf() * 1.5, true)
+	return {"node": root, "stand": stand, "sit": sit, "joints": joints,
+		"anim": ap, "model": model, "quat": true, "staff": is_staff,
+		"hair_nodes": [], "lod_far": false, "lod_accum": 0.0}
+
 func _make_person(shirt: Color, pants: Color, skin: Color, hair: Color, style: int, hscale: float) -> Dictionary:
 	# Quaternius Universal Base Characters (CC0, adopted 2026-12-16):
 	# guests, staff and the player avatar all use the clothed, ~+11%
 	# prototype body. Procedural rig below is only a load-failure fallback.
+	if char_mode == "rocketbox":
+		var rp := _make_person_rocketbox(shirt, pants, skin, hair, style, hscale)
+		if not rp.is_empty():
+			return rp
 	if char_mode == "quaternius":
 		var qp := _make_person_quat(shirt, pants, skin, hair, style, hscale)
 		if not qp.is_empty():
@@ -6308,7 +6596,7 @@ func _guest_approach_wp(g: Dictionary, slot: int, cx: float) -> Array:
 		if acc + seg > float(g["queue_d"]) + 0.15:
 			wp.append(path[j + 1])
 		acc += seg
-	wp.append(Vector3(cx, PLATFORM_Y, 6.35 + off.z))
+	wp.append(Vector3(cx, PLATFORM_Y, 4.15 + off.z))
 	wp.append(Vector3(cx, PLATFORM_Y, 3.55 + off.z))
 	return wp
 
@@ -6327,7 +6615,10 @@ func _guide_group_to_car(members: Array, slot: int, car_idx: int) -> bool:
 		var cx: float = (CAR_OFFSETS[_seat_car(seat)] if slot == 0 \
 			else CAR_OFFSETS[seat / 2] + off.x)
 		var wp := _guest_approach_wp(g, slot, cx)
-		wp[wp.size() - 1] = Vector3(cx + SEAT_X[seat % 2], PLATFORM_Y, 3.55 + off.z)
+		# single file in front of the gate: first guest at the gate,
+		# second directly behind (never side by side)
+		wp[wp.size() - 1] = Vector3(cx, PLATFORM_Y,
+			(1.80 if seat % 2 == 0 else 2.70) + off.z)
 		g["phase"] = "walk"
 		g["dest"] = "stage"
 		g["wp"] = wp
@@ -6506,6 +6797,13 @@ func _update_queue(delta: float, slot: int) -> void:
 			target = maxf(0.0, path_total - 3.0 - float(row_info.get("row", 0)) * 1.05)
 		else:
 			target = _queue_slot_d(int(row_info.get("row", 0)))
+			# merge rule: while priority guests are waiting, normal
+			# guests who have not passed the merge point hold there
+			if float(g["queue_d"]) < MERGE_QUEUE_D and target > MERGE_QUEUE_D:
+				for g2 in q:
+					if g2["phase"] == "queue" and g2["priority"]:
+						target = MERGE_QUEUE_D - float(row_info.get("row", 0)) * 1.05
+						break
 		var d: float = g["queue_d"]
 		if absf(target - d) > 0.03:
 			var speed := 2.6 if g["priority"] else 1.45
@@ -6953,6 +7251,7 @@ func _buy_prefab(slot: int, lv: int, force := false) -> bool:
 	c_gimmicks[slot] = []
 	c_custom_cost[slot] = 0
 	c_material[slot] = _prefab_material(lv)
+	_refresh_car_bodies(slot)
 	if slot == 0:
 		_build_track_curve()
 		_build_track_mesh()
@@ -7302,6 +7601,7 @@ func _build_stage3() -> void:
 	add_child(build_ghost)
 
 func _apply_stage3() -> void:
+	_refresh_car_bodies()
 	ticket_price = c_price[0]
 	_build_track_curve()
 	_build_track_mesh()
@@ -7370,34 +7670,33 @@ func _build_c2() -> void:
 	_build_track_mesh_into(c2_root, curve2, track2_length, station2_s,
 		lift2_start_s, lift2_top_s, maxi(1, c_lv[1]), off, 1)
 	# fence around the expanded area
-	for seg in [[Vector3(36.5, 0, -41.5), Vector3(75.5, 0, -41.5)],
-			[Vector3(36.5, 0, -41.5), Vector3(36.5, 0, -18.6)],
-			[Vector3(75.5, 0, -41.5), Vector3(75.5, 0, -18.6)]]:
+	for seg in [[Vector3(30.5, 0, -45.5), Vector3(83.5, 0, -45.5)],
+			[Vector3(30.5, 0, -45.5), Vector3(30.5, 0, -18.6)],
+			[Vector3(83.5, 0, -45.5), Vector3(83.5, 0, -18.6)]]:
 		beam(c2_root, seg[0] + Vector3(0, 1.05, 0), seg[1] + Vector3(0, 1.05, 0), 0.05, MATS["wood_dark"])
 		beam(c2_root, seg[0] + Vector3(0, 0.55, 0), seg[1] + Vector3(0, 0.55, 0), 0.04, MATS["wood_dark"])
 	# boarding platform + roof + name sign
-	_platform_slab(c2_root, Vector3(0, 0, 5.4) + off, Vector3(24, 0, 7.6))
-	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.015, 5.4) + off, Vector3(24, 0.03, 7.6), MATS["sandstone"])
-	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.035, 2.35) + off, Vector3(24, 0.012, 0.42), MATS["yellow"])
+	_platform_slab(c2_root, Vector3(0, 0, 5.08) + off, Vector3(24, 0, 8.25))
+	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.015, 5.08) + off, Vector3(24, 0.03, 8.25), MATS["sandstone"])
+	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.035, 1.50) + off, Vector3(24, 0.012, 0.42), MATS["yellow"])
 	var roof := boxm(c2_root, Vector3(0, PLATFORM_Y + 4.42, 5.1) + off, Vector3(25.6, 0.18, 9.2), MATS["thatch"])
 	roof.rotation.x = 0.045
 	boxm(c2_root, Vector3(0, PLATFORM_Y + 4.08, 0.78) + off, Vector3(25.6, 0.62, 0.14), MATS["wood_dark"])
-	for px in [-11.0, -5.5, 0.0, 5.5, 11.0]:
-		boxm(c2_root, Vector3(px, PLATFORM_Y + 2.05, 8.55) + off, Vector3(0.24, 4.1, 0.24), MATS["support"])
+	for px in [-12.35, -6.0, 0.0, 6.0, 12.35]:
+		boxm(c2_root, Vector3(px, PLATFORM_Y + 2.05, 8.85) + off, Vector3(0.17, 4.1, 0.17), MATS["support"])
 	_sign_board(c2_root, Vector3(0, PLATFORM_Y + 4.62, 9.55) + off, 10.2, 1.42)
 	_register_name_sign(1, c2_root, Vector3(0, PLATFORM_Y + 4.62, 9.66) + off, 1.00, 0.0)
 	_sign_glow(Vector3(0, PLATFORM_Y + 4.4, 12.2) + off, 0.6, 9.0)
 	# alighting platform across the track
-	_platform_slab(c2_root, Vector3(0, 0, -3.1) + off, Vector3(25.6, 0, 3.0))
-	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.015, -3.1) + off, Vector3(25.6, 0.03, 3.0), MATS["wood"])
+	_platform_slab(c2_root, Vector3(0, 0, -2.78) + off, Vector3(25.6, 0, 3.65))
+	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.015, -2.78) + off, Vector3(25.6, 0.03, 3.65), MATS["wood"])
 	var canopy := boxm(c2_root, Vector3(0, PLATFORM_Y + 3.95, -3.15) + off, Vector3(25.2, 0.12, 3.7), MATS["canvas"])
 	canopy.rotation.x = -0.05
-	for px2 in [-11.0, -5.5, 0.0, 5.5, 11.0]:
-		boxm(c2_root, Vector3(px2, PLATFORM_Y + 1.85, -4.35) + off, Vector3(0.22, 3.7, 0.22), MATS["wood_dark"])
+	for px2 in [-12.35, -6.0, 0.0, 6.0, 12.35]:
+		boxm(c2_root, Vector3(px2, PLATFORM_Y + 1.85, -4.45) + off, Vector3(0.17, 3.7, 0.17), MATS["wood_dark"])
 	_sign_board(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.42) + off, 3.1, 1.0)
 	_sign_text(c2_root, Vector3(0, PLATFORM_Y + 2.62, -4.32) + off, "降り場", "ALIGHTING", 0.72, 0.0, null, "c2", 2.8, 0.82)
-	var ramp := boxm(c2_root, Vector3(-16.3, PLATFORM_Y * 0.5, -3.1) + off, Vector3(7.2, 0.13, 1.6), MATS["wood"])
-	ramp.rotation.z = 0.33
+	_stairs(c2_root, Vector3(19.9, 0, -3.1) + off, Vector3(12.7, PLATFORM_Y, -3.1) + off, 1.3)
 	# air gates for the four cars in use (both sides) + fence runs
 	for side in [1.0, -1.0]:
 		var z: float = GATE_Z * side + off.z
@@ -7447,7 +7746,7 @@ func _build_c2() -> void:
 	_sign_glow(Vector3(10.5, 3.9, 20.6) + off, 0.6, 7.0)
 	_lantern_post(Vector3(8.9, 0, 18.8) + off, 2.7, c2_root)
 	_lantern_post(Vector3(12.1, 0, 18.8) + off, 2.7, c2_root)
-	var wb := Vector3(12.6, 0, 17.6) + off
+	var wb := Vector3(14.6, 0, 19.6) + off
 	cylm(c2_root, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["wood_dark"])
 	_sign_board(c2_root, wb + Vector3(0, 2.02, 0), 1.45, 1.12)
 	_sign_text(c2_root, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30, 0.0, null, "c2", 1.2, 0.42)
@@ -7457,8 +7756,7 @@ func _build_c2() -> void:
 	_barrel_at(c2_root, Vector3(0.8, 0, 14.45) + off)
 	_lantern_post(Vector3(-9.7, 0, 14.45) + off, 2.4, c2_root)
 	_lantern_post(Vector3(9.7, 0, 12.55) + off, 2.4, c2_root)
-	var ramp2 := boxm(c2_root, Vector3(-11.0, 0.42, 9.25) + off, Vector3(2.3, 0.13, 2.9), MATS["wood"])
-	ramp2.rotation.x = 0.33
+	_stairs(c2_root, Vector3(-11.0, 0, 15.3) + off, Vector3(-11.0, PLATFORM_Y, 8.3) + off, 1.4)
 	_queue_rail(Vector3(-9.8, PLATFORM_Y, 9.05) + off, Vector3(11.9, PLATFORM_Y, 9.05) + off, c2_root)
 	_build_fastpass_lane(c2_root, off)
 	# exit shop (one per coaster, on the way out)
@@ -7546,8 +7844,8 @@ func _c2_start_board() -> void:
 		var wp := _guest_approach_wp(p, 1, cx)
 		p["phase"] = "walk"
 		p["dest"] = "seat"
-		wp.append(Vector3(cx, PLATFORM_Y, 2.45 + C2_OFFSET.z))
-		wp.append(Vector3(_c2_seat_x(seat), PLATFORM_Y, 1.85 + C2_OFFSET.z))
+		wp.append(Vector3(_c2_seat_x(seat), PLATFORM_Y, 1.55 + C2_OFFSET.z))
+		wp.append(Vector3(_c2_seat_x(seat), PLATFORM_Y, 0.98 + C2_OFFSET.z))
 		p["wp"] = wp
 	_update_wait2_sign()
 
@@ -7566,7 +7864,7 @@ func _c2_start_alight() -> void:
 		p["node"].reparent(self)
 		p["stand"].visible = true
 		p["sit"].visible = false
-		p["node"].global_position = Vector3(_c2_seat_x(int(p["seat"])), PLATFORM_Y, -1.85 + C2_OFFSET.z)
+		p["node"].global_position = Vector3(_c2_seat_x(int(p["seat"])), PLATFORM_Y, -0.98 + C2_OFFSET.z)
 		p["node"].rotation = Vector3(0, PI, 0)
 		p["phase"] = "walk"
 		p["dest"] = _after_dest(p)
@@ -8021,8 +8319,8 @@ const EDITOR_PARTS := [
 ]
 
 func _editor_parts_to_pts(parts: Array) -> Dictionary:
-	var pos := Vector3(15.6, 3.42, -3.0)
-	var dir := Vector2(-0.15, -0.99).normalized()
+	var pos := Vector3(24.0, 3.3, -1.2)
+	var dir := Vector2(0.25, -0.97).normalized()
 	var pts: Array = [pos]
 	var gimmicks: Array = []
 	for part_v in parts:
@@ -8040,11 +8338,12 @@ func _editor_parts_to_pts(parts: Array) -> Dictionary:
 				pos += Vector3(dir.x, 0, dir.y) * 6.0
 				pts.append(pos)
 			"curve_l", "curve_r":
-				var turn := deg_to_rad(48.0) * (-1.0 if part == "curve_l" else 1.0)
+				# long, gentle curves: short ones spiked past 6.5G at speed
+				var turn := deg_to_rad(44.0) * (-1.0 if part == "curve_l" else 1.0)
 				var mid_dir := dir.rotated(turn * 0.5)
-				pts.append(pos + Vector3(mid_dir.x, 0, mid_dir.y) * 3.6)
+				pts.append(pos + Vector3(mid_dir.x, 0, mid_dir.y) * 5.2)
 				dir = dir.rotated(turn)
-				pos = pts[pts.size() - 1] + Vector3(dir.x, 0, dir.y) * 4.2
+				pos = pts[pts.size() - 1] + Vector3(dir.x, 0, dir.y) * 6.0
 				pts.append(pos)
 			"bank":
 				var turn2 := deg_to_rad(-40.0)
@@ -8082,14 +8381,15 @@ func _editor_parts_to_pts(parts: Array) -> Dictionary:
 		pos.z = clampf(pos.z, -31.0, -2.8)
 		pos.y = clampf(pos.y, 3.2, 20.0)
 		pts[pts.size() - 1] = pos
-	# return blend into the station entrance (via a north waypoint if
-	# the last part ended too close to the station straight)
-	var ret := Vector3(-15.5, 3.3, -3.0)
+	# return blend via the level west throat (same as prefab courses):
+	# level out at (-25,-7) then straight east into the station
+	var ret := Vector3(-25.0, 3.32, -7.0)
 	if pos.z > -6.0:
 		pos = Vector3(clampf(pos.x, -20.0, 20.0), pos.y, -6.5)
 		pts.append(pos)
 	for i in range(1, 4):
 		pts.append(pos.lerp(ret, float(i) / 3.0))
+	pts.append(Vector3(-21.5, 3.3, 0))
 	return {"pts": pts, "gimmicks": gimmicks}
 
 func _editor_apply_parts() -> void:
@@ -12307,14 +12607,13 @@ func _exit_waypoints(p: Dictionary) -> Array:
 	var off := C2_OFFSET if slot == 1 else Vector3.ZERO
 	var cx: float = CAR_OFFSETS[_seat_car(seat)] if slot == 0 else CAR_OFFSETS[seat / 2]
 	var wp: Array = [Vector3(cx, PLATFORM_Y, -2.45) + off, Vector3(cx, PLATFORM_Y, -3.80) + off,
-		Vector3(-10.8, PLATFORM_Y, -3.95) + off, Vector3(-12.9, PLATFORM_Y, -3.4) + off,
-		Vector3(-16.3, 1.6, -3.4) + off, Vector3(-19.4, 0.0, -3.4) + off,
-		Vector3(-18.6, 0.0, 0.5) + off, Vector3(-15.6, 0.0, 6.0) + off,
-		Vector3(-15.6, 0.0, 11.5) + off, Vector3(-13.9, 0.0, 13.4) + off]
+		Vector3(10.8, PLATFORM_Y, -3.95) + off, Vector3(12.9, PLATFORM_Y, -3.4) + off,
+		Vector3(16.3, 1.6, -3.4) + off, Vector3(19.4, 0.0, -3.4) + off,
+		Vector3(20.8, 0.0, 0.5) + off, Vector3(20.8, 0.0, 11.5) + off,
+		Vector3(20.8, 0.0, 19.2) + off]
 	if p.get("shop_stop", false):
 		wp.append(Vector3(-13.15, 0.0, 15.8) + off)
-	wp.append(Vector3(-12.8, 0.0, 16.6) + off)
-	wp.append(Vector3(-12.8, 0.0, 19.2) + off)
+		wp.append(Vector3(-12.8, 0.0, 19.2) + off)
 	match str(p.get("after_plan", "leave")):
 		"reride", "other":
 			wp.append_array(_promenade_route(wp[wp.size() - 1], slot,
@@ -12359,7 +12658,7 @@ func _open_gate() -> void:
 			p["node"].reparent(self)
 			p["stand"].visible = true
 			p["sit"].visible = false
-			p["node"].global_position = Vector3(sx, PLATFORM_Y, -1.85)
+			p["node"].global_position = Vector3(sx, PLATFORM_Y, -0.98)  # out the far notch
 			p["node"].rotation = Vector3(0, PI, 0)
 			p["phase"] = "walk"
 			p["dest"] = _after_dest(p)
@@ -12404,8 +12703,8 @@ func _open_gate() -> void:
 		var wp := _guest_approach_wp(p, 0, cx)
 		p["phase"] = "walk"
 		p["dest"] = "seat"
-		wp.append(Vector3(cx, PLATFORM_Y, 2.45))
-		wp.append(Vector3(sx, PLATFORM_Y, 1.85))
+		wp.append(Vector3(sx, PLATFORM_Y, 1.55))
+		wp.append(Vector3(sx, PLATFORM_Y, 0.98))  # through gate + car notch
 		p["wp"] = wp
 	_update_wait_sign()
 
@@ -12637,10 +12936,10 @@ func _seat_passenger(p: Dictionary) -> void:
 	var ci := _seat_car(seat)
 	var si := seat % 2
 	p["node"].reparent(c2_cars[ci] if int(p.get("coaster", 0)) == 1 else (train2_cars[ci] if int(p.get("train", 1)) == 2 else cars[ci]))
-	p["node"].position = Vector3(SEAT_X[si], 0.78, 0.28)
+	p["node"].position = Vector3(SEAT_X[si], 0.68, 0.44)
 	p["node"].rotation = Vector3.ZERO
-	p["stand"].position.y = -0.075 if p.get("quat", false) else -0.12
-	p["stand"].rotation.y = 0.0
+	p["stand"].position.y = -0.34 if p.get("quat", false) else -0.12
+	p["stand"].rotation.y = PI
 	p["stand"].visible = true
 	p["sit"].visible = false
 	_play_person(p, "drive")
@@ -13101,18 +13400,19 @@ func _ground_height(pos: Vector3) -> float:
 		offsets.append(C2_OFFSET)
 	for off in offsets:
 		var q: Vector3 = pos - off
-		if absf(q.x) <= 12.0 and q.z >= 1.6 and q.z <= 9.2:
+		if absf(q.x) <= 12.0 and q.z >= 0.95 and q.z <= 9.2:
 			h = maxf(h, PLATFORM_Y)  # boarding platform
-		if absf(q.x) <= 12.8 and q.z >= -4.6 and q.z <= -1.6:
+		if absf(q.x) <= 12.8 and q.z >= -4.6 and q.z <= -0.95:
 			h = maxf(h, PLATFORM_Y)  # alighting platform
+		# stair walk height = tread top underfoot: tread i (0-based from
+		# the bottom) tops out at PLATFORM_Y*(i+1)/20, so the highest
+		# tread is exactly PLATFORM_Y (3.2m) with no step onto the floor
 		if q.x >= -12.15 and q.x <= -9.85 and q.z >= 8.3 and q.z <= 15.3:
-			h = maxf(h, PLATFORM_Y * clampf((15.3 - q.z) / 7.0, 0.0, 1.0))  # queue ramp
-		if q.x >= 11.6 and q.x <= 13.6 and q.z >= 6.35 and q.z <= 10.6:
-			h = maxf(h, PLATFORM_Y * clampf((10.6 - q.z) / 4.25, 0.0, 1.0))  # fast-pass ramp
+			h = maxf(h, PLATFORM_Y * ceilf(clampf((15.3 - q.z) / 7.0, 0.0, 1.0) * 20.0) / 20.0)  # queue stairs
 		if q.z >= 6.5 and q.z <= 8.7 and absf(q.x) >= 12.0 and absf(q.x) <= 19.3:
-			h = maxf(h, PLATFORM_Y * clampf((19.3 - absf(q.x)) / 7.3, 0.0, 1.0))  # end ramps
-		if q.x >= -19.9 and q.x <= -12.7 and q.z >= -4.2 and q.z <= -2.6:
-			h = maxf(h, PLATFORM_Y * clampf((q.x + 19.9) / 7.2, 0.0, 1.0))  # exit ramp
+			h = maxf(h, PLATFORM_Y * ceilf(clampf((19.3 - absf(q.x)) / 7.3, 0.0, 1.0) * 20.0) / 20.0)  # end stairs
+		if q.x >= 12.7 and q.x <= 19.9 and q.z >= -4.2 and q.z <= -2.6:
+			h = maxf(h, PLATFORM_Y * ceilf(clampf((19.9 - q.x) / 7.2, 0.0, 1.0) * 20.0) / 20.0)  # exit stairs (east)
 	return h
 
 func _walk_blocked(pos: Vector3) -> bool:
@@ -14656,6 +14956,70 @@ func _setup_shot(n: int) -> void:
 			_snap_queue_to_rows(0)
 			camera.global_position = Vector3(16.5, 6.0, 24.0)
 			camera.look_at(Vector3(-2.0, 1.4, 6.0))
+		91:
+			# 2026-12-17 batch: single-file gate lanes, gates only at cars
+			_spawn_burst(8, true)
+			_auto_guide_batch(0)
+			state = State.WAIT_GATE
+			for g in _staged_guests(0):
+				for wp in g["wp"]:
+					g["node"].global_position = wp
+				g["node"].rotation = Vector3(0, PI, 0)
+				_pose_neutral(g)
+			camera.global_position = Vector3(-7.5, PLATFORM_Y + 2.8, 8.6)
+			camera.look_at(Vector3(2.0, PLATFORM_Y + 0.6, 1.6))
+			_show_message("ゲート前は縦並び・通路はゲート前だけ・車両のない位置にゲートなし")
+			message_timer = 99.0
+		92:
+			# 2026-12-17 batch: Lv1 trolley notch flush with platform
+			_setup_seated(true)
+			state = State.READY
+			camera.global_position = Vector3(5.6, PLATFORM_Y + 1.7, 3.8)
+			camera.look_at(Vector3(3.1, PLATFORM_Y + 0.55, 0.3))
+			_show_message("Lv1トロッコ：両側くぼみ・下端はホーム床と段差なし")
+			message_timer = 99.0
+		93:
+			# 2026-12-17 batch: Lv3 photo-style car
+			c_lv[0] = 3
+			_refresh_car_bodies(0)
+			_setup_seated(true)
+			state = State.READY
+			camera.global_position = Vector3(5.6, PLATFORM_Y + 1.7, 3.8)
+			camera.look_at(Vector3(3.1, PLATFORM_Y + 0.55, 0.3))
+			_show_message("Lv3以降：写真風の車両・両側くぼみ")
+			message_timer = 99.0
+		94:
+			# 2026-12-17 batch: stair top / entrance columns
+			_spawn_burst(10, true)
+			state = State.WAIT_GATE
+			_snap_queue_to_rows(0)
+			camera.global_position = Vector3(-16.5, PLATFORM_Y + 2.6, 15.5)
+			camera.look_at(Vector3(-10.2, PLATFORM_Y + 0.6, 7.8))
+			_show_message("階段最高段=ホーム高さ・入口の柱を端へ移動")
+			message_timer = 99.0
+		95:
+			# 2026-12-17 batch: east exit clear, level throat then climb
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(30.0, 12.0, 16.0)
+			camera.look_at(Vector3(13.0, 2.2, -3.0))
+			_show_message("発車後東へ水平に進んでから曲がって登る・出口を塞がない")
+			message_timer = 99.0
+		96:
+			# 2026-12-17 batch: extra cars bring their gates + lanes
+			up_extra_car = true
+			_apply_upgrades_visual()
+			_spawn_burst(12, true)
+			_auto_guide_batch(0)
+			state = State.WAIT_GATE
+			for g in _staged_guests(0):
+				for wp in g["wp"]:
+					g["node"].global_position = wp
+				g["node"].rotation = Vector3(0, PI, 0)
+				_pose_neutral(g)
+			camera.global_position = Vector3(-8.5, PLATFORM_Y + 3.0, 9.0)
+			camera.look_at(Vector3(2.5, PLATFORM_Y + 0.6, 1.6))
+			_show_message("増結するとゲートと通路も増える（6両）")
+			message_timer = 99.0
 		63:
 			# opening hours with no always-on status bar (objective only)
 			_spawn_burst(18, true)
@@ -15862,28 +16226,29 @@ func _run_autotest(delta: float) -> void:
 					g["node"].visible = false
 				queue.clear()
 				print("[autotest] batch4 queue two-abreast rows ok (3=2+1, priority separate)")
-				# Quaternius people: skeleton, hair merged, clips, winter outfit
-				if char_mode != "quaternius":
-					_autotest_fail("char_mode not quaternius")
+				# People: Rocketbox (current) or Quaternius skeleton/clips
+				if char_mode != "rocketbox" and char_mode != "quaternius":
+					_autotest_fail("char_mode unknown " + char_mode)
 					return
 				_spawn_guest(true, 9301, 0, 240.0, 0)
 				var qg: Dictionary = queue[queue.size() - 1]
-				if not qg.get("quat", false) or qg.get("hair_nodes", []).is_empty() \
-						or not qg["anim"].has_animation("walk") \
-						or not qg["anim"].has_animation("drive") \
-						or not qg["anim"].has_animation("pedal"):
+				if not qg["anim"].has_animation("walk") \
+						or (char_mode == "quaternius" and (not qg.get("quat", false)
+							or qg.get("hair_nodes", []).is_empty()
+							or not qg["anim"].has_animation("drive")
+							or not qg["anim"].has_animation("pedal"))):
 					_autotest_fail("quaternius guest incomplete quat=%s hair=%d" % [
 						str(qg.get("quat", false)), qg.get("hair_nodes", []).size()])
 					return
 				forced_season = "winter"
 				_apply_person_season(qg)
-				if not qg["season_outfits"][0]["winter"].visible:
+				if char_mode == "quaternius" and not qg["season_outfits"][0]["winter"].visible:
 					_autotest_fail("winter outfit not visible on quaternius guest")
 					return
 				forced_season = ""
 				qg["node"].visible = false
 				queue.clear()
-				print("[autotest] quaternius guest ok (hair merged, clips, winter outfit)")
+				print("[autotest] guest ok mode=" + char_mode + " (clips)")
 				# editor: parts mode + steel + loop/corkscrew, real test, apply
 				c_lv[0] = 3
 				custom_active = false
