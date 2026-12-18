@@ -1,0 +1,16 @@
+Created using Plaster 001, Concrete 034 and Concrete 048 from ambientCG.com, licensed
+under the Creative Commons CC0 1.0 Universal License.
+
+Source pages:
+- https://ambientcg.com/a/Plaster001
+- https://ambientcg.com/a/Concrete034
+- https://ambientcg.com/a/Concrete048
+
+License (https://docs.ambientcg.com/license/, checked 2026-12-17):
+"All ambientCG assets are provided under the Creative Commons CC0 1.0
+Universal License. ... You can copy, modify, distribute and perform
+the assets, even for commercial purposes, all without asking
+permission. You can include the raw files in your project, for
+example a video game. You don't need to give credit..."
+
+Full CC0 1.0 legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode

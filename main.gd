@@ -112,18 +112,17 @@ func _play_person(p: Dictionary, anim: String, speed := 1.0) -> void:
 		if ap_same:
 			ap_same.speed_scale = speed
 		return
-	# skinning is the big cost: idle (standing) people and far people
-	# advance their AnimationPlayer manually at ~10Hz (see _process);
-	# only near, moving people run at full rate
-	var ap_mode: AnimationPlayer = p.get("anim")
-	if ap_mode:
-		ap_mode.callback_mode_process = \
-			AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL \
-			if anim == "idle" or p.get("lod_far", false) \
-			else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
 	p["cur_anim"] = anim
 	p["cur_anim_season"] = _season()
 	var ap: AnimationPlayer = p.get("anim")
+	if ap:
+		# skinning LOD (commit 507f872): idle people and far-LOD
+		# people advance manually at ~10Hz in _process; everyone
+		# else (walking / seated / pedalling near the camera)
+		# keeps the normal per-frame process callback
+		ap.callback_mode_process = AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL \
+			if (anim == "idle" or p.get("lod_far", false)) \
+			else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
 	if ap and ap.has_animation(anim):
 		if ap.current_animation != anim:
 			ap.play(anim, 0.18)
@@ -1306,8 +1305,18 @@ var merge_override := 0  # developer override: 1 force merge, -1 force no merge
 var pc_detail_root: Node3D
 var _detail_meshes := {}
 var _detail_shadow_mat: StandardMaterial3D
-var sky_mat: ProceduralSkyMaterial
-var cloud_mat: StandardMaterial3D
+var sky_mat: ShaderMaterial
+var horizon_mat: ShaderMaterial  # batch 66 far ring + tree lines
+var grass_blade_mat: ShaderMaterial  # batch 70 near grass blades
+var grass_blade_node: MultiMeshInstance3D
+var leaf_litter_mat: ShaderMaterial  # batch 71 fallen leaves
+var tree_base_mat: ShaderMaterial  # batch 72 mulch rings at tree bases
+var tree_base_spots: Array = []  # [pos, radius] filled by tree builders
+var prop_base_mat: ShaderMaterial  # batch 73 hedge/bench/lantern bases
+var prop_base_spots: Array = []  # [pos, scale, rot_y, mode] by builders
+var c2_post_base_spots: Array = []  # batch 77, rebuilt with coaster 2
+var cloud_mats: Array = []  # per-puff cloud ShaderMaterials
+var _cloud_shader: Shader
 var daylight_t := -1.0  # last applied day fraction (skip redundant updates)
 var forced_day_t := -1.0  # --day-t= developer override for screenshots
 var rain_mm: MultiMesh
@@ -1340,6 +1349,8 @@ const PERSONALITIES := {
 var snow_mm: MultiMesh
 var snow_node: MultiMeshInstance3D
 var snow_ground_root: Node3D
+var snow_cover_mat: Material  # ground patches + roof strips (batch 44)
+var snow_flake_mat: StandardMaterial3D  # falling snow, daylight-tinted
 var dynamic_signs: Array = []  # {parent,pos,height,rot,ja,en,node,material}
 var panel_sign_labels: Array = []  # {label,ja,en}
 var review_overlay_enabled := true
@@ -1420,6 +1431,7 @@ var panel_display: Label3D
 var shot_mode := 0
 var shot_out := ""
 var shot_frames := 0
+var _proof_anim_start := {}  # shot184: idle guest/staff anim positions at setup
 var autotest := false
 var autotest_timer := 0.0
 var autotest_step := 0
@@ -1805,8 +1817,66 @@ uniform float blend_strength = 0.68;
 uniform float alpha = 1.0;
 uniform vec4 season_color : source_color = vec4(1.0);
 uniform float season_mix = 0.0;
+// winter snow cover (batch 45): the same drift / blue-hollow /
+// trampled-lane / crystal-glint field as the snow patches
+// (SNOW_SHADER, same world coordinates so the two align), laid
+// over the grass with wind-scoured patches where dormant grass
+// still shows through. snow_amount is 0 outside winter, so the
+// other seasons are untouched; sun_dir / sparkle / shade follow
+// the day cycle and weather in _update_daylight.
+uniform float snow_amount = 0.0;
+// paths (batch 46): dirt / gravel / cobble / paving take a thinner
+// cover than grass (snow_cover_scale), with extra snow held in the
+// joints and crevices where the AO map runs dark (snow_joint), and
+// the uncovered surface reads frozen-damp instead of summer-brown
+// (snow_uncovered_tint). Grass keeps the batch-45 defaults.
+uniform float snow_cover_scale = 1.0;
+uniform float snow_cover_bias = 0.0;
+uniform float snow_joint = 0.0;
+uniform vec3 snow_uncovered_tint : source_color = vec3(0.88, 0.86, 0.60);
+uniform float snow_uncovered_mix = 0.55;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+// distance haze (batch 66): the ground plane's far edge used to
+// end in a hard straight line against the sky (depth fog barely
+// touches this shader), so the surface itself melts into the
+// horizon haze colour with camera distance, warm toward the
+// sun's azimuth at sunset like the sky shader's band
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 70.0;
+uniform float haze_end = 240.0;
 varying vec3 wpos;
 varying vec3 wnormal;
+float g_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float g_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(g_hash12(i), g_hash12(i + vec2(1, 0)), f.x),
+			mix(g_hash12(i + vec2(0, 1)), g_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float g_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * g_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float g_snow_height(vec2 p) {
+	return g_fbm(p * 0.55) * 0.75 + g_vnoise(p * 5.5 + 13.1) * 0.25;
+}
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
@@ -1829,6 +1899,72 @@ void fragment() {
 	// cover and autumn as dry grass instead of tinted green
 	float lum = dot(alb, vec3(0.299, 0.587, 0.114));
 	alb = mix(alb, season_color.rgb * (0.35 + lum * 1.4), season_mix);
+	// winter: lay the snow field over the (already snow-tinted)
+	// grass. Coverage follows the drift noise, so hollows and
+	// lee sides bury deep while wind-scoured rises keep pale
+	// dormant grass poking through; trampled lanes and footprint
+	// ovals use the snow patches' own world-space pattern.
+	float snow_cover = 0.0;
+	float snow_crust = 0.0;
+	float snow_foot = 0.0;
+	vec3 snow_dn = vec3(0.0, 1.0, 0.0);
+	float snow_top = smoothstep(0.30, 0.78, wnormal.y);
+	if (snow_amount > 0.001) {
+		vec2 sp = wpos.xz;
+		float drift = g_fbm(sp * 0.55);
+		float grain = g_vnoise(sp * 22.0 + 4.7);
+		float trample = g_fbm(vec2(sp.x * 0.38, sp.y * 1.35) + 7.7);
+		float packed = smoothstep(0.56, 0.80, trample);
+		float row = floor(sp.y / 0.62);
+		float fx = sp.x + mod(row, 2.0) * 0.17;
+		vec2 fcell = vec2(floor(fx / 0.34), row);
+		vec2 flocal = vec2(fract(fx / 0.34) - 0.5,
+				fract(sp.y / 0.62) - 0.5);
+		float fell = length(flocal * vec2(1.9, 1.0));
+		snow_foot = (1.0 - smoothstep(0.16, 0.30, fell))
+				* step(0.42, g_hash12(fcell * 1.37 + 3.1))
+				* (0.25 + 0.75 * packed);
+		float e = 0.07;
+		float h0 = g_snow_height(sp);
+		float hx = g_snow_height(sp + vec2(e, 0.0));
+		float hz = g_snow_height(sp + vec2(0.0, e));
+		snow_dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 snow_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n);
+		snow_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		snow_alb = mix(snow_alb, shade_tint * 0.50, hollow * 0.45);
+		snow_alb = mix(snow_alb, vec3(0.32, 0.39, 0.52), packed * 0.50);
+		snow_alb = mix(snow_alb, shade_tint * 0.44, snow_foot * 0.55);
+		snow_crust = smoothstep(0.58, 0.82, g_fbm(sp * 0.9 + 31.0));
+		// coverage: deep in the drifts, scoured thin on the rises
+		// (macro2 breaks the field into park-scale patches); the
+		// grass texture luminance still freckles through thin snow
+		float cover_field = drift * 0.72 + macro2 * 0.38
+				+ (lum - 0.35) * 0.18 + snow_cover_bias;
+		// joints / crevices (dark AO, dark mortar) hold snow even
+		// where the walked surface is swept thin; trampled lanes
+		// wear through on paths, footprint hollows keep theirs
+		float ao_v = mix(texture(ao_tex, uv).r,
+				texture(ao_tex, uv2).r, b);
+		float joint = max(smoothstep(0.72, 0.30, ao_v),
+				smoothstep(0.34, 0.16, lum) * 0.8);
+		float joint_snow = joint * snow_joint
+				* (0.45 + 0.55 * drift_n);
+		snow_cover = snow_amount * snow_top * clamp(
+				smoothstep(0.30, 0.58, cover_field)
+				* snow_cover_scale + joint_snow
+				+ snow_foot * 0.30 * snow_joint, 0.0, 1.0);
+		snow_cover *= 1.0 - packed * 0.30 * snow_joint;
+		// uncovered grass reads dormant straw-green, not mint;
+		// uncovered paths read frozen-damp (per-material tint)
+		alb = mix(alb, alb * snow_uncovered_tint,
+				snow_amount * (1.0 - snow_cover)
+				* snow_uncovered_mix);
+		alb = mix(alb, snow_alb, snow_cover * 0.94);
+	}
 	ALBEDO = alb * COLOR.rgb;
 	ALPHA = alpha * COLOR.a;
 	vec3 n1 = texture(normal_tex, uv).rgb * 2.0 - 1.0;
@@ -1836,12 +1972,64 @@ void fragment() {
 	n2.xy = rot * n2.xy;
 	vec3 n = normalize(mix(n1, n2, b));
 	NORMAL_MAP = n * 0.5 + 0.5;
-	NORMAL_MAP_DEPTH = normal_strength * clamp(wnormal.y, 0.0, 1.0);
+	NORMAL_MAP_DEPTH = normal_strength * clamp(wnormal.y, 0.0, 1.0)
+			* (1.0 - snow_cover * 0.85);
 	ROUGHNESS = clamp(mix(texture(roughness_tex, uv).r,
 			texture(roughness_tex, uv2).r, b) * rough_mul, 0.05, 1.0);
 	AO = mix(texture(ao_tex, uv).r, texture(ao_tex, uv2).r, b);
 	AO_LIGHT_AFFECT = 0.55;
 	SPECULAR = 0.32;
+	if (snow_amount > 0.001 && snow_joint > 0.001) {
+		// swept path surface stays frozen-damp: slight sheen
+		// where the snow has worn off the stone
+		float damp = snow_joint * (1.0 - snow_cover) * snow_top;
+		ROUGHNESS = mix(ROUGHNESS, ROUGHNESS * 0.78, damp * 0.6);
+		SPECULAR = mix(SPECULAR, 0.45, damp * 0.5);
+	}
+	if (snow_cover > 0.001) {
+		// drift normal takes over from the grass normal, icy
+		// crust shines, fresh snow stays matte, and sparse
+		// crystal cells glint toward the sun (batch 44 field)
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * snow_dn),
+				snow_cover * snow_top));
+		ROUGHNESS = mix(ROUGHNESS,
+				mix(0.68, 0.38, snow_crust) + snow_foot * 0.15,
+				snow_cover);
+		SPECULAR = mix(SPECULAR, 0.42, snow_cover);
+		BACKLIGHT = shade_tint * 0.14 * snow_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = g_hash12(cell);
+		vec3 facet = normalize(snow_dn + vec3(
+				g_hash12(cell + 17.0) - 0.5,
+				g_hash12(cell + 29.0) - 0.5,
+				g_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * snow_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+	// distance haze melt (batch 66, see uniforms): emission
+	// carries the haze colour so the far ground matches the
+	// sky's horizon band even when the lit surface is dark
+	float cam_dist = length(wpos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist), 1.35);
+	if (haze_f > 0.001) {
+		vec2 to_frag = wpos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f * 0.92);
+		EMISSION += haze * haze_energy * haze_f * 0.35;
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		NORMAL_MAP_DEPTH *= 1.0 - haze_f;
+	}
 }
 """
 
@@ -1905,6 +2093,19 @@ uniform vec2 uv_offset = vec2(0.0);
 uniform float normal_strength = 0.75;
 uniform float backlight_strength = 0.30;
 uniform float world_uv = 0.0;
+// distance haze (batch 67): aerial perspective matching the
+// ground melt (batch 66) so distant buildings / trees stop
+// floating saturated over the hazed ground; warm toward the
+// sun's azimuth at sunset, driven from _update_daylight
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 60.0;
+uniform float haze_end = 220.0;
+uniform float haze_strength = 1.0;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+
 varying vec3 wpos;
 varying vec3 wnormal;
 void vertex() {
@@ -1942,6 +2143,23 @@ void fragment() {
 	ROUGHNESS = clamp(texture(roughness_tex, uv).r, 0.55, 1.0);
 	SPECULAR = 0.28;
 	BACKLIGHT = alb * backlight_strength;
+	// distance haze melt (batch 67, see uniforms)
+	float cam_dist = length(wpos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist),
+			0.75) * 0.60 * haze_strength;
+	if (haze_f > 0.001) {
+		vec2 to_frag = wpos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f);
+		BACKLIGHT *= 1.0 - haze_f;
+		NORMAL_MAP_DEPTH *= 1.0 - haze_f;
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		EMISSION += haze * haze_energy * haze_f * 0.32;
+	}
 }
 """
 
@@ -1986,6 +2204,216 @@ func _foliage_mat(set_name: String, tint: Color, uv_scale: float,
 		0.42 if geometry_merge_enabled else 0.62)
 	return m
 
+# ---------- palm fronds: pinnate leaflets cut by alpha ----------
+# The old fronds were flat ellipsoid discs. A frond is now one curved
+# ribbon mesh (drooping arc, V-fold across the rachis, slight twist)
+# whose shader cuts real feather slits: leaflets angled toward the
+# tip, pointed, ragged per-leaflet lengths, a bare petiole at the
+# base and a solid rachis. Colour grain reuses the CC0 hedge leaf
+# texture; seasonal uniforms match the foliage shader (evergreen:
+# snow only) so _apply_weather_season drives it unchanged. Gaps
+# close up with distance so far palms do not shimmer. One part per
+# frond replaces two discs + two beams, so merged Web counts drop.
+const PALM_FROND_SHADER := """
+shader_type spatial;
+render_mode cull_disabled;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform vec3 season_color : source_color = vec3(1.0);
+uniform float season_mix = 0.0;
+uniform float normal_strength = 0.5;
+uniform float backlight_strength = 0.5;
+// distance haze (batch 67): aerial perspective matching the
+// ground melt (batch 66) so distant buildings / trees stop
+// floating saturated over the hazed ground; warm toward the
+// sun's azimuth at sunset, driven from _update_daylight
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 60.0;
+uniform float haze_end = 220.0;
+uniform float haze_strength = 1.0;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+
+varying vec3 wpos;
+float hash1(float n) {
+	return fract(sin(n * 127.1) * 43758.5453);
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	float u = UV.x;
+	float dv = UV.y - 0.5;
+	float ad = abs(dv);
+	// leaflet strips angled toward the tip, counted along the rachis
+	float lc = (u - 0.16 * ad) * 26.0;
+	float k = floor(lc);
+	float f = fract(lc);
+	float h = hash1(k + (dv > 0.0 ? 17.0 : 0.0));
+	float h2 = hash1(k * 1.7 + (dv > 0.0 ? 41.0 : 3.0));
+	// frond outline: bare petiole, widest a third out, pointed tip;
+	// per-leaflet length jitter makes the edge ragged, a few broken
+	float prof = pow(sin(3.14159 * clamp((u - 0.02) / 0.98, 0.0, 1.0)), 0.60);
+	float halfw = 0.5 * prof * mix(0.80, 1.0, h);
+	if (h > 0.96) {
+		halfw *= 0.45;
+	}
+	float edge = ad / max(halfw, 0.001);
+	// leaflet width: broad at the rachis, pointed at its own tip
+	float duty = mix(0.74, 0.28, smoothstep(0.35, 1.0, edge));
+	duty *= mix(1.0, 0.72, smoothstep(0.72, 1.0, u));
+	// close the slits with distance (no mipmapped procedural alpha)
+	float far = smoothstep(16.0, 40.0, length(VERTEX));
+	duty = mix(duty, 1.05, far);
+	float aa = fwidth(lc) * 0.8 + 0.015;
+	float leaflet = (1.0 - smoothstep(duty - aa, duty + aa, f))
+		* (1.0 - smoothstep(0.96, 1.0, edge));
+	// rachis: solid tapered centre rib, bare at the petiole
+	float rw = mix(0.020, 0.004, u);
+	float rachis = 1.0 - smoothstep(rw, rw + 0.007, ad);
+	float alpha = max(leaflet, rachis);
+	if (alpha < 0.5) {
+		discard;
+	}
+	vec2 guv = vec2(u * 2.6, UV.y * 1.4) + vec2(0.13, 0.47);
+	vec3 alb = texture(albedo_tex, guv).rgb * tint;
+	// leaflet centre vein lighter, per-leaflet value variation,
+	// shaded base to sunlit, slightly dry tip
+	float vein = 1.0 - abs(clamp(f / max(duty, 0.05), 0.0, 1.0) - 0.5) * 2.0;
+	alb *= mix(0.80, 1.10, vein) * mix(0.86, 1.10, h2);
+	alb *= mix(0.76, 1.08, u);
+	alb = mix(alb, alb * vec3(1.16, 1.04, 0.70),
+		smoothstep(0.80, 1.0, u) * 0.45);
+	alb = mix(alb, vec3(0.40, 0.37, 0.19) * (0.6 + 0.4 * tint),
+		rachis * 0.85);
+	float macro = texture(macro_tex, wpos.xz / 9.0 + wpos.yy / 13.0).r;
+	alb *= mix(0.82, 1.12, macro);
+	float lum = dot(alb, vec3(0.299, 0.587, 0.114));
+	alb = mix(alb, season_color * (0.30 + lum * 1.55), season_mix);
+	ALBEDO = alb * COLOR.rgb;
+	ALPHA = alpha;
+	ALPHA_SCISSOR_THRESHOLD = 0.5;
+	NORMAL_MAP = texture(normal_tex, guv).rgb;
+	NORMAL_MAP_DEPTH = normal_strength;
+	ROUGHNESS = clamp(texture(roughness_tex, guv).r, 0.55, 1.0);
+	SPECULAR = 0.30;
+	BACKLIGHT = alb * backlight_strength;
+	// distance haze melt (batch 67, see uniforms)
+	float cam_dist = length(wpos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist),
+			0.75) * 0.60 * haze_strength;
+	if (haze_f > 0.001) {
+		vec2 to_frag = wpos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f);
+		BACKLIGHT *= 1.0 - haze_f;
+		NORMAL_MAP_DEPTH *= 1.0 - haze_f;
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		EMISSION += haze * haze_energy * haze_f * 0.32;
+	}
+}
+"""
+
+var _palm_frond_shader: Shader
+var _palm_frond_mesh_cache: Mesh
+
+func _palm_frond_mat(tint: Color) -> Material:
+	# PC keeps the 1K maps; Web/Android (merged) and low tier use 512px.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/foliage/hedge"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _palm_frond_shader == null:
+		_palm_frond_shader = Shader.new()
+		_palm_frond_shader.code = PALM_FROND_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _palm_frond_shader
+	m.set_meta("base_tint", tint)
+	m.set_meta("evergreen", true)
+	m.set_shader_parameter("albedo_tex",
+		load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex",
+		load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex",
+		load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("normal_strength",
+		0.34 if geometry_merge_enabled else 0.5)
+	return m
+
+func _palm_frond_mesh() -> Mesh:
+	# unit frond: base at origin, +X out to 1, width Z -0.5..0.5,
+	# drooping arc (tip 0.40 below base), V-fold + slight twist.
+	# Instances scale (length, length, width). Explicit arrays with
+	# vertex colours + tangents + index, like _wood_box_mesh, so the
+	# merged Web build keeps UVs/attributes intact.
+	if _palm_frond_mesh_cache != null:
+		return _palm_frond_mesh_cache
+	var across := [-0.5, -0.28, -0.12, 0.0, 0.12, 0.28, 0.5]
+	var segs := 14
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var colors := PackedColorArray()
+	var tangents := PackedFloat32Array()
+	var idx := PackedInt32Array()
+	for i in segs + 1:
+		var t := float(i) / float(segs)
+		for z_v in across:
+			var z: float = z_v
+			var y := 0.55 * t - 0.95 * t * t \
+				- 0.22 * z * z - 0.10 * absf(z) * t * t \
+				+ 0.10 * z * t
+			var dydt := 0.55 - 1.9 * t - 0.20 * absf(z) * t + 0.10 * z
+			var dydz := -0.44 * z - 0.10 * signf(z) * t * t + 0.10 * t
+			verts.append(Vector3(t, y, z))
+			normals.append(Vector3(-dydt, 1.0, -dydz).normalized())
+			uvs.append(Vector2(t, z + 0.5))
+			colors.append(Color.WHITE)
+			var tang := Vector3(1.0, dydt, 0.0).normalized()
+			tangents.append_array([tang.x, tang.y, tang.z, -1.0])
+	var cols := across.size()
+	for i in segs:
+		for j in cols - 1:
+			var a0 := i * cols + j
+			idx.append_array([a0, a0 + cols, a0 + cols + 1,
+				a0, a0 + cols + 1, a0 + 1])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TANGENT] = tangents
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	_palm_frond_mesh_cache = mesh
+	return _palm_frond_mesh_cache
+
+func _palm_frond(parent: Node, top: Vector3, a: float, length: float,
+		width: float, pitch: float, roll: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = _palm_frond_mesh()
+	# surface override (not material_override): the geometry merger
+	# reads get_surface_override_material, else fronds merge as white
+	mi.set_surface_override_material(0, MATS["foliage_palm"])
+	mi.position = top
+	mi.scale = Vector3(length, length, width)
+	mi.rotation = Vector3(roll, -a, pitch)
+	parent.add_child(mi)
+	return mi
+
 # ---------- bark PBR (ambientCG CC0 Bark 014, see THIRD_PARTY.md) ----------
 # Photographed bark on trunks / palm trunks / logs / fence posts.
 # Cylinder UVs run u around the circumference and v along the axis, so
@@ -2005,11 +2433,65 @@ uniform vec3 tint : source_color = vec3(1.0);
 uniform vec2 uv_scale = vec2(1.0, 3.0);
 uniform vec2 uv_offset = vec2(0.0);
 uniform float normal_strength = 0.9;
+// winter snow (batch 48): thin cap on the top of fence / queue
+// rails and post caps; arch logs and sign posts joined via
+// dedicated variants in batch 51 (snow_strength stays 0 for
+// trunks and the distant wooden coaster, snow_amount 0 outside
+// winter). Same world-space
+// drift / glint field as the ground snow (batches 44-47); sun_dir /
+// sparkle / shade follow the day cycle in _update_daylight.
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.0;
+uniform float snow_top_lo = 0.68;
+uniform float snow_top_hi = 0.95;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+// distance haze (batch 69): aerial perspective matching the
+// ground / facades / leaves / skyline (batches 66-68), warm
+// toward the sunset azimuth. haze_strength 0 = untouched, so
+// near parts never wash out; only distant-attraction materials
+// opt in via _haze_opt_in.
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 60.0;
+uniform float haze_end = 220.0;
+uniform float haze_strength = 0.0;
 varying vec3 wpos;
 varying vec3 lnormal;
+varying vec3 wnormal;
+float b_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float b_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(b_hash12(i), b_hash12(i + vec2(1, 0)), f.x),
+			mix(b_hash12(i + vec2(0, 1)), b_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float b_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * b_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float b_snow_height(vec2 p) {
+	return b_fbm(p * 0.55) * 0.75 + b_vnoise(p * 5.5 + 13.1) * 0.25;
+}
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	lnormal = NORMAL;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 void fragment() {
 	vec2 uv = UV * uv_scale + uv_offset;
@@ -2018,13 +2500,95 @@ void fragment() {
 	alb *= mix(0.82, 1.12, macro);
 	// cut log ends: darken where the face points along the axis
 	alb *= mix(1.0, 0.55, smoothstep(0.75, 0.98, abs(lnormal.y)));
+	float bk_cover = 0.0;
+	float bk_crust = 0.0;
+	float bk_top = smoothstep(snow_top_lo, snow_top_hi, wnormal.y);
+	vec3 bk_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// only the upward strip of a rail / the dome of a post cap
+		// holds snow; bark grooves (dark AO) keep it longest
+		vec2 sp = wpos.xz;
+		float drift = b_fbm(sp * 0.55);
+		float grain = b_vnoise(sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = b_snow_height(sp);
+		float hx = b_snow_height(sp + vec2(e, 0.0));
+		float hz = b_snow_height(sp + vec2(0.0, e));
+		bk_dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 bk_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n);
+		bk_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		bk_alb = mix(bk_alb, shade_tint * 0.50, hollow * 0.45);
+		bk_alb *= 1.16;
+		bk_crust = smoothstep(0.58, 0.82, b_fbm(sp * 0.9 + 31.0));
+		float groove = smoothstep(0.78, 0.38,
+				texture(ao_tex, uv).r) * 0.55;
+		float cap = 0.42 + smoothstep(0.30, 0.62,
+				drift * 0.75 + macro * 0.35) * 0.53;
+		bk_cover = snow_amount * snow_strength * bk_top * clamp(
+				cap + groove * (0.55 + 0.45 * drift_n), 0.0, 1.0);
+		// uncovered bark on top reads frozen-damp, not summer brown
+		alb = mix(alb, alb * vec3(0.74, 0.78, 0.90),
+				snow_amount * bk_top * (1.0 - bk_cover) * 0.50);
+		alb = mix(alb, bk_alb, bk_cover * 0.94);
+	}
 	ALBEDO = alb * COLOR.rgb;
 	NORMAL_MAP = texture(normal_tex, uv).rgb;
-	NORMAL_MAP_DEPTH = normal_strength;
+	NORMAL_MAP_DEPTH = normal_strength * (1.0 - bk_cover * 0.85);
 	ROUGHNESS = clamp(texture(roughness_tex, uv).r, 0.6, 1.0);
 	AO = texture(ao_tex, uv).r;
 	AO_LIGHT_AFFECT = 0.5;
 	SPECULAR = 0.25;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wears off the rail top
+		float damp = bk_top * (1.0 - bk_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.55);
+		SPECULAR = mix(SPECULAR, 0.55, damp * 0.6);
+	}
+	if (bk_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * bk_dn),
+				bk_cover * bk_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, bk_crust),
+				bk_cover);
+		SPECULAR = mix(SPECULAR, 0.42, bk_cover);
+		BACKLIGHT = shade_tint * 0.14 * bk_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = b_hash12(cell);
+		vec3 facet = normalize(bk_dn + vec3(
+				b_hash12(cell + 17.0) - 0.5,
+				b_hash12(cell + 29.0) - 0.5,
+				b_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * bk_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+	// distance haze melt (batch 69, see uniforms)
+	float cam_dist = length(wpos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist),
+			0.75) * 0.60 * haze_strength;
+	if (haze_f > 0.001) {
+		vec2 to_frag = wpos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f);
+		AO = mix(AO, 1.0, haze_f);
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		NORMAL_MAP_DEPTH *= 1.0 - haze_f;
+		BACKLIGHT *= 1.0 - haze_f;
+		EMISSION += haze * haze_energy * haze_f * 0.32;
+	}
 }
 """
 
@@ -2055,6 +2619,854 @@ func _bark_mat(tint: Color, uv_scale: Vector2,
 		0.65 if geometry_merge_enabled else 0.9)
 	return m
 
+func _set_snow_params(mat: Material, strength: float, mode: float,
+		top_lo: float, top_hi: float, snow_local := 0.0,
+		snow_seed := Vector2.ZERO) -> void:
+	# winter snow cap settings for wood / bark shader materials
+	# (batches 47-48); also sets the cylinder variant wood parts
+	# swap to in beam()/cylm(), so round handrails cap too.
+	# mode < 0 = bark shader (no snow_mode uniform there);
+	# snow_local / snow_seed are wood-only (batch 61 pedals)
+	var targets: Array = [mat]
+	if mat != null and mat.has_meta("cyl_mat"):
+		targets.append(mat.get_meta("cyl_mat"))
+	for t in targets:
+		if t is ShaderMaterial:
+			var sm := t as ShaderMaterial
+			sm.set_shader_parameter("snow_strength", strength)
+			if mode >= 0.0:
+				sm.set_shader_parameter("snow_mode", mode)
+				sm.set_shader_parameter("snow_local", snow_local)
+				sm.set_shader_parameter("snow_seed", snow_seed)
+			sm.set_shader_parameter("snow_top_lo", top_lo)
+			sm.set_shader_parameter("snow_top_hi", top_hi)
+
+# ---------- bamboo / rope PBR (ambientCG CC0 Bamboo 001 B / Rope 001) ----------
+# Bamboo poles sample ONE culm out of the photographed culm wall
+# (groove-to-groove strip at u 0.406..0.453 of Bamboo 001 B), so the
+# nodes and lengthwise fibre run along each pole: cylinder UVs wrap
+# that strip around the pole, box rails use the metre UVs from
+# _wood_box_mesh (U along the rail). Rope wraps the diagonal strand
+# pattern of Rope 001 around the cylinder so the strands read as a
+# helical twist; torus coils take the pattern around the ring.
+# Winter snow (batch 62): only the winch-drum rope wraps carry it
+# (snow_strength 0 elsewhere). The drum turns with the crank, so
+# the snow is glued in model space (snow_local 2 = torus -Z up
+# before merging, 1 = drum-space Y up once merged) and rides
+# around with the wraps instead of swimming; it lodges between
+# the strands (dark AO) with a frozen-damp sheen where the haul
+# cable wears it thin. Sun / sparkle / shade follow the day cycle
+# in _update_daylight via _slope_snow_mats; snow_amount follows
+# the season. Other seasons and rope parts are untouched.
+const BAMBOO_ROPE_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float kind = 0.0;   // 0 bamboo, 1 rope
+uniform float uv_mode = 0.0;  // 0 box/torus, 1 cylinder
+uniform float normal_strength = 0.9;
+uniform float rough_min = 0.45;
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.0;
+uniform float snow_local = 0.0;
+uniform vec2 snow_seed = vec2(0.0);
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+varying vec3 wpos;
+varying vec3 lpos;
+varying vec3 lnormal;
+float br_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float br_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(br_hash12(i), br_hash12(i + vec2(1, 0)), f.x),
+			mix(br_hash12(i + vec2(0, 1)), br_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float br_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * br_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float br_snow_height(vec2 p) {
+	return br_fbm(p * 0.55) * 0.75 + br_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	lpos = VERTEX;
+	lnormal = NORMAL;
+}
+void fragment() {
+	vec2 uv;
+	if (kind < 0.5) {
+		if (uv_mode > 0.5) {
+			// pole: one culm strip wrapped around, nodes along axis
+			uv = vec2(0.406 + UV.x * 0.047, UV.y * 1.15);
+		} else {
+			// box rail: metre UVs, U along the rail (tile = 1.3 m)
+			uv = vec2(0.406 + UV.y / 1.3, UV.x / 1.3);
+		}
+	} else {
+		if (uv_mode > 0.5) {
+			// rope run: diagonal strands become a helical twist
+			uv = vec2(UV.x * 0.30, UV.y * 7.0);
+		} else {
+			// torus coil: strands twist around the ring
+			uv = vec2(UV.x * 10.0, UV.y * 0.30);
+		}
+	}
+	vec3 alb = texture(albedo_tex, uv).rgb * tint;
+	float macro = texture(macro_tex, wpos.xz / 5.0 + wpos.yy / 7.0).r;
+	alb *= mix(0.86, 1.08, macro);
+	if (kind < 0.5) {
+		// dried bamboo: pull the photographed yellow toward tan
+		float lum = dot(alb, vec3(0.299, 0.587, 0.114));
+		alb = mix(alb, vec3(lum) * vec3(1.06, 0.98, 0.80), 0.38);
+	}
+	if (kind < 0.5 && uv_mode > 0.5) {
+		// cut pole ends: pale hollow bamboo
+		alb = mix(alb, vec3(0.80, 0.70, 0.47),
+			smoothstep(0.80, 0.98, abs(lnormal.y)) * 0.85);
+	}
+	float br_cover = 0.0;
+	float br_crust = 0.0;
+	float br_top = 0.0;
+	vec2 br_sp = vec2(0.0);
+	vec3 br_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// drum rope wraps: snow glued in model space rides
+		// around with the drum (batch 62)
+		vec3 br_up = snow_local > 1.5 ? vec3(0.0, 0.0, -1.0)
+				: vec3(0.0, 1.0, 0.0);
+		vec3 br_tan = vec3(1.0, 0.0, 0.0);
+		vec3 br_bit = snow_local > 1.5 ? vec3(0.0, 1.0, 0.0)
+				: vec3(0.0, 0.0, 1.0);
+		br_top = smoothstep(0.02, 0.50, dot(lnormal, br_up));
+		br_sp = vec2(dot(lpos, br_tan), dot(lpos, br_bit)) * 2.6
+				+ snow_seed;
+		float drift = br_fbm(br_sp * 0.55);
+		float grain = br_vnoise(br_sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = br_snow_height(br_sp);
+		float hx = br_snow_height(br_sp + vec2(e, 0.0));
+		float hz = br_snow_height(br_sp + vec2(0.0, e));
+		vec3 br_dn_raw = normalize(vec3(
+				-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		br_dn = normalize((MODEL_MATRIX * vec4(
+				br_tan * br_dn_raw.x + br_up * br_dn_raw.y
+				+ br_bit * br_dn_raw.z, 0.0)).xyz);
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 br_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n) * 1.14;
+		br_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		br_alb = mix(br_alb, shade_tint * 0.50, hollow * 0.45);
+		br_crust = smoothstep(0.58, 0.82,
+				br_fbm(br_sp * 0.9 + 31.0));
+		// snow lodges between the strands (dark AO); the haul
+		// cable wears the crown thin, so the cap stays patchy
+		float joint = smoothstep(0.78, 0.38,
+				texture(ao_tex, uv).r) * 0.60;
+		float board = 0.44 + smoothstep(0.30, 0.62,
+				drift * 0.75 + macro * 0.35) * 0.48;
+		br_cover = snow_amount * snow_strength * br_top * clamp(
+				board + joint * (0.55 + 0.45 * drift_n), 0.0, 1.0);
+		alb = mix(alb, alb * vec3(0.74, 0.78, 0.90),
+				snow_amount * br_top * (1.0 - br_cover) * 0.50);
+		alb = mix(alb, br_alb, br_cover * 0.94);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	NORMAL_MAP = texture(normal_tex, uv).rgb;
+	NORMAL_MAP_DEPTH = normal_strength * (1.0 - br_cover * 0.85);
+	ROUGHNESS = clamp(texture(roughness_tex, uv).r, rough_min, 1.0);
+	AO = texture(ao_tex, uv).r;
+	AO_LIGHT_AFFECT = 0.5;
+	SPECULAR = 0.35;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		float damp = br_top * (1.0 - br_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.55);
+		SPECULAR = mix(SPECULAR, 0.55, damp * 0.6);
+	}
+	if (br_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * br_dn),
+				br_cover * br_top));
+		ROUGHNESS = mix(ROUGHNESS,
+				mix(0.68, 0.38, br_crust), br_cover);
+		SPECULAR = mix(SPECULAR, 0.42, br_cover);
+		BACKLIGHT = shade_tint * 0.14 * br_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(br_sp * 55.0);
+		float hc = br_hash12(cell);
+		vec3 facet = normalize(br_dn + vec3(
+				br_hash12(cell + 17.0) - 0.5,
+				br_hash12(cell + 29.0) - 0.5,
+				br_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * br_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+}
+"""
+
+var _bamboo_rope_shader: Shader
+
+func _bamboo_rope_mat(dir: String, set_name: String, tint: Color,
+		kind: float, rough_min: float) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/" + dir + "/" + set_name
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _bamboo_rope_shader == null:
+		_bamboo_rope_shader = Shader.new()
+		_bamboo_rope_shader.code = BAMBOO_ROPE_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _bamboo_rope_shader
+	m.set_meta("base_tint", tint)
+	if kind < 0.5:
+		m.set_meta("wood_grain", true)  # box rails get metre UVs
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("kind", kind)
+	m.set_shader_parameter("rough_min", rough_min)
+	m.set_shader_parameter("normal_strength",
+		0.65 if geometry_merge_enabled else 0.95)
+	# cylinder variant for poles / rope runs (beams swap via cylm/beam)
+	var cm := m.duplicate() as ShaderMaterial
+	cm.set_shader_parameter("uv_mode", 1.0)
+	m.set_meta("cyl_mat", cm)
+	return m
+
+# ---------- leather PBR (ambientCG CC0 Leather 023) ----------
+# Photographed hide grain for the trolley bench seat / backrest /
+# headrests, the lap-bar cushion, and the winch-bike saddle, grips
+# and pedal straps. Parts move with the train / bar pivots, so the
+# triplanar projection runs in MODEL space (metres) instead of
+# world space -- the grain rides with each part and never swims.
+# Stitched panel seams (dashed cream thread either side of a seam
+# shadow) are laid out in the projection plane every 0.32 m, macro
+# wear lightens and polishes the hide where riders sit and grip,
+# and the AO map (derived from displacement) darkens the creases.
+# Winter snow (batch 57 drop-tower seat tops, batch 58 carousel
+# saddle tops): the same world-space drift / glint field as the
+# ground snow (batches 44-57) laid over the upward faces only,
+# lodged in the stitched seams and AO creases. Batch 59 adds the
+# trolley bench seat / backrest / headrest tops and the lap-bar
+# cushion: those parts move (and invert) with the train, so they
+# use the LOCAL-space variant (snow_local 1 = model-space Y-up,
+# 2 = capsule X-up before merging) and the pattern rides with
+# each part instead of swimming or vanishing upside-down. Seat
+# snow stays thin and patchy -- riders brush most of it off, so
+# it lodges in the seams with a frozen-damp sheen between; the
+# backrest / headrest top edges, which nobody sits on, hold a
+# thicker cap. Batch 60 adds the winch-bicycle saddle and grips:
+# the saddle holds a brushed-thin patchy cap like the trolley
+# seat, while the hand grips keep only a faint frosting (hands
+# knock most snow off, leaving the frozen-damp sheen). The grip
+# cylinders are rotated x=+90 degrees, so their world-up face is
+# model-space -Z before merging (snow_local 3); merged geometry
+# is baked into scene space, so it switches back to Y-up (1).
+# Batch 61 adds the winch-bicycle pedal straps: feet brush
+# them on every revolution, so only a thin local-space frosting
+# lodges in the seams / creases and rides with each level pedal.
+# snow_strength is 0 for every other leather part (shoes), so
+# they are untouched. Sun /
+# sparkle / shade follow the day cycle in _update_daylight via
+# _slope_snow_mats; snow_amount follows the season. Other
+# seasons are untouched.
+const LEATHER_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float tile_m = 0.45;
+uniform float normal_strength = 0.9;
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.0;
+uniform float snow_cover_floor = 0.65;
+uniform float snow_local = 0.0;
+uniform vec2 snow_seed = vec2(0.0);
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+// distance haze (batch 69): aerial perspective matching the
+// ground / facades / leaves / skyline (batches 66-68), warm
+// toward the sunset azimuth. haze_strength 0 = untouched, so
+// near parts never wash out; only distant-attraction materials
+// opt in via _haze_opt_in.
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 60.0;
+uniform float haze_end = 220.0;
+uniform float haze_strength = 0.0;
+varying vec3 lpos;
+varying vec3 lnormal;
+varying vec3 wnormal;
+varying vec3 world_pos;
+float lt_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float lt_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(lt_hash12(i), lt_hash12(i + vec2(1, 0)), f.x),
+			mix(lt_hash12(i + vec2(0, 1)), lt_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float lt_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * lt_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float lt_snow_height(vec2 p) {
+	return lt_fbm(p * 0.55) * 0.75 + lt_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	lpos = VERTEX;
+	lnormal = NORMAL;
+	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+float seam_line(float c) {
+	float d = abs(fract(c / 0.32) - 0.5) * 0.32;
+	return 1.0 - smoothstep(0.004, 0.016, d);
+}
+float stitch_line(float c, float along) {
+	float d = abs(abs(fract(c / 0.32) - 0.5) * 0.32 - 0.022);
+	return (1.0 - smoothstep(0.003, 0.010, d))
+			* step(0.40, fract(along / 0.042));
+}
+void fragment() {
+	vec3 an = abs(lnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = lpos.zy / tile_m;
+	vec2 uvy = lpos.xz / tile_m;
+	vec2 uvz = lpos.xy / tile_m;
+	vec3 alb = texture(albedo_tex, uvx).rgb * blend.x
+			+ texture(albedo_tex, uvy).rgb * blend.y
+			+ texture(albedo_tex, uvz).rgb * blend.z;
+	float ao = texture(ao_tex, uvx).r * blend.x
+			+ texture(ao_tex, uvy).r * blend.y
+			+ texture(ao_tex, uvz).r * blend.z;
+	float rough = texture(roughness_tex, uvx).r * blend.x
+			+ texture(roughness_tex, uvy).r * blend.y
+			+ texture(roughness_tex, uvz).r * blend.z;
+	alb *= tint;
+	// hide tone variation + polished wear patches (seat centres,
+	// grips): lighter colour, lower roughness where hands/riders rub
+	float macro = texture(macro_tex, lpos.xz / 0.9 + lpos.yy / 1.7).r;
+	float macro2 = texture(macro_tex, lpos.xy / 0.35 + vec2(0.41, 0.13)).r;
+	alb *= mix(0.82, 1.10, macro) * mix(0.90, 1.06, macro2);
+	float wear = smoothstep(0.55, 0.92, macro2);
+	alb = mix(alb, alb * vec3(1.22, 1.14, 1.02), wear * 0.55);
+	// stitched panels in the dominant projection plane
+	vec2 pp = lpos.zy * blend.x + lpos.xz * blend.y + lpos.xy * blend.z;
+	float seam = max(seam_line(pp.x), seam_line(pp.y));
+	float stitch = max(stitch_line(pp.x, pp.y), stitch_line(pp.y, pp.x));
+	alb *= 1.0 - seam * 0.42;
+	alb = mix(alb, vec3(0.88, 0.78, 0.58), stitch * 0.45);
+	// crease shading from the displacement-derived AO
+	alb *= mix(0.72, 1.0, ao);
+	// winter snow cap on upward faces (batches 57-60): drift
+	// field shared with the ground snow, lodged in the stitched
+	// seams / AO creases; bare hide reads frozen-damp. Static
+	// parts sample it in world space; moving trolley parts
+	// (snow_local > 0) sample it in model space so the pattern
+	// rides with the car through curves and inversions.
+	float lt_cover = 0.0;
+	float lt_crust = 0.0;
+	float lt_top = 0.0;
+	vec3 lt_up = snow_local > 2.5 ? vec3(0.0, 0.0, -1.0)
+			: snow_local > 1.5 ? vec3(1.0, 0.0, 0.0)
+			: vec3(0.0, 1.0, 0.0);
+	vec3 lt_tan = snow_local > 1.5 && snow_local < 2.5
+			? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+	vec3 lt_bit = snow_local > 2.5 ? vec3(0.0, 1.0, 0.0)
+			: vec3(0.0, 0.0, 1.0);
+	vec2 lt_sp = snow_local > 0.5
+			? vec2(dot(lpos, lt_tan), dot(lpos, lt_bit)) * 2.6
+					+ snow_seed
+			: world_pos.xz;
+	vec3 lt_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		lt_top = smoothstep(0.35, 0.75, snow_local > 0.5
+				? dot(lnormal, lt_up) : wnormal.y);
+		float drift = lt_fbm(lt_sp * 0.55);
+		float grain = lt_vnoise(lt_sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = lt_snow_height(lt_sp);
+		float hx = lt_snow_height(lt_sp + vec2(e, 0.0));
+		float hz = lt_snow_height(lt_sp + vec2(0.0, e));
+		vec3 lt_dn_raw = normalize(vec3(
+				-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		lt_dn = snow_local > 0.5
+				? normalize((MODEL_MATRIX * vec4(
+						lt_tan * lt_dn_raw.x
+						+ lt_up * lt_dn_raw.y
+						+ lt_bit * lt_dn_raw.z, 0.0)).xyz)
+				: lt_dn_raw;
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 lt_alb = mix(vec3(0.29, 0.37, 0.52),
+				vec3(0.47, 0.52, 0.60), drift_n) * 1.18;
+		lt_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		lt_alb = mix(lt_alb, shade_tint * 0.55, hollow * 0.65);
+		lt_crust = smoothstep(0.58, 0.82, lt_fbm(lt_sp * 0.9 + 31.0));
+		float joint_snow = max(smoothstep(0.78, 0.38, ao),
+				seam * 0.8) * 0.30;
+		float board = snow_cover_floor + smoothstep(0.30, 0.58,
+				drift * 0.80 + macro * 0.30)
+				* (1.0 - snow_cover_floor);
+		lt_cover = snow_amount * snow_strength * lt_top * clamp(
+				board + joint_snow * (0.45 + 0.55 * drift_n),
+				0.0, 1.0);
+		alb = mix(alb, alb * vec3(0.72, 0.76, 0.88),
+				snow_amount * lt_top * (1.0 - lt_cover) * 0.50);
+		alb = mix(alb, lt_alb, lt_cover * 0.96);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(lnormal.x + 0.0001);
+	float sy = sign(lnormal.y + 0.0001);
+	float sz = sign(lnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 local_n = normalize(lnormal + (normalize(wn) - lnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * MODEL_MATRIX
+			* vec4(local_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * 1.05 - wear * 0.28 - stitch * 0.1,
+			0.38, 0.92);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.45;
+	SPECULAR = 0.42;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wore off the hide
+		float damp = lt_top * (1.0 - lt_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.50);
+		SPECULAR = mix(SPECULAR, 0.60, damp * 0.55);
+	}
+	if (lt_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * lt_dn),
+				lt_cover * lt_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, lt_crust),
+				lt_cover);
+		SPECULAR = mix(SPECULAR, 0.42, lt_cover);
+		BACKLIGHT = shade_tint * 0.14 * lt_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - world_pos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(lt_sp * 55.0);
+		float hc = lt_hash12(cell);
+		vec3 facet = normalize(lt_dn + vec3(
+				lt_hash12(cell + 17.0) - 0.5,
+				lt_hash12(cell + 29.0) - 0.5,
+				lt_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * lt_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+	// distance haze melt (batch 69, see uniforms)
+	float cam_dist = length(world_pos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist),
+			0.75) * 0.60 * haze_strength;
+	if (haze_f > 0.001) {
+		vec2 to_frag = world_pos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f);
+		AO = mix(AO, 1.0, haze_f);
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		BACKLIGHT *= 1.0 - haze_f;
+		EMISSION += haze * haze_energy * haze_f * 0.32;
+	}
+}
+"""
+
+var _leather_shader: Shader
+
+func _leather_mat(tint: Color, snow := 0.0,
+		snow_cover_floor := 0.65, snow_local := 0.0,
+		snow_seed := Vector2.ZERO) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/leather/leather"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _leather_shader == null:
+		_leather_shader = Shader.new()
+		_leather_shader.code = LEATHER_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _leather_shader
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("normal_strength",
+		0.6 if geometry_merge_enabled else 0.9)
+	if snow > 0.001:
+		# winter snow cap (batches 57-60): registered with the
+		# slope snow drive so sun / sparkle / shade follow the
+		# day cycle and snow_amount follows the season
+		m.set_shader_parameter("snow_strength", snow)
+		m.set_shader_parameter("snow_cover_floor", snow_cover_floor)
+		m.set_shader_parameter("snow_local", snow_local)
+		m.set_shader_parameter("snow_seed", snow_seed)
+		m.set_shader_parameter("snow_amount",
+			1.0 if _season() == "winter" else 0.0)
+		_slope_snow_mats.append(m)
+	return m
+
+# ---------- rubber PBR (ambientCG CC0 Rubber 004) ----------
+# Fine black rubber grain for the winch-bike tires, trolley
+# underframe / bogies and dispatch-panel lamp / button bases.
+# The generic black variant triplanar-projects in model space so
+# grain rides with moving car parts; the tire variant wraps the
+# same maps around the torus and cuts a worn chevron tread into
+# the outer band (grooves hold tan dust, the centre band is
+# polished smooth by wear, sidewalls get concentric mould rings).
+const RUBBER_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float kind = 0.0;  // 0 generic black, 1 tire
+uniform float tile_m = 0.24;
+uniform float normal_strength = 0.85;
+varying vec3 lpos;
+varying vec3 lnormal;
+void vertex() {
+	lpos = VERTEX;
+	lnormal = NORMAL;
+}
+void fragment() {
+	vec3 an = abs(lnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = lpos.zy / tile_m;
+	vec2 uvy = lpos.xz / tile_m;
+	vec2 uvz = lpos.xy / tile_m;
+	vec3 alb = texture(albedo_tex, uvx).rgb * blend.x
+			+ texture(albedo_tex, uvy).rgb * blend.y
+			+ texture(albedo_tex, uvz).rgb * blend.z;
+	float ao = texture(ao_tex, uvx).r * blend.x
+			+ texture(ao_tex, uvy).r * blend.y
+			+ texture(ao_tex, uvz).r * blend.z;
+	float rough = texture(roughness_tex, uvx).r * blend.x
+			+ texture(roughness_tex, uvy).r * blend.y
+			+ texture(roughness_tex, uvz).r * blend.z;
+	alb *= tint;
+	float macro = texture(macro_tex, lpos.xz / 0.55 + lpos.yy / 0.9).r;
+	float macro2 = texture(macro_tex, lpos.xy / 0.16 + vec2(0.37, 0.71)).r;
+	alb *= mix(0.80, 1.12, macro) * mix(0.88, 1.08, macro2);
+	float dust = smoothstep(0.58, 0.95, macro) * 0.20;
+	float wear = smoothstep(0.62, 0.95, macro2);
+	if (kind > 0.5) {
+		// torus local space: ring in XZ, tube thickness along Y
+		float rad = length(lpos.xz);
+		float ang = atan(lpos.z, lpos.x);
+		float tread_band = smoothstep(0.335, 0.365, rad)
+				* (1.0 - smoothstep(0.040, 0.055, abs(lpos.y)));
+		float chev = fract(ang * 6.6845 + abs(lpos.y) * 9.0);
+		float groove = (1.0 - smoothstep(0.08, 0.22,
+				abs(chev - 0.5))) * tread_band;
+		float centre = tread_band
+				* (1.0 - smoothstep(0.012, 0.030, abs(lpos.y)));
+		alb *= 1.0 - groove * 0.45;
+		dust += groove * (0.45 + 0.45 * macro);
+		wear = max(wear * 0.5, centre * 0.8);
+		// sidewall mould rings + faint raised dash ring
+		float ring = 1.0 - smoothstep(0.002, 0.007,
+				abs(rad - 0.352));
+		float dash = step(0.55, fract(ang * 9.5493))
+				* (1.0 - smoothstep(0.003, 0.009, abs(rad - 0.338)));
+		float side = smoothstep(0.035, 0.052, abs(lpos.y));
+		alb *= 1.0 - ring * side * 0.35;
+		alb = mix(alb, alb * 1.7 + vec3(0.03), dash * side * 0.35);
+		rough += groove * 0.18;
+	}
+	// tan dust settling on upward faces and in the tread grooves
+	float up_dust = dust * (kind > 0.5 ? 1.0
+			: 0.35 + 0.65 * clamp(lnormal.y, 0.0, 1.0));
+	alb = mix(alb, vec3(0.40, 0.34, 0.26), clamp(up_dust, 0.0, 0.55));
+	// scuffed / polished wear: lighter grey, smoother
+	alb = mix(alb, alb * 1.65 + vec3(0.045), wear * 0.55);
+	alb *= mix(0.70, 1.0, ao);
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(lnormal.x + 0.0001);
+	float sy = sign(lnormal.y + 0.0001);
+	float sz = sign(lnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 local_n = normalize(lnormal + (normalize(wn) - lnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * MODEL_MATRIX
+			* vec4(local_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * 1.25 + 0.18 - wear * 0.30
+			+ up_dust * 0.25, 0.55, 0.97);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.45;
+	SPECULAR = 0.32;
+}
+"""
+
+var _rubber_shader: Shader
+
+func _rubber_mat(kind: float, tint: Color) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/rubber/rubber"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _rubber_shader == null:
+		_rubber_shader = Shader.new()
+		_rubber_shader.code = RUBBER_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _rubber_shader
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("kind", kind)
+	m.set_shader_parameter("tile_m", 0.16 if kind > 0.5 else 0.34)
+	m.set_shader_parameter("normal_strength",
+		0.55 if geometry_merge_enabled else 0.85)
+	return m
+
+# ---------- plastic / display glass PBR (ambientCG CC0 Plastic
+# 013 B / Plastic 018 B) ----------
+# Scratched white plastic (013 B) tinted to the dispatch button /
+# indicator lamp colours so the vivid red/yellow/green stays, but
+# the surface gains photographed scratches, scuffs and fingerprint
+# smudge patches (macro blotches that polish the roughness down
+# and lighten the colour, like skin oil on a much-pressed button).
+# The status display uses dirty scratched plastic (018 B) maps as
+# a smudge/roughness layer over dark glass: near-mirror base
+# roughness, smears and hairline scratches raising it locally,
+# plus a fresnel sky sheen and a soft diagonal reflection streak
+# so it reads as glass over the dark display instead of a black
+# rubber slab. Model-space triplanar projection keeps the wear
+# glued to each button/lamp/display part.
+const PLASTIC_GLASS_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform vec3 emission_color : source_color = vec3(0.0);
+uniform float emission_energy = 0.0;
+uniform float kind = 0.0;  // 0 button/lamp plastic, 1 display glass
+uniform float tile_m = 0.20;
+uniform float seed_v = 0.0;
+uniform float normal_strength = 0.55;
+varying vec3 lpos;
+varying vec3 lnormal;
+void vertex() {
+	lpos = VERTEX;
+	lnormal = NORMAL;
+}
+void fragment() {
+	vec3 an = abs(lnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec3 sp = lpos / tile_m + vec3(seed_v, seed_v * 1.7, seed_v * 0.6);
+	vec2 uvx = sp.zy;
+	vec2 uvy = sp.xz;
+	vec2 uvz = sp.xy;
+	vec3 tex = texture(albedo_tex, uvx).rgb * blend.x
+			+ texture(albedo_tex, uvy).rgb * blend.y
+			+ texture(albedo_tex, uvz).rgb * blend.z;
+	float ao = texture(ao_tex, uvx).r * blend.x
+			+ texture(ao_tex, uvy).r * blend.y
+			+ texture(ao_tex, uvz).r * blend.z;
+	float rough_tex = texture(roughness_tex, uvx).r * blend.x
+			+ texture(roughness_tex, uvy).r * blend.y
+			+ texture(roughness_tex, uvz).r * blend.z;
+	float lum = dot(tex, vec3(0.299, 0.587, 0.114));
+	// fingerprint / palm smudge blotches at finger scale
+	float smudge = texture(macro_tex, lpos.xz / 0.055
+			+ lpos.yy / 0.09 + seed_v).r;
+	float smudge2 = texture(macro_tex, lpos.xy / 0.035
+			+ vec2(0.43, 0.17) + seed_v).r;
+	float finger = smoothstep(0.52, 0.92, smudge * 0.65 + smudge2 * 0.45);
+	vec3 alb;
+	float rough;
+	if (kind < 0.5) {
+		// vivid moulded plastic: colour stays, photographed
+		// scratches lighten toward pale worn plastic
+		alb = tint * mix(0.88, 1.08, lum);
+		float scratch = smoothstep(0.93, 0.99, lum);
+		alb = mix(alb, mix(tint, vec3(0.92), 0.55), scratch * 0.38);
+		// polished centre of the button top where thumbs land
+		float rad = length(lpos.xz);
+		float top = smoothstep(0.55, 0.95, lnormal.y);
+		float polish = top * (1.0 - smoothstep(0.02, 0.10, rad));
+		alb = mix(alb, alb * 1.08 + vec3(0.01), polish * 0.35);
+		alb = mix(alb, alb * 1.06 + vec3(0.008), finger * 0.22);
+		alb *= mix(0.78, 1.0, ao);
+		rough = clamp(rough_tex * 0.55 + 0.10 - polish * 0.16
+				- finger * 0.12, 0.16, 0.58);
+		SPECULAR = 0.62;
+	} else {
+		// dark display glass: smears/scratches from the dirty
+		// plastic maps lift the colour and roughness locally
+		float smear = clamp((lum - 0.48) * 2.2, 0.0, 1.0);
+		alb = tint * mix(0.70, 1.35, lum);
+		alb = mix(alb, vec3(0.20, 0.24, 0.24),
+				clamp(smear * 0.20 + finger * 0.10, 0.0, 0.30));
+		alb *= mix(0.82, 1.0, ao);
+		rough = clamp(0.07 + rough_tex * 0.22 + smear * 0.30
+				+ finger * 0.18, 0.06, 0.62);
+		SPECULAR = 0.45;
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(lnormal.x + 0.0001);
+	float sy = sign(lnormal.y + 0.0001);
+	float sz = sign(lnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 local_n = normalize(lnormal + (normalize(wn) - lnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * MODEL_MATRIX
+			* vec4(local_n, 0.0)).xyz);
+	ROUGHNESS = rough;
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.35;
+	EMISSION = emission_color * emission_energy
+			* mix(0.80, 1.05, lum);
+	if (kind > 0.5) {
+		// sky sheen at grazing angles + one soft diagonal
+		// reflection streak across the display face
+		float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+		float streak = exp(-pow((lpos.x * 0.85 + lpos.z * 1.6
+				+ 0.10) * 4.5, 2.0));
+		EMISSION += vec3(0.45, 0.55, 0.62)
+				* (fres * 0.09 + streak * 0.05)
+				* (1.0 - finger * 0.55);
+	}
+}
+"""
+
+var _plastic_glass_shader: Shader
+
+func _plastic_glass_mat(kind: float, tint: Color, seed_v: float,
+		emission_energy := 0.0) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/plastic/" + ("glass" if kind > 0.5 else "button")
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		var fb := _pmat(tint, 0.14 if kind > 0.5 else 0.28,
+				0.4 if kind > 0.5 else 0.1)
+		if emission_energy > 0.0:
+			fb.emission_enabled = true
+			fb.emission = tint
+			fb.emission_energy_multiplier = emission_energy
+		return fb
+	if _plastic_glass_shader == null:
+		_plastic_glass_shader = Shader.new()
+		_plastic_glass_shader.code = PLASTIC_GLASS_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _plastic_glass_shader
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("emission_color", tint)
+	m.set_shader_parameter("emission_energy", emission_energy)
+	m.set_shader_parameter("kind", kind)
+	m.set_shader_parameter("tile_m", 0.42 if kind > 0.5 else 0.13)
+	m.set_shader_parameter("seed_v", seed_v)
+	m.set_shader_parameter("normal_strength",
+		(0.35 if kind > 0.5 else 0.55)
+		* (0.7 if geometry_merge_enabled else 1.0))
+	return m
+
+func _panel_mat_set(m: Material, tint: Color, emission_energy: float) -> void:
+	# button/lamp state changes work on both the PBR shader and the
+	# plain-material fallback
+	var sm := m as ShaderMaterial
+	if sm:
+		sm.set_shader_parameter("tint", tint)
+		sm.set_shader_parameter("emission_color", tint)
+		sm.set_shader_parameter("emission_energy", emission_energy)
+	else:
+		var pm := m as StandardMaterial3D
+		if pm:
+			pm.albedo_color = tint
+			pm.emission = tint
+			pm.emission_energy_multiplier = emission_energy
+
 # ---------- wood PBR (ambientCG CC0 Wood 051 / Planks 016) ----------
 # Photographed grain for benches, sign frames, posts, trolley bodies
 # (Wood 051, one tile = 0.8 m) and plank decking for the alighting
@@ -2074,14 +3486,78 @@ uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
 uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
 uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
 uniform vec3 tint : source_color = vec3(1.0);
-uniform float tile_m = 0.8;
+uniform float tile_m = 1.0;
 uniform vec2 uv_offset = vec2(0.0);
 uniform float uv_mode = 0.0;
 uniform float normal_strength = 0.85;
 uniform float rough_mul = 1.1;
+uniform float weather = 0.0;
+// winter wood snow (batches 47-48): thin snow held in the plank
+// joints with a frozen sheen where feet wear it through on the
+// alighting deck / stair treads (snow_mode 0), and a drift cap on
+// bench slats / fence top rails / handrails (snow_mode 1, no
+// footprints, snow held in the grain cracks). snow_strength is 0
+// for every other wood part and snow_amount 0 outside winter, so
+// other seasons and parts are untouched. Same world-space drift /
+// trample / glint field as the ground snow (batches 44-46);
+// sun_dir / sparkle / shade follow the day cycle in
+// _update_daylight. snow_top_lo/hi narrow the cap on round rails.
+// Batch 61 adds snow_mode 2 for the winch-bicycle pedal tops:
+// feet brush the boards thin on every revolution, so only a
+// patchy frosting lodges in the grain cracks. The pedals stay
+// level while travelling in a circle, so snow_local samples the
+// pattern in model space and it rides with each pedal instead
+// of swimming through the world-space field. Batch 62 adds
+// snow_mode 3 for the winch drum barrel: the exposed wood strips
+// beside the rope wraps hold a patchy cap glued in model space
+// (snow_local 2 = cylinder -Z up before merging, 1 = drum-space
+// Y up once merged), so it turns with the drum instead of
+// swimming; signed top test, so the underside stays bare.
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.0;
+uniform float snow_mode = 0.0;
+uniform float snow_local = 0.0;
+uniform vec2 snow_seed = vec2(0.0);
+uniform float snow_top_lo = 0.35;
+uniform float snow_top_hi = 0.80;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
 varying vec3 wpos;
+varying vec3 wnormal;
+varying vec3 lpos;
+varying vec3 lnormal;
+float w_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float w_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(w_hash12(i), w_hash12(i + vec2(1, 0)), f.x),
+			mix(w_hash12(i + vec2(0, 1)), w_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float w_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * w_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float w_snow_height(vec2 p) {
+	return w_fbm(p * 0.55) * 0.75 + w_vnoise(p * 5.5 + 13.1) * 0.25;
+}
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	lpos = VERTEX;
+	lnormal = NORMAL;
 }
 void fragment() {
 	vec2 uv = UV / tile_m + uv_offset;
@@ -2092,20 +3568,192 @@ void fragment() {
 	vec3 alb = texture(albedo_tex, uv).rgb * tint;
 	float macro = texture(macro_tex, wpos.xz / 6.0 + wpos.yy / 9.0).r;
 	alb *= mix(0.86, 1.10, macro);
+	if (weather > 0.001) {
+		// sun-bleached old timber: grey the colour out, darken the
+		// cracks (AO) and let dirt settle in the grain
+		float lum = dot(alb, vec3(0.299, 0.587, 0.114));
+		alb = mix(alb, vec3(lum) * vec3(1.02, 0.99, 0.94), weather * 0.55);
+		float ao_w = texture(ao_tex, uv).r;
+		alb *= mix(1.0, 0.72 + 0.28 * ao_w, weather);
+		float grime = texture(macro_tex, wpos.xz / 1.7 + wpos.yy / 2.3).r;
+		alb *= mix(1.0, mix(0.72, 1.05, grime), weather);
+	}
+	float dk_cover = 0.0;
+	float dk_crust = 0.0;
+	float dk_foot = 0.0;
+	// wood box meshes render inside-out (winding), so the
+	// visible tread top carries a downward vertex normal;
+	// abs() picks out the horizontal boards either way
+	float dk_top = snow_mode > 2.5
+			? smoothstep(snow_top_lo, snow_top_hi,
+					snow_local > 1.5 ? -lnormal.z : lnormal.y)
+			: smoothstep(snow_top_lo, snow_top_hi,
+					abs(snow_local > 0.5 ? lnormal.y : wnormal.y));
+	vec3 dk_dn = vec3(0.0, 1.0, 0.0);
+	vec2 dk_sp = wpos.xz;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// only up-facing boards hold snow; tread nosings and
+		// deck edges stay bare frozen timber. Local pedal snow
+		// is scaled up so the drift varies across a 20 cm board
+		vec2 sp = snow_mode > 2.5
+				? (snow_local > 1.5
+						? vec2(lpos.x, lpos.y) * 2.6 + snow_seed
+						: lpos.xz * 2.6 + snow_seed)
+				: (snow_local > 0.5
+						? lpos.xz * 2.6 + snow_seed : wpos.xz);
+		dk_sp = sp;
+		float dk_macro = snow_mode > 2.5
+				? texture(macro_tex, sp * 0.37).r
+				: (snow_local > 0.5
+						? texture(macro_tex,
+								lpos.xz / 0.35 + snow_seed * 0.37).r
+						: macro);
+		float drift = w_fbm(sp * 0.55);
+		float grain = w_vnoise(sp * 22.0 + 4.7);
+		float trample = w_fbm(vec2(sp.x * 0.38, sp.y * 1.35) + 7.7);
+		float packed = smoothstep(0.56, 0.80, trample)
+				* (1.0 - step(0.5, snow_mode));
+		float row = floor(sp.y / 0.62);
+		float fx = sp.x + mod(row, 2.0) * 0.17;
+		vec2 fcell = vec2(floor(fx / 0.34), row);
+		vec2 flocal = vec2(fract(fx / 0.34) - 0.5,
+				fract(sp.y / 0.62) - 0.5);
+		float fell = length(flocal * vec2(1.9, 1.0));
+		dk_foot = (1.0 - smoothstep(0.16, 0.30, fell))
+				* step(0.42, w_hash12(fcell * 1.37 + 3.1))
+				* (0.25 + 0.75 * packed)
+				* (1.0 - step(0.5, snow_mode));
+		float e = 0.07;
+		float h0 = w_snow_height(sp);
+		float hx = w_snow_height(sp + vec2(e, 0.0));
+		float hz = w_snow_height(sp + vec2(0.0, e));
+		vec3 dk_dn_raw = normalize(vec3(
+				-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		if (snow_mode > 2.5) {
+			// drum-local snow normal rides around with the barrel
+			vec3 dk_up = snow_local > 1.5
+					? vec3(0.0, 0.0, -1.0) : vec3(0.0, 1.0, 0.0);
+			vec3 dk_bit = snow_local > 1.5
+					? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+			dk_dn = normalize((MODEL_MATRIX * vec4(
+					vec3(1.0, 0.0, 0.0) * dk_dn_raw.x
+					+ dk_up * dk_dn_raw.y
+					+ dk_bit * dk_dn_raw.z, 0.0)).xyz);
+		} else {
+			dk_dn = dk_dn_raw;
+		}
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 dk_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n);
+		dk_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		dk_alb = mix(dk_alb, shade_tint * 0.50, hollow * 0.45);
+		dk_alb = mix(dk_alb, vec3(0.32, 0.39, 0.52), packed * 0.50);
+		dk_alb = mix(dk_alb, shade_tint * 0.44, dk_foot * 0.55);
+		if (snow_mode > 2.5) {
+			dk_alb *= 1.14;
+		} else if (snow_mode > 1.5) {
+			dk_alb *= 1.08;
+		} else if (snow_mode > 0.5) {
+			dk_alb *= 1.16;
+		}
+		dk_crust = smoothstep(0.58, 0.82, w_fbm(sp * 0.9 + 31.0));
+		float joint;
+		float board;
+		if (snow_mode > 2.5) {
+			// drum barrel: turning sheds most snow, leaving a
+			// patchy cap plus snow lodged in the grain cracks
+			joint = smoothstep(0.78, 0.38,
+					texture(ao_tex, uv).r) * 0.55;
+			board = 0.34 + smoothstep(0.30, 0.62,
+					drift * 0.75 + dk_macro * 0.35) * 0.48;
+		} else if (snow_mode > 1.5) {
+			// pedal tops: shoes brush the board thin every
+			// revolution, leaving patchy frost plus snow
+			// lodged in the grain cracks (dark AO)
+			joint = smoothstep(0.78, 0.38,
+					texture(ao_tex, uv).r) * 0.55;
+			board = 0.08 + smoothstep(0.30, 0.62,
+					drift * 0.75 + dk_macro * 0.35) * 0.34;
+		} else if (snow_mode > 0.5) {
+			// bench slats / rails: nobody walks here, so no
+			// trample lane or footprints; a thicker drift cap
+			// with snow held in the grain cracks (dark AO)
+			joint = smoothstep(0.78, 0.38,
+					texture(ao_tex, uv).r) * 0.55;
+			board = 0.42 + smoothstep(0.30, 0.62,
+					drift * 0.75 + dk_macro * 0.35) * 0.53;
+		} else {
+			// plank joints: the deck texture lays 10 plank rows
+			// per tile, so seams sit on fract(uv.y * 10) == 0;
+			// dark AO (grain cracks, nail pits) holds snow too
+			float seam = min(fract(uv.y * 10.0),
+					1.0 - fract(uv.y * 10.0));
+			joint = max(1.0 - smoothstep(0.0, 0.085, seam),
+					smoothstep(0.75, 0.35,
+						texture(ao_tex, uv).r) * 0.7);
+			// thin drift cover on the boards, worn through on
+			// the trampled walking lane; joints and footprint
+			// hollows keep their snow where feet sweep boards
+			board = smoothstep(0.36, 0.66,
+					drift * 0.72 + dk_macro * 0.34) * 0.50;
+			board *= 1.0 - packed * 0.55;
+		}
+		dk_cover = snow_amount * snow_strength * dk_top * clamp(
+				board + joint * (0.55 + 0.45 * drift_n)
+				+ dk_foot * 0.35, 0.0, 1.0);
+		// uncovered boards read frozen-damp blue-grey timber,
+		// not summer brown
+		alb = mix(alb, alb * vec3(0.74, 0.78, 0.90),
+				snow_amount * dk_top * (1.0 - dk_cover) * 0.50);
+		alb = mix(alb, dk_alb, dk_cover * 0.94);
+	}
 	ALBEDO = alb * COLOR.rgb;
 	NORMAL_MAP = texture(normal_tex, uv).rgb;
-	NORMAL_MAP_DEPTH = normal_strength;
+	NORMAL_MAP_DEPTH = normal_strength * (1.0 - dk_cover * 0.85);
 	ROUGHNESS = clamp(texture(roughness_tex, uv).r * rough_mul, 0.5, 1.0);
 	AO = texture(ao_tex, uv).r;
 	AO_LIGHT_AFFECT = 0.5;
 	SPECULAR = 0.3;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wears off the boards
+		float damp = dk_top * (1.0 - dk_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.55);
+		SPECULAR = mix(SPECULAR, 0.55, damp * 0.6);
+	}
+	if (dk_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * dk_dn),
+				dk_cover * dk_top));
+		ROUGHNESS = mix(ROUGHNESS,
+				mix(0.68, 0.38, dk_crust) + dk_foot * 0.15,
+				dk_cover);
+		SPECULAR = mix(SPECULAR, 0.42, dk_cover);
+		BACKLIGHT = shade_tint * 0.14 * dk_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(dk_sp * 55.0);
+		float hc = w_hash12(cell);
+		vec3 facet = normalize(dk_dn + vec3(
+				w_hash12(cell + 17.0) - 0.5,
+				w_hash12(cell + 29.0) - 0.5,
+				w_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * dk_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
 }
 """
 
 var _wood_shader: Shader
 
 func _wood_mat(set_name: String, tint: Color, tile_m: float,
-		uv_offset := Vector2.ZERO, rough_mul := 1.1) -> Material:
+		uv_offset := Vector2.ZERO, rough_mul := 1.1,
+		weather := 0.0) -> Material:
 	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
 	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
 	var base := "res://assets/wood/" + set_name
@@ -2127,6 +3775,7 @@ func _wood_mat(set_name: String, tint: Color, tile_m: float,
 	m.set_shader_parameter("tile_m", tile_m)
 	m.set_shader_parameter("uv_offset", uv_offset)
 	m.set_shader_parameter("rough_mul", rough_mul)
+	m.set_shader_parameter("weather", weather)
 	m.set_shader_parameter("normal_strength",
 		0.6 if geometry_merge_enabled else 0.85)
 	# rotated variant for cylinder parts (beams / posts / barrels)
@@ -2228,8 +3877,45 @@ uniform float tile_m = 2.4;
 uniform float normal_strength = 0.9;
 uniform float moss_strength = 0.55;
 uniform float rough_mul = 1.05;
+// winter cap snow (batch 50): only the sign slabs and the stone
+// lantern roof variant opt in via snow_strength; every other
+// stone part (pyramid, statues, pillars, walls) keeps 0 and is
+// untouched. Same world-space drift / glint field as the ground
+// snow (batches 44-49); sun_dir / sparkle / shade follow the
+// day cycle in _update_daylight, snow_amount the season.
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.0;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
 varying vec3 wpos;
 varying vec3 wnormal;
+float st_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float st_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(st_hash12(i), st_hash12(i + vec2(1, 0)), f.x),
+			mix(st_hash12(i + vec2(0, 1)), st_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float st_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * st_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float st_snow_height(vec2 p) {
+	return st_fbm(p * 0.55) * 0.75 + st_vnoise(p * 5.5 + 13.1) * 0.25;
+}
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
@@ -2265,6 +3951,42 @@ void fragment() {
 	alb = mix(alb, moss_col, moss);
 	// dirt splash near the ground line
 	alb *= mix(0.72, 1.0, smoothstep(0.0, 0.85, wpos.y));
+	float st_cover = 0.0;
+	float st_crust = 0.0;
+	float st_top = smoothstep(0.45, 0.85, wnormal.y);
+	vec3 st_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// untouched caps hold a thick drift; the mortar joints
+		// and AO crevices keep their snow where the cap thins,
+		// and the bare top reads frozen-damp. Only up-facing
+		// stone is covered, so the carved sign faces (and their
+		// gilt lettering) stay exactly as readable as in summer
+		vec2 sp = wpos.xz;
+		float drift = st_fbm(sp * 0.55);
+		float grain = st_vnoise(sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = st_snow_height(sp);
+		float hx = st_snow_height(sp + vec2(e, 0.0));
+		float hz = st_snow_height(sp + vec2(0.0, e));
+		st_dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 st_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n) * 1.16;
+		st_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		st_alb = mix(st_alb, shade_tint * 0.58, hollow * 0.45);
+		st_crust = smoothstep(0.58, 0.82, st_fbm(sp * 0.9 + 31.0));
+		float joint_snow = smoothstep(0.78, 0.38, ao) * 0.60;
+		float board = 0.72 + smoothstep(0.28, 0.60,
+				drift * 0.75 + macro * 0.35) * 0.26;
+		st_cover = snow_amount * snow_strength * st_top * clamp(
+				board + joint_snow * (0.55 + 0.45 * drift_n),
+				0.0, 1.0);
+		alb = mix(alb, alb * vec3(0.74, 0.78, 0.90),
+				snow_amount * st_top * (1.0 - st_cover) * 0.50);
+		alb = mix(alb, st_alb, st_cover * 0.94);
+	}
 	ALBEDO = alb * COLOR.rgb;
 	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
 	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
@@ -2282,6 +4004,35 @@ void fragment() {
 	AO = ao;
 	AO_LIGHT_AFFECT = 0.55;
 	SPECULAR = 0.28;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wears off the cap top
+		float damp = st_top * (1.0 - st_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.55);
+		SPECULAR = mix(SPECULAR, 0.55, damp * 0.6);
+	}
+	if (st_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * st_dn),
+				st_cover * st_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, st_crust),
+				st_cover);
+		SPECULAR = mix(SPECULAR, 0.42, st_cover);
+		BACKLIGHT = shade_tint * 0.14 * st_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = st_hash12(cell);
+		vec3 facet = normalize(st_dn + vec3(
+				st_hash12(cell + 17.0) - 0.5,
+				st_hash12(cell + 29.0) - 0.5,
+				st_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * st_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
 }
 """
 
@@ -2311,6 +4062,4013 @@ func _stone_mat(set_name: String, tint: Color, tile_m: float,
 	m.set_shader_parameter("normal_strength",
 		0.65 if geometry_merge_enabled else 0.95)
 	return m
+
+# ---------- moss PBR (ambientCG CC0 Moss 002, see THIRD_PARTY.md) ----------
+# Photographed moss cushion for the clumps on the pyramid steps /
+# arch / statues / sign corners. Triplanar world-space projection
+# like the stone, one tile = 0.85 m so the cushion grain stays at
+# real size on blobs of any scale; macro mottle + AO keep it from
+# reading as a flat green disc, and the seasonal recolour (shared
+# with the evergreen foliage table) dusts it with snow in winter.
+const MOSS_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform vec3 season_color : source_color = vec3(1.0);
+uniform float season_mix = 0.0;
+uniform float tile_m = 0.85;
+uniform float normal_strength = 0.9;
+varying vec3 wpos;
+varying vec3 wnormal;
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / tile_m;
+	vec2 uvy = wpos.xz / tile_m;
+	vec2 uvz = wpos.xy / tile_m;
+	vec3 alb = texture(albedo_tex, uvx).rgb * blend.x
+			+ texture(albedo_tex, uvy).rgb * blend.y
+			+ texture(albedo_tex, uvz).rgb * blend.z;
+	float ao = texture(ao_tex, uvx).r * blend.x
+			+ texture(ao_tex, uvy).r * blend.y
+			+ texture(ao_tex, uvz).r * blend.z;
+	float rough = texture(roughness_tex, uvx).r * blend.x
+			+ texture(roughness_tex, uvy).r * blend.y
+			+ texture(roughness_tex, uvz).r * blend.z;
+	alb *= tint;
+	float macro = texture(macro_tex, wpos.xz / 3.1 + wpos.yy / 4.7).r;
+	float macro2 = texture(macro_tex, wpos.zy / 1.3 + vec2(0.43, 0.19)).r;
+	alb *= mix(0.72, 1.12, macro) * mix(0.86, 1.06, macro2);
+	// damp shadowed underside: moss darkens where it faces down
+	alb *= mix(0.55, 1.0, smoothstep(-0.6, 0.45, wnormal.y));
+	float lum = dot(alb, vec3(0.299, 0.587, 0.114));
+	alb = mix(alb, season_color * (0.30 + lum * 1.55), season_mix);
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough, 0.7, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.6;
+	SPECULAR = 0.22;
+	BACKLIGHT = alb * 0.18;
+}
+"""
+
+var _moss_shader: Shader
+
+func _moss_mat() -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/moss/moss"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _moss_shader == null:
+		_moss_shader = Shader.new()
+		_moss_shader.code = MOSS_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _moss_shader
+	var tint := Color(0.92, 1.0, 0.86)
+	m.set_meta("base_tint", tint)
+	m.set_meta("evergreen", true)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("normal_strength",
+		0.65 if geometry_merge_enabled else 0.95)
+	return m
+
+# One irregular moss cushion: a cluster of squashed, overlapping
+# blobs sunk into the surface below, so the silhouette breaks up
+# instead of reading as a flat ellipse disc. `pos` is the surface
+# point the cushion grows on; `radius` its rough footprint radius.
+func _moss_clump(parent: Node, pos: Vector3, radius: float,
+		r: RandomNumberGenerator) -> void:
+	var blobs := r.randi_range(6, 9)
+	for i in blobs:
+		var a := r.randf() * TAU
+		var d := radius * 0.72 * sqrt(r.randf())
+		var br := radius * r.randf_range(0.34, 0.58)
+		var squash := r.randf_range(0.30, 0.48)
+		var mi := spherem(parent,
+			pos + Vector3(cos(a) * d, br * squash * 0.55, sin(a) * d * 0.85),
+			br, MATS["moss"],
+			Vector3(r.randf_range(0.85, 1.25), squash,
+				r.randf_range(0.8, 1.15)))
+		mi.rotation = Vector3(r.randf_range(-0.14, 0.14),
+			r.randf() * TAU, r.randf_range(-0.14, 0.14))
+
+# ---------- natural rock PBR (ambientCG CC0 Rock 051) ----------
+# Weathered sedimentary boulders, split from the carved masonry
+# (Bricks 076A) so scattered rocks no longer read as cut stone
+# blocks. Triplanar world-space projection like the stone, one
+# tile = 1.5 m. Moss (the photographed Moss 002 cushion) grows
+# only where a real boulder would carry it: patchy mats on the
+# up-facing top and in damp AO crevices, with a dark damp halo
+# at the mat edge; pale lichen speckles the drier faces, soil
+# dirt climbs the base, and winter dusts the top with snow
+# (snow_mix driven by _apply_weather_season).
+const ROCK_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D moss_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform vec3 moss_tint : source_color = vec3(0.92, 1.0, 0.86);
+uniform float tile_m = 1.5;
+uniform float normal_strength = 0.9;
+uniform float snow_mix = 0.0;
+varying vec3 wpos;
+varying vec3 wnormal;
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / tile_m;
+	vec2 uvy = wpos.xz / tile_m;
+	vec2 uvz = wpos.xy / tile_m;
+	vec3 alb = texture(albedo_tex, uvx).rgb * blend.x
+			+ texture(albedo_tex, uvy).rgb * blend.y
+			+ texture(albedo_tex, uvz).rgb * blend.z;
+	float ao = texture(ao_tex, uvx).r * blend.x
+			+ texture(ao_tex, uvy).r * blend.y
+			+ texture(ao_tex, uvz).r * blend.z;
+	float rough = texture(roughness_tex, uvx).r * blend.x
+			+ texture(roughness_tex, uvy).r * blend.y
+			+ texture(roughness_tex, uvz).r * blend.z;
+	alb *= tint;
+	// pull the photo's yellow strata streaks toward neutral grey
+	float lum0 = dot(alb, vec3(0.299, 0.587, 0.114));
+	alb = mix(alb, vec3(lum0), 0.20);
+	float macro = texture(macro_tex, wpos.xz / 7.0 + wpos.yy / 11.0).r;
+	float macro2 = texture(macro_tex, wpos.zy / 2.9 + vec2(0.57, 0.23)).r;
+	alb *= mix(0.78, 1.08, macro) * mix(0.88, 1.04, macro2);
+	// pale lichen speckle on the drier, non-mossy faces
+	float lichen = smoothstep(0.68, 0.88, macro2)
+			* smoothstep(-0.2, 0.35, wnormal.y) * 0.22;
+	alb = mix(alb, vec3(0.72, 0.76, 0.64), lichen);
+	// moss mats: patchy on top, creeping into damp crevices
+	float moss_n = texture(macro_tex, wpos.xz / 1.7 + wpos.yy / 2.6).r;
+	float moss = smoothstep(0.12, 0.62, wnormal.y)
+			* smoothstep(0.22, 0.55, moss_n);
+	moss += (1.0 - ao) * 0.5 * smoothstep(0.36, 0.66, macro)
+			* smoothstep(-0.35, 0.25, wnormal.y);
+	moss = clamp(moss, 0.0, 1.0) * 0.95;
+	// damp halo where the mat thins out
+	alb *= 1.0 - 0.28 * smoothstep(0.05, 0.45, moss)
+			* (1.0 - smoothstep(0.45, 0.85, moss));
+	vec2 mvx = wpos.zy / 0.85;
+	vec2 mvy = wpos.xz / 0.85;
+	vec2 mvz = wpos.xy / 0.85;
+	vec3 moss_col = (texture(moss_tex, mvx).rgb * blend.x
+			+ texture(moss_tex, mvy).rgb * blend.y
+			+ texture(moss_tex, mvz).rgb * blend.z) * moss_tint;
+	moss_col *= mix(0.75, 1.10, macro2);
+	alb = mix(alb, moss_col, moss);
+	// soil dirt climbing the base
+	float dirt = 1.0 - smoothstep(0.0, 0.55, wpos.y);
+	alb = mix(alb, alb * vec3(0.62, 0.54, 0.42), dirt * 0.55);
+	// winter snow resting on the top, moss and all
+	float lum = dot(alb, vec3(0.299, 0.587, 0.114));
+	float snow = smoothstep(0.38, 0.82, wnormal.y) * snow_mix;
+	alb = mix(alb, vec3(0.88, 0.91, 0.94) * (0.45 + lum * 1.15), snow);
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	// the moss cushion softens the rock relief where it grows
+	float nstr = normal_strength * (1.0 - moss * 0.55);
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal) * nstr);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * 1.08 + moss * 0.1, 0.6, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.55;
+	SPECULAR = 0.26;
+}
+"""
+
+var _rock_shader: Shader
+
+func _rock_mat() -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/rock/rock"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _rock_shader == null:
+		_rock_shader = Shader.new()
+		_rock_shader.code = ROCK_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _rock_shader
+	var tint := Color(0.94, 0.95, 0.93)
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("moss_tex",
+		load("res://assets/moss/moss_color" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("normal_strength",
+		0.65 if geometry_merge_enabled else 0.95)
+	return m
+
+# ---------- thatch roof PBR (ambientCG CC0 ThatchedRoof 001A) ----------
+# Photographed straw thatch for the station / shrine / shop roofs.
+# Triplanar world-space projection like the stone, one tile = 2.2 m;
+# on the top face the strands run along world Z (down the station
+# roof's shallow slope). Faint course banding every 0.55 m along the
+# slope axis sells the layered thatch, moss mottles the up-facing
+# surface, and the underside darkens where it faces down. The shrine
+# roofs slope along X instead, so they use the course_axis=1 variant.
+const ROOF_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float tile_m = 2.2;
+uniform float normal_strength = 0.9;
+uniform float course_axis = 0.0;
+// winter roof snow (batch 52): the same world-space drift /
+// glint field as the ground snow (batches 44-51) laid over the
+// thatch slopes. snow_amount follows the season, sun_dir /
+// sparkle / shade the day cycle in _update_daylight. The flat
+// station roof holds a thick blanket; the shop gable keeps
+// less, thickest at the ridge (snow_low_y..snow_high_y) and
+// lodged behind each thatch course, with slide streaks worn
+// down the slope. Other seasons are untouched.
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.0;
+uniform float snow_low_y = 3.0;
+uniform float snow_high_y = 4.75;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+varying vec3 wpos;
+varying vec3 wnormal;
+float rf_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float rf_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(rf_hash12(i), rf_hash12(i + vec2(1, 0)), f.x),
+			mix(rf_hash12(i + vec2(0, 1)), rf_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float rf_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * rf_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float rf_snow_height(vec2 p) {
+	return rf_fbm(p * 0.55) * 0.75 + rf_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / tile_m;
+	vec2 uvy = wpos.xz / tile_m;
+	vec2 uvz = wpos.xy / tile_m;
+	vec3 alb = texture(albedo_tex, uvx).rgb * blend.x
+			+ texture(albedo_tex, uvy).rgb * blend.y
+			+ texture(albedo_tex, uvz).rgb * blend.z;
+	float ao = texture(ao_tex, uvx).r * blend.x
+			+ texture(ao_tex, uvy).r * blend.y
+			+ texture(ao_tex, uvz).r * blend.z;
+	float rough = texture(roughness_tex, uvx).r * blend.x
+			+ texture(roughness_tex, uvy).r * blend.y
+			+ texture(roughness_tex, uvz).r * blend.z;
+	alb *= tint;
+	float macro = texture(macro_tex, wpos.xz / 9.0 + wpos.yy / 13.0).r;
+	float macro2 = texture(macro_tex, wpos.zy / 3.7 + vec2(0.53, 0.21)).r;
+	alb *= mix(0.88, 1.14, macro) * mix(0.92, 1.06, macro2);
+	// thatch courses: a soft shadow line every 0.55 m down the slope
+	float slope_pos = mix(wpos.z, wpos.x, course_axis);
+	float course = fract(slope_pos / 0.75);
+	float course_shadow = mix(0.86, 1.0, smoothstep(0.0, 0.14, course))
+			* (0.94 + 0.06 * smoothstep(0.14, 1.0, course));
+	alb *= mix(1.0, course_shadow, smoothstep(0.25, 0.75, wnormal.y));
+	// moss creeping over the weather side of the thatch
+	float moss_n = texture(macro_tex, wpos.xz / 3.4 + wpos.yy / 5.1).r;
+	float moss = smoothstep(0.25, 0.80, wnormal.y)
+			* smoothstep(0.55, 0.85, moss_n) * 0.35;
+	float lum = dot(alb, vec3(0.299, 0.587, 0.114));
+	alb = mix(alb, vec3(0.16, 0.28, 0.10) * (0.5 + lum * 1.6), moss);
+	// shadowed underside of the thatch slab
+	alb *= mix(0.42, 1.0, smoothstep(-0.7, 0.25, wnormal.y));
+	float rf_cover = 0.0;
+	float rf_crust = 0.0;
+	float rf_top = smoothstep(0.35, 0.75, wnormal.y);
+	vec3 rf_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		vec2 sp = wpos.xz;
+		float drift = rf_fbm(sp * 0.55);
+		float grain = rf_vnoise(sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = rf_snow_height(sp);
+		float hx = rf_snow_height(sp + vec2(e, 0.0));
+		float hz = rf_snow_height(sp + vec2(0.0, e));
+		rf_dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 rf_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n) * 1.08;
+		rf_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		rf_alb = mix(rf_alb, shade_tint * 0.58, hollow * 0.55);
+		rf_crust = smoothstep(0.58, 0.82, rf_fbm(sp * 0.9 + 31.0));
+		// slope hold: the near-flat station roof keeps almost
+		// everything, the 24-degree shop gable sheds some
+		float hold = mix(0.52, 1.0, smoothstep(0.80, 0.99, wnormal.y));
+		// ridge drift: thickest up high, thinning to the eaves
+		float ridge = mix(0.45, 1.0, smoothstep(snow_low_y,
+				snow_high_y, wpos.y));
+		// snow lodged behind each thatch course line and in
+		// the AO crevices stays where the blanket thins
+		float course_snow = (1.0 - smoothstep(0.0, 0.20, course)) * 0.35;
+		float joint_snow = smoothstep(0.78, 0.38, ao) * 0.45;
+		// slide streaks: channels worn down the slope where
+		// snow has slipped off the steep part
+		float across = mix(wpos.x, wpos.z, course_axis);
+		float streak = rf_vnoise(vec2(across * 2.2, slope_pos * 0.35));
+		float slide = smoothstep(0.62, 0.85, streak)
+				* (1.0 - hold) * 0.55;
+		float board = 0.40 + smoothstep(0.28, 0.60,
+				drift * 0.75 + macro * 0.35) * 0.42;
+		rf_cover = snow_amount * snow_strength * rf_top * clamp(
+				board * hold * ridge
+				+ (course_snow + joint_snow) * (0.45 + 0.55 * drift_n)
+				- slide, 0.0, 1.0);
+		// bare thatch where the snow wore off reads frozen-damp
+		alb = mix(alb, alb * vec3(0.72, 0.76, 0.88),
+				snow_amount * rf_top * (1.0 - rf_cover) * 0.55);
+		alb = mix(alb, rf_alb, rf_cover * 0.94);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * 1.15, 0.75, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.55;
+	SPECULAR = 0.22;
+	BACKLIGHT = alb * 0.12;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wore off the slope
+		float damp = rf_top * (1.0 - rf_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.55);
+		SPECULAR = mix(SPECULAR, 0.55, damp * 0.6);
+	}
+	if (rf_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * rf_dn),
+				rf_cover * rf_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, rf_crust),
+				rf_cover);
+		SPECULAR = mix(SPECULAR, 0.42, rf_cover);
+		BACKLIGHT = shade_tint * 0.14 * rf_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = rf_hash12(cell);
+		vec3 facet = normalize(rf_dn + vec3(
+				rf_hash12(cell + 17.0) - 0.5,
+				rf_hash12(cell + 29.0) - 0.5,
+				rf_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * rf_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+}
+"""
+
+var _roof_shader: Shader
+
+func _roof_mat(course_axis := 0.0) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/roof/thatch"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _roof_shader == null:
+		_roof_shader = Shader.new()
+		_roof_shader.code = ROOF_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _roof_shader
+	var tint := Color(1.52, 1.40, 1.20)
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("course_axis", course_axis)
+	m.set_shader_parameter("normal_strength",
+		0.65 if geometry_merge_enabled else 0.95)
+	# winter snow (batch 52): station roof (axis 0) is a near-flat
+	# slab at PLATFORM_Y + 4.42, shop gable (axis 1) ridges at
+	# ~4.7 m and eaves at ~3.0 m; snow_amount follows the season
+	m.set_shader_parameter("snow_strength", 1.0)
+	m.set_shader_parameter("snow_low_y",
+		7.3 if course_axis < 0.5 else 3.0)
+	m.set_shader_parameter("snow_high_y",
+		7.7 if course_axis < 0.5 else 4.75)
+	m.set_shader_parameter("snow_amount",
+		1.0 if _season() == "winter" else 0.0)
+	return m
+
+# ---------- canvas PBR (ambientCG CC0 Fabric 061) ----------
+# Coarse photographed weave for the alighting canopy (and the shop
+# awning). Triplanar world-space projection like the roof, one tile
+# = 1.0 m (the 40 cm scan at 2.5x, so the weave still reads at
+# platform distance without moire). Sewn panel seams with dashed
+# stitching run across the canopy every 1.575 m, macro stains and
+# edge grime break up the big flat slab, and a soft brightness dip
+# between the timber posts (6.175 m span) fakes the canvas sag
+# without touching the geometry. The underside darkens and glows
+# warm against low sun (backlight translucency).
+# Winter canopy snow (batch 54): the same world-space drift /
+# glint field as the ground snow (batches 44-53) laid over the
+# big flat alighting canopy (both coasters share MATS["canvas"]).
+# The near-horizontal tent holds a thicker blanket than the
+# sloped awnings, thickest mid-span where the canvas sags
+# between the timber posts and lodged along the sewn seams;
+# near the posts the beige weave still shows through in patches.
+# snow_amount follows the season, sun_dir / sparkle / shade the
+# day cycle in _update_daylight via _slope_snow_mats. Other
+# seasons are untouched.
+const CANVAS_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float tile_m = 1.0;
+uniform float normal_strength = 0.85;
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 1.0;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+varying vec3 wpos;
+varying vec3 wnormal;
+float cv_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float cv_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(cv_hash12(i), cv_hash12(i + vec2(1, 0)), f.x),
+			mix(cv_hash12(i + vec2(0, 1)), cv_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float cv_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * cv_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float cv_snow_height(vec2 p) {
+	return cv_fbm(p * 0.55) * 0.75 + cv_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / tile_m;
+	vec2 uvy = wpos.xz / tile_m;
+	vec2 uvz = wpos.xy / tile_m;
+	// mip bias softens the fine weave so it does not moire at
+	// grazing angles on the long canopy
+	vec3 alb = texture(albedo_tex, uvx, 0.9).rgb * blend.x
+			+ texture(albedo_tex, uvy, 0.9).rgb * blend.y
+			+ texture(albedo_tex, uvz, 0.9).rgb * blend.z;
+	float ao = texture(ao_tex, uvx, 0.9).r * blend.x
+			+ texture(ao_tex, uvy, 0.9).r * blend.y
+			+ texture(ao_tex, uvz, 0.9).r * blend.z;
+	float rough = texture(roughness_tex, uvx, 0.9).r * blend.x
+			+ texture(roughness_tex, uvy, 0.9).r * blend.y
+			+ texture(roughness_tex, uvz, 0.9).r * blend.z;
+	alb *= tint;
+	// large weather stains + fine grime mottle
+	float macro = texture(macro_tex, wpos.xz / 7.0 + wpos.yy / 11.0).r;
+	float macro2 = texture(macro_tex, wpos.xz / 2.3 + vec2(0.37, 0.71)).r;
+	alb *= mix(0.74, 1.08, macro) * mix(0.88, 1.05, macro2);
+	float stain = smoothstep(0.62, 0.92,
+			texture(macro_tex, wpos.xz / 4.1 + vec2(0.83, 0.19)).r);
+	alb = mix(alb, alb * vec3(0.66, 0.62, 0.52), stain * 0.7);
+	// sewn panels: seam shadow + dashed stitching every 1.575 m in X,
+	// only on the broad top/bottom faces
+	float face = smoothstep(0.45, 0.85, abs(wnormal.y));
+	float seam_d = abs(fract(wpos.x / 1.575) - 0.5) * 1.575;
+	float seam = (1.0 - smoothstep(0.012, 0.045, seam_d)) * face;
+	alb *= 1.0 - seam * 0.38;
+	float stitch_d = abs(abs(fract(wpos.x / 1.575) - 0.5) * 1.575 - 0.055);
+	float stitch = (1.0 - smoothstep(0.006, 0.020, stitch_d))
+			* step(0.45, fract(wpos.z / 0.09)) * face;
+	alb = mix(alb, alb * 1.35 + vec3(0.05), stitch * 0.5);
+	// canvas sag between the timber posts: soft dip mid-span
+	float span = fract((wpos.x + 12.35) / 6.175);
+	float sag = sin(span * 3.14159);
+	alb *= mix(1.0, 0.90 + 0.10 * sag, face);
+	// wrinkle streaks running down the slope (stretched noise)
+	float wrinkle = texture(macro_tex,
+			vec2(wpos.x / 0.55, wpos.z / 3.0)).r;
+	alb *= mix(1.0, mix(0.94, 1.04, wrinkle), face);
+	// shadowed underside, warm translucency against low sun
+	alb *= mix(0.90, 1.0, smoothstep(-0.7, 0.25, wnormal.y));
+	// winter snow blanket on the flat canopy (batch 54)
+	float cv_cover = 0.0;
+	float cv_crust = 0.0;
+	float cv_top = smoothstep(0.35, 0.75, wnormal.y);
+	vec3 cv_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		vec2 sp = wpos.xz;
+		float drift = cv_fbm(sp * 0.55);
+		float grain = cv_vnoise(sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = cv_snow_height(sp);
+		float hx = cv_snow_height(sp + vec2(e, 0.0));
+		float hz = cv_snow_height(sp + vec2(0.0, e));
+		cv_dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 cv_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n) * 1.08;
+		cv_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		cv_alb = mix(cv_alb, shade_tint * 0.58, hollow * 0.55);
+		cv_crust = smoothstep(0.58, 0.82, cv_fbm(sp * 0.9 + 31.0));
+		// near-flat tent: thick blanket, deepest mid-span
+		// where the canvas sags between the posts, lodged
+		// along the sewn seams and in the weave AO; the
+		// wrinkle streaks melt thin first
+		float seam_snow = seam * 0.35
+				+ smoothstep(0.78, 0.38, ao) * 0.30;
+		float melt = smoothstep(0.62, 0.85, wrinkle) * 0.26
+				* (1.0 - sag * 0.55);
+		float board = 0.44 + smoothstep(0.28, 0.60,
+				drift * 0.80 + macro * 0.30) * 0.42;
+		cv_cover = snow_amount * snow_strength * cv_top * clamp(
+				board * (0.62 + 0.48 * sag)
+				+ seam_snow * (0.45 + 0.55 * drift_n)
+				- melt, 0.0, 1.0);
+		// bare canvas where the snow wore off reads frozen-damp
+		alb = mix(alb, alb * vec3(0.72, 0.76, 0.88),
+				snow_amount * cv_top * (1.0 - cv_cover) * 0.50);
+		alb = mix(alb, cv_alb, cv_cover * 0.88);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * 1.1, 0.8, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.5;
+	SPECULAR = 0.18;
+	BACKLIGHT = alb * 0.55;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wore off the canvas;
+		// the blanket also dims the warm translucency, seen
+		// from underneath as well as on top
+		float damp = cv_top * (1.0 - cv_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.50);
+		SPECULAR = mix(SPECULAR, 0.50, damp * 0.55);
+		BACKLIGHT *= 1.0 - snow_amount * face * 0.45
+				- cv_cover * 0.35;
+	}
+	if (cv_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * cv_dn),
+				cv_cover * cv_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, cv_crust),
+				cv_cover);
+		SPECULAR = mix(SPECULAR, 0.42, cv_cover);
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = cv_hash12(cell);
+		vec3 facet = normalize(cv_dn + vec3(
+				cv_hash12(cell + 17.0) - 0.5,
+				cv_hash12(cell + 29.0) - 0.5,
+				cv_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * cv_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+}
+"""
+
+var _canvas_shader: Shader
+
+func _canvas_mat() -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/canvas/canvas"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _canvas_shader == null:
+		_canvas_shader = Shader.new()
+		_canvas_shader.code = CANVAS_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _canvas_shader
+	var tint := Color(1.16, 1.04, 0.86)
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("normal_strength",
+		0.6 if geometry_merge_enabled else 0.85)
+	# winter snow (batch 54): season + day-cycle driven
+	m.set_shader_parameter("snow_amount",
+		1.0 if _season() == "winter" else 0.0)
+	_slope_snow_mats.append(m)
+	return m
+
+# ---------- stall awning canvas + printed tin cans ----------
+# Batch 29: the snack-stall striped awning was flat salmon/cream
+# paint and every can / goods item along the guest route was a
+# flat _pmat colour. The awning reuses the Fabric 061 canvas maps
+# (CC0) tinted red / cream -- the stripes stay geometric, the
+# shader adds weave, sewn seams with stitching at the stripe
+# edges, sun-fade patches, weather stains and slope wrinkles.
+# Cans reuse the PaintedMetal 011 maps (CC0) as a printed-tin
+# label: vivid colour, cream centre band with pinstripes, bare
+# silver rims and lid, sparse chips where the tin shows through.
+# Face UVs (kept by the geometry merge) drive the label bands, so
+# merged Web/Android cans keep their labels.
+# Winter awning snow (batch 53): the same world-space drift /
+# glint field as the ground snow (batches 44-52) laid over the
+# canvas slopes (snack stall + expedition shop). The flexible
+# canvas sheds more than the thatch, so the blanket stays thin
+# enough for the red/cream stripes to show through, thickest
+# at the top edge and lodged along the sewn seams. snow_amount
+# follows the season, sun_dir / sparkle / shade the day cycle
+# in _update_daylight via _slope_snow_mats. Other seasons are
+# untouched.
+var _slope_snow_mats: Array = []  # awning + carousel + alighting canopy + ferris snow
+const AWNING_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float tile_m = 0.6;
+uniform float seam_axis = 0.0;
+uniform float seam_period = 1.05;
+uniform float seam_offset = 0.0;
+uniform float seed_v = 0.0;
+uniform float normal_strength = 0.85;
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.90;
+uniform float snow_low_y = 2.35;
+uniform float snow_high_y = 3.05;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+varying vec3 wpos;
+varying vec3 wnormal;
+float aw_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float aw_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(aw_hash12(i), aw_hash12(i + vec2(1, 0)), f.x),
+			mix(aw_hash12(i + vec2(0, 1)), aw_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float aw_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * aw_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float aw_snow_height(vec2 p) {
+	return aw_fbm(p * 0.55) * 0.75 + aw_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / tile_m + seed_v;
+	vec2 uvy = wpos.xz / tile_m + seed_v;
+	vec2 uvz = wpos.xy / tile_m + seed_v;
+	vec3 alb = texture(albedo_tex, uvx, 0.7).rgb * blend.x
+			+ texture(albedo_tex, uvy, 0.7).rgb * blend.y
+			+ texture(albedo_tex, uvz, 0.7).rgb * blend.z;
+	float ao = texture(ao_tex, uvx, 0.7).r * blend.x
+			+ texture(ao_tex, uvy, 0.7).r * blend.y
+			+ texture(ao_tex, uvz, 0.7).r * blend.z;
+	float rough = texture(roughness_tex, uvx, 0.7).r * blend.x
+			+ texture(roughness_tex, uvy, 0.7).r * blend.y
+			+ texture(roughness_tex, uvz, 0.7).r * blend.z;
+	alb *= tint;
+	// sun-fade patches + weather stains + fine grime
+	float macro = texture(macro_tex, wpos.xz / 3.4 + seed_v).r;
+	float macro2 = texture(macro_tex, wpos.xz / 1.4 + vec2(0.37, 0.71)).r;
+	alb *= mix(0.80, 1.10, macro) * mix(0.90, 1.05, macro2);
+	float fade = smoothstep(0.55, 0.95, macro);
+	alb = mix(alb, alb * 0.72 + vec3(0.16, 0.14, 0.12), fade * 0.45);
+	float stain = smoothstep(0.66, 0.94,
+			texture(macro_tex, wpos.xz / 2.2 + vec2(0.83, 0.19)).r);
+	alb = mix(alb, alb * vec3(0.68, 0.64, 0.54), stain * 0.65);
+	// sewn seams at the stripe edges: shadow line + dashed stitch
+	float face = smoothstep(0.45, 0.85, abs(wnormal.y));
+	float scoord = mix(wpos.x, wpos.z, seam_axis);
+	float ocoord = mix(wpos.z, wpos.x, seam_axis);
+	float seam_d = abs(fract((scoord - seam_offset) / seam_period) - 0.5)
+			* seam_period;
+	float seam = (1.0 - smoothstep(0.008, 0.035, seam_d)) * face;
+	alb *= 1.0 - seam * 0.42;
+	float stitch_d = abs(abs(fract((scoord - seam_offset) / seam_period)
+			- 0.5) * seam_period - 0.045);
+	float stitch = (1.0 - smoothstep(0.005, 0.016, stitch_d))
+			* step(0.45, fract(ocoord / 0.07)) * face;
+	alb = mix(alb, alb * 1.4 + vec3(0.06), stitch * 0.55);
+	// wrinkle streaks running down the slope
+	float wrinkle = texture(macro_tex,
+			vec2(scoord / 0.42, ocoord / 2.6) + seed_v).r;
+	alb *= mix(1.0, mix(0.92, 1.05, wrinkle), face);
+	// shadowed underside, warm translucency against low sun
+	alb *= mix(0.88, 1.0, smoothstep(-0.7, 0.25, wnormal.y));
+	// winter snow blanket on the canvas slope (batch 53)
+	float aw_cover = 0.0;
+	float aw_crust = 0.0;
+	float aw_top = smoothstep(0.35, 0.75, wnormal.y);
+	vec3 aw_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		vec2 sp = wpos.xz;
+		float drift = aw_fbm(sp * 0.55);
+		float grain = aw_vnoise(sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = aw_snow_height(sp);
+		float hx = aw_snow_height(sp + vec2(e, 0.0));
+		float hz = aw_snow_height(sp + vec2(0.0, e));
+		aw_dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 aw_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n) * 1.08;
+		aw_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		aw_alb = mix(aw_alb, shade_tint * 0.58, hollow * 0.55);
+		aw_crust = smoothstep(0.58, 0.82, aw_fbm(sp * 0.9 + 31.0));
+		// flexible canvas sheds: thin blanket, stripes show
+		// through; thickest at the top edge, lodged along
+		// the sewn seams and in the weave AO
+		float hold = mix(0.70, 1.0, smoothstep(0.80, 0.99, wnormal.y));
+		float ridge = mix(0.55, 1.0, smoothstep(snow_low_y,
+				snow_high_y, wpos.y));
+		float seam_snow = seam * 0.35
+				+ smoothstep(0.78, 0.38, ao) * 0.30;
+		float slide = smoothstep(0.62, 0.85, wrinkle)
+				* (1.0 - hold) * 0.50;
+		float board = 0.50 + smoothstep(0.30, 0.58,
+				drift * 0.80 + macro * 0.30) * 0.42;
+		aw_cover = snow_amount * snow_strength * aw_top * clamp(
+				board * hold * ridge
+				+ seam_snow * (0.45 + 0.55 * drift_n)
+				- slide, 0.0, 1.0);
+		// bare canvas where the snow wore off reads frozen-damp
+		alb = mix(alb, alb * vec3(0.72, 0.76, 0.88),
+				snow_amount * aw_top * (1.0 - aw_cover) * 0.50);
+		alb = mix(alb, aw_alb, aw_cover * 0.92);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * 1.1, 0.8, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.5;
+	SPECULAR = 0.18;
+	BACKLIGHT = alb * 0.5;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wore off the canvas;
+		// the blanket also dims the warm translucency
+		float damp = aw_top * (1.0 - aw_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.50);
+		SPECULAR = mix(SPECULAR, 0.50, damp * 0.55);
+		BACKLIGHT *= 1.0 - aw_cover * 0.65;
+	}
+	if (aw_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * aw_dn),
+				aw_cover * aw_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, aw_crust),
+				aw_cover);
+		SPECULAR = mix(SPECULAR, 0.42, aw_cover);
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = aw_hash12(cell);
+		vec3 facet = normalize(aw_dn + vec3(
+				aw_hash12(cell + 17.0) - 0.5,
+				aw_hash12(cell + 29.0) - 0.5,
+				aw_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * aw_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+}
+"""
+
+var _awning_shader: Shader
+
+func _awning_canvas_mat(tint: Color, fallback: Color,
+		seam_axis := 0.0, seam_period := 1.05,
+		seam_offset := 0.0, seed_v := 0.0) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/canvas/canvas"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		var fb := _pmat(fallback, 0.85)
+		fb.set_meta("base_tint", fallback)
+		return fb
+	if _awning_shader == null:
+		_awning_shader = Shader.new()
+		_awning_shader.code = AWNING_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _awning_shader
+	m.set_meta("base_tint", fallback)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("seam_axis", seam_axis)
+	m.set_shader_parameter("seam_period", seam_period)
+	m.set_shader_parameter("seam_offset", seam_offset)
+	m.set_shader_parameter("seed_v", seed_v)
+	m.set_shader_parameter("normal_strength",
+		0.6 if geometry_merge_enabled else 0.85)
+	# winter snow (batch 53): season + day-cycle driven
+	m.set_shader_parameter("snow_amount",
+		1.0 if _season() == "winter" else 0.0)
+	_slope_snow_mats.append(m)
+	return m
+
+# ---------- flag / banner / carpet cloth (Fabric 061 reuse) ----------
+# Batch 30: the expedition-flag decor, the Kenney platform banners
+# and the priority-lane gold carpet were flat _pmat colours. They
+# reuse the Fabric 061 canvas maps (CC0) at a finer 0.45 m tile:
+# photographed weave, sun-fade patches that wash the dye toward
+# pale, weather stains, a stitched hem near the face-UV edges
+# (box cloth only) and strong backlight so low sun glows through
+# the cloth. Banner mode keeps the Kenney colormap design and
+# only modulates it with weave / fade / grime.
+const FLAG_CLOTH_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D colormap_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float tile_m = 0.45;
+uniform float seed_v = 0.0;
+uniform float hem_amount = 1.0;
+uniform float use_colormap = 0.0;
+uniform float normal_strength = 0.85;
+varying vec3 wpos;
+varying vec3 wnormal;
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / tile_m + seed_v;
+	vec2 uvy = wpos.xz / tile_m + seed_v;
+	vec2 uvz = wpos.xy / tile_m + seed_v;
+	vec3 weave = texture(albedo_tex, uvx, 0.5).rgb * blend.x
+			+ texture(albedo_tex, uvy, 0.5).rgb * blend.y
+			+ texture(albedo_tex, uvz, 0.5).rgb * blend.z;
+	float ao = texture(ao_tex, uvx, 0.5).r * blend.x
+			+ texture(ao_tex, uvy, 0.5).r * blend.y
+			+ texture(ao_tex, uvz, 0.5).r * blend.z;
+	float rough = texture(roughness_tex, uvx, 0.5).r * blend.x
+			+ texture(roughness_tex, uvy, 0.5).r * blend.y
+			+ texture(roughness_tex, uvz, 0.5).r * blend.z;
+	// dyed cloth: tint through the weave luminance so the coarse
+	// threads read; banner mode keeps its printed colormap design
+	float lum = dot(weave, vec3(0.333));
+	vec3 alb = tint * mix(0.72, 1.18, lum);
+	if (use_colormap > 0.5) {
+		vec3 cmap = texture(colormap_tex, UV).rgb;
+		alb = cmap * mix(0.80, 1.12, lum);
+	}
+	alb *= mix(0.88, 1.0, ao);
+	// sun-fade patches: dye washes toward pale where the macro
+	// noise is high; weather stains darken toward brown-grey
+	float macro = texture(macro_tex, wpos.xy / 1.6 + wpos.zz / 2.1
+			+ seed_v).r;
+	float macro2 = texture(macro_tex, wpos.zy / 0.7
+			+ vec2(0.37, 0.71) + seed_v).r;
+	alb *= mix(0.86, 1.06, macro) * mix(0.93, 1.04, macro2);
+	float fade = smoothstep(0.55, 0.95, macro);
+	float grey = dot(alb, vec3(0.333));
+	alb = mix(alb, vec3(grey) * 1.12 + vec3(0.05, 0.045, 0.035),
+			fade * 0.42);
+	float stain = smoothstep(0.68, 0.95,
+			texture(macro_tex, wpos.xz / 1.1 + vec2(0.83, 0.19)
+			+ seed_v).r);
+	alb = mix(alb, alb * vec3(0.70, 0.66, 0.56), stain * 0.6);
+	// stitched hem near the face-UV edges (box cloth / carpet):
+	// shadow line + dashed stitching just inside the border
+	vec2 edge = min(UV, 1.0 - UV);
+	float edge_d = min(edge.x, edge.y);
+	float hem = (1.0 - smoothstep(0.015, 0.05, edge_d)) * hem_amount;
+	alb *= 1.0 - hem * 0.30;
+	float stitch_d = abs(edge_d - 0.075);
+	float dash = step(0.45, fract((UV.x + UV.y) * 26.0));
+	float stitch = (1.0 - smoothstep(0.008, 0.025, stitch_d))
+			* dash * hem_amount;
+	alb = mix(alb, alb * 1.35 + vec3(0.06), stitch * 0.55);
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * 1.1, 0.82, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.5;
+	SPECULAR = 0.15;
+	// thin cloth: low sun glows through the weave
+	BACKLIGHT = alb * 0.75;
+}
+"""
+
+var _flag_cloth_shader: Shader
+
+func _flag_cloth_mat(tint: Color, fallback: Color, seed_v := 0.0,
+		hem_amount := 1.0, colormap: Texture2D = null) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/canvas/canvas"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		var fb := _pmat(fallback, 0.9)
+		fb.set_meta("base_tint", fallback)
+		return fb
+	if _flag_cloth_shader == null:
+		_flag_cloth_shader = Shader.new()
+		_flag_cloth_shader.code = FLAG_CLOTH_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _flag_cloth_shader
+	m.set_meta("base_tint", fallback)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("seed_v", seed_v)
+	m.set_shader_parameter("hem_amount", hem_amount)
+	if colormap != null:
+		m.set_shader_parameter("colormap_tex", colormap)
+		m.set_shader_parameter("use_colormap", 1.0)
+	m.set_shader_parameter("normal_strength",
+		0.6 if geometry_merge_enabled else 0.85)
+	return m
+
+func _banner_cloth_apply(inst: Node) -> void:
+	# Kenney banner: keep the colormap design, add cloth weave /
+	# fade / backlight over it (hem off: UVs are atlas coords)
+	if inst == null:
+		return
+	if inst is MeshInstance3D:
+		var mi := inst as MeshInstance3D
+		if mi.mesh:
+			for si in mi.mesh.get_surface_count():
+				var m := mi.get_surface_override_material(si)
+				if m == null:
+					m = mi.mesh.surface_get_material(si)
+				if m is BaseMaterial3D \
+						and (m as BaseMaterial3D).albedo_texture != null:
+					mi.set_surface_override_material(si,
+						_flag_cloth_mat(Color.WHITE, Color(0.7, 0.3, 0.2),
+							0.43, 0.0,
+							(m as BaseMaterial3D).albedo_texture))
+	for c in inst.get_children():
+		_banner_cloth_apply(c)
+
+# ---------- fallback people cloth / skin / hair (batch 38) ----------
+# The procedural fallback rig (load-failure / --chars=procedural)
+# wore flat _pmat colours: noise-tinted shirt/pants, plain skin
+# and hair, flat shoes, and flat seasonal outfit panels. Cloth
+# reuses the Fabric 061 canvas maps (CC0) as a fine weave in
+# MODEL space (metres) so it rides with each joint segment and
+# never swims while walking or seated; winter coats get quilted
+# stitch rows. Skin is procedural: fine pore mottle, rosy tone
+# variation, oily roughness variation and a warm backlight fake
+# for subsurface glow at low sun. Hair draws strand lines from
+# the mesh UVs with a specular sheen band. Shoes reuse the
+# Leather 023 hide PBR. PC keeps 2K maps, Web/Android/low 1K.
+const PERSON_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float mode = 0.0;  // 0 cloth, 1 skin, 2 hair
+uniform float tile_m = 0.30;
+uniform float seed_v = 0.0;
+uniform float quilt = 0.0;
+uniform float normal_strength = 0.7;
+varying vec3 lpos;
+varying vec3 lnormal;
+void vertex() {
+	lpos = VERTEX + vec3(seed_v * 7.31, seed_v * 3.17, seed_v * 5.53);
+	lnormal = NORMAL;
+}
+void fragment() {
+	vec3 an = abs(lnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = lpos.zy / tile_m;
+	vec2 uvy = lpos.xz / tile_m;
+	vec2 uvz = lpos.xy / tile_m;
+	vec3 weave = texture(albedo_tex, uvx, 0.5).rgb * blend.x
+			+ texture(albedo_tex, uvy, 0.5).rgb * blend.y
+			+ texture(albedo_tex, uvz, 0.5).rgb * blend.z;
+	float ao = texture(ao_tex, uvx, 0.5).r * blend.x
+			+ texture(ao_tex, uvy, 0.5).r * blend.y
+			+ texture(ao_tex, uvz, 0.5).r * blend.z;
+	float rough_map = texture(roughness_tex, uvx, 0.5).r * blend.x
+			+ texture(roughness_tex, uvy, 0.5).r * blend.y
+			+ texture(roughness_tex, uvz, 0.5).r * blend.z;
+	float macro = texture(macro_tex, lpos.xy / 0.55
+			+ vec2(0.19, 0.63)).r;
+	float macro2 = texture(macro_tex, lpos.zy / 0.23
+			+ vec2(0.71, 0.29)).r;
+	vec3 alb;
+	float rough;
+	float spec;
+	vec3 back;
+	if (mode < 0.5) {
+		// dyed cloth: tint through the weave luminance, gentle
+		// fade / grime mottle, optional quilted stitch rows
+		float lum = dot(weave, vec3(0.333));
+		alb = tint * mix(0.66, 1.22, lum);
+		alb *= mix(0.90, 1.05, macro) * mix(0.94, 1.03, macro2);
+		float fade = smoothstep(0.60, 0.95, macro);
+		float grey = dot(alb, vec3(0.333));
+		alb = mix(alb, vec3(grey) * 1.10 + vec3(0.04),
+				fade * 0.28);
+		alb *= mix(0.78, 1.0, ao);
+		if (quilt > 0.5) {
+			float row = abs(fract(lpos.y / 0.24) - 0.5) * 0.24;
+			float seam = 1.0 - smoothstep(0.004, 0.018, row);
+			alb *= 1.0 - seam * 0.38;
+			float puff = sin(fract(lpos.y / 0.24) * 3.14159);
+			alb *= mix(0.92, 1.05, puff);
+			float stitch_d = abs(row - 0.030);
+			float dash = step(0.40, fract(lpos.x / 0.045));
+			float stitch = (1.0 - smoothstep(0.003, 0.010,
+					stitch_d)) * dash;
+			alb = mix(alb, alb * 1.4 + vec3(0.05), stitch * 0.5);
+		}
+		rough = clamp(rough_map * 1.08, 0.84, 1.0);
+		spec = 0.16;
+		back = alb * 0.30;
+	} else if (mode < 1.5) {
+		// skin: pore-scale mottle + rosy patches, oily sheen
+		// variation, warm backlight as subsurface fake
+		float pore = texture(macro_tex, lpos.xy / 0.045).r
+				* blend.z
+				+ texture(macro_tex, lpos.zy / 0.045).r
+				* blend.x
+				+ texture(macro_tex, lpos.xz / 0.045).r
+				* blend.y;
+		alb = tint * mix(0.94, 1.05, pore);
+		alb *= mix(0.96, 1.03, macro);
+		alb = mix(alb, alb * vec3(1.06, 0.90, 0.88),
+				smoothstep(0.55, 0.9, macro2) * 0.55);
+		rough = clamp(0.56 + (pore - 0.5) * 0.16
+				+ (macro - 0.5) * 0.08, 0.42, 0.68);
+		spec = 0.38;
+		back = tint * vec3(0.42, 0.26, 0.20);
+	} else {
+		// hair: strand lines along the mesh UV flow with a
+		// sheen band; tone varies per lock via macro noise
+		float strand = fract(UV.x * 72.0 + macro * 2.4
+				+ UV.y * 1.5);
+		float profile = smoothstep(0.0, 0.45, strand)
+				* (1.0 - smoothstep(0.55, 1.0, strand));
+		alb = tint * mix(0.62, 1.28, profile);
+		alb *= mix(0.82, 1.12, macro2);
+		rough = clamp(0.62 - profile * 0.30, 0.32, 0.68);
+		spec = 0.55;
+		back = tint * 0.22;
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(lnormal.x + 0.0001);
+	float sy = sign(lnormal.y + 0.0001);
+	float sz = sign(lnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 local_n = normalize(lnormal + (normalize(wn) - lnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * MODEL_MATRIX
+			* vec4(local_n, 0.0)).xyz);
+	ROUGHNESS = rough;
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.4;
+	SPECULAR = spec;
+	BACKLIGHT = back;
+}
+"""
+
+var _person_shader: Shader
+var _person_mat_cache := {}
+
+func _person_mat(kind: String, tint: Color, seed_v := 0,
+		quilt := false) -> Material:
+	var cache_key := kind + "|" + str(tint) + "|" + str(seed_v) \
+			+ "|" + str(quilt) + "|" + str(geometry_merge_enabled) \
+			+ quality_tier
+	if _person_mat_cache.has(cache_key):
+		return _person_mat_cache[cache_key]
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/canvas/canvas"
+	var result: Material
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		var fb_rough := 0.9 if kind == "cloth" else \
+				(0.56 if kind == "skin" else 0.6)
+		var fb := _pmat(tint, fb_rough)
+		fb.set_meta("base_tint", tint)
+		result = fb
+	else:
+		if _person_shader == null:
+			_person_shader = Shader.new()
+			_person_shader.code = PERSON_SHADER
+		var m := ShaderMaterial.new()
+		m.shader = _person_shader
+		m.set_meta("base_tint", tint)
+		m.set_shader_parameter("albedo_tex",
+			load(base + "_color" + suffix + ".jpg"))
+		m.set_shader_parameter("normal_tex",
+			load(base + "_normal" + suffix + ".jpg"))
+		m.set_shader_parameter("roughness_tex",
+			load(base + "_rough" + suffix + ".jpg"))
+		m.set_shader_parameter("ao_tex",
+			load(base + "_ao" + suffix + ".jpg"))
+		m.set_shader_parameter("macro_tex",
+			_noise_tex(7331, 0.05, 0.5, 0.9))
+		m.set_shader_parameter("tint", tint)
+		m.set_shader_parameter("seed_v", float(seed_v % 13) * 0.37)
+		m.set_shader_parameter("quilt", 1.0 if quilt else 0.0)
+		match kind:
+			"skin":
+				m.set_shader_parameter("mode", 1.0)
+				m.set_shader_parameter("tile_m", 0.09)
+				m.set_shader_parameter("normal_strength", 0.18)
+			"hair":
+				m.set_shader_parameter("mode", 2.0)
+				m.set_shader_parameter("tile_m", 0.12)
+				m.set_shader_parameter("normal_strength", 0.25)
+			_:
+				m.set_shader_parameter("mode", 0.0)
+				m.set_shader_parameter("tile_m", 0.24)
+				m.set_shader_parameter("normal_strength",
+					0.65 if geometry_merge_enabled else 0.90)
+		result = m
+	_person_mat_cache[cache_key] = result
+	return result
+
+# ---------- guest hand items PBR (batch 43) ----------
+# Umbrella canopy, shopping bag and glasses frames were inline flat
+# colours. One shader, five modes, all reusing CC0 maps already in
+# the project: Fabric 061 weave for the canopy (8 sewn panels with
+# seam stitching and a hem band, drawn from the canopy-local angle
+# so it rides with the guest), Paper 001 fibre for the kraft bag
+# and its label (printed frame / diamond logo / text bars from the
+# box face UVs, so the print survives static merging), Plastic
+# 013 B scratches under tortoiseshell acetate for the glasses
+# frames, Plastic 018 B dirty-glass for the summer sunglasses.
+# The wet uniform follows the weather in _update_daylight: rain
+# darkens and glosses the canopy with droplet glints, dampens the
+# paper bag and beads on the frames. PC keeps 2K maps,
+# Web/Android (merged) and low tier use 1K.
+const HAND_ITEM_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float mode = 0.0;
+uniform float tile_m = 0.2;
+uniform float seed_v = 0.0;
+uniform float wet = 0.0;
+uniform float print_amount = 1.0;
+uniform float normal_strength = 0.7;
+varying vec3 lpos;
+varying vec3 lnormal;
+void vertex() {
+	lpos = VERTEX + vec3(seed_v * 3.71, seed_v * 1.93, seed_v * 2.87);
+	lnormal = NORMAL;
+}
+void fragment() {
+	vec3 an = abs(lnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = lpos.zy / tile_m;
+	vec2 uvy = lpos.xz / tile_m;
+	vec2 uvz = lpos.xy / tile_m;
+	vec3 tex = texture(albedo_tex, uvx, 0.5).rgb * blend.x
+			+ texture(albedo_tex, uvy, 0.5).rgb * blend.y
+			+ texture(albedo_tex, uvz, 0.5).rgb * blend.z;
+	float ao = texture(ao_tex, uvx, 0.5).r * blend.x
+			+ texture(ao_tex, uvy, 0.5).r * blend.y
+			+ texture(ao_tex, uvz, 0.5).r * blend.z;
+	float rough_map = texture(roughness_tex, uvx, 0.5).r * blend.x
+			+ texture(roughness_tex, uvy, 0.5).r * blend.y
+			+ texture(roughness_tex, uvz, 0.5).r * blend.z;
+	float lum = dot(tex, vec3(0.333));
+	float macro = texture(macro_tex, lpos.xy / 0.42
+			+ lpos.zz / 0.31 + seed_v).r;
+	float macro2 = texture(macro_tex, lpos.zy / 0.13
+			+ vec2(0.37, 0.71) + seed_v).r;
+	float drop = smoothstep(0.72, 0.95,
+			texture(macro_tex, lpos.xz / 0.030 + seed_v).r
+			* texture(macro_tex, lpos.zy / 0.043
+			+ vec2(0.61, 0.23)).r * 1.7);
+	vec3 alb;
+	float rough;
+	float spec;
+	vec3 back = vec3(0.0);
+	vec3 emis = vec3(0.0);
+	if (mode < 0.5) {
+		// umbrella canopy: dyed weave in 8 sewn panels
+		vec3 cp = lpos - vec3(seed_v * 3.71, seed_v * 1.93,
+				seed_v * 2.87);
+		float ang = atan(cp.z, cp.x);
+		float panel_f = (ang / 6.28318 + 0.5) * 8.0;
+		float panel = floor(panel_f);
+		float pf = fract(panel_f);
+		float seam_d = min(pf, 1.0 - pf);
+		float seam = 1.0 - smoothstep(0.0, 0.05, seam_d);
+		float rad = length(cp.xz);
+		float alt = mod(panel, 2.0);
+		alb = tint * mix(0.90, 1.07, alt) * mix(0.70, 1.20, lum);
+		alb *= mix(0.92, 1.04, macro) * mix(0.95, 1.03, macro2);
+		float fade = smoothstep(0.62, 0.95, macro);
+		float grey = dot(alb, vec3(0.333));
+		alb = mix(alb, vec3(grey) * 1.08 + vec3(0.03), fade * 0.22);
+		alb *= 1.0 - seam * 0.38;
+		float stitch = (1.0 - smoothstep(0.006, 0.016,
+				abs(seam_d - 0.040)))
+				* step(0.45, fract(rad / 0.045));
+		alb = mix(alb, alb * 1.4 + vec3(0.04), stitch * 0.45);
+		float hem = smoothstep(0.530, 0.565, rad);
+		alb *= mix(1.0, 0.80, hem);
+		float hem_stitch = (1.0 - smoothstep(0.004, 0.011,
+				abs(rad - 0.545)))
+				* step(0.4, fract(panel_f * 6.0));
+		alb = mix(alb, alb * 1.4 + vec3(0.04), hem_stitch * 0.5);
+		float under = 1.0 - smoothstep(-0.30, 0.05, lnormal.y);
+		alb *= mix(1.0, 0.52, under);
+		alb = mix(alb, alb * vec3(0.90, 0.95, 1.08), under * 0.5);
+		alb *= mix(0.80, 1.0, ao);
+		// rain: soaked cloth darkens, glosses, beads droplets
+		alb *= mix(1.0, 0.62, wet);
+		alb = mix(alb, alb * 1.25 + vec3(0.025), drop * wet * 0.40);
+		rough = mix(clamp(rough_map * 0.95, 0.70, 0.95), 0.38, wet)
+				- drop * wet * 0.10;
+		spec = mix(0.25, 0.62, wet);
+		back = alb * 0.34 * (1.0 - wet * 0.55);
+	} else if (mode < 2.5) {
+		// kraft shopping bag / printed label: paper fibre with
+		// face-UV print (frame, diamond logo, text bars)
+		alb = tint * mix(0.76, 1.16, lum);
+		alb *= mix(0.93, 1.04, macro) * mix(0.96, 1.02, macro2);
+		alb *= mix(0.82, 1.0, ao);
+		if (print_amount > 0.5) {
+			vec2 p = UV;
+			vec3 ink = mode < 1.5 ? vec3(0.15, 0.33, 0.30)
+					: vec3(0.60, 0.24, 0.15);
+			float edge_d = min(min(p.x, 1.0 - p.x),
+					min(p.y, 1.0 - p.y));
+			float frame = 1.0 - smoothstep(0.006, 0.014,
+					abs(edge_d - 0.075));
+			float dd = abs(p.x - 0.5) * 1.35 + abs(p.y - 0.5);
+			float ring = 1.0 - smoothstep(0.008, 0.018,
+					abs(dd - 0.165));
+			float dot_in = 1.0 - smoothstep(0.040, 0.055, dd);
+			float bar_y = min(abs(p.y - 0.235), abs(p.y - 0.765));
+			float bars = (1.0 - smoothstep(0.012, 0.022, bar_y))
+					* step(0.30, p.x) * step(p.x, 0.70)
+					* step(0.35, fract(p.x / 0.055));
+			float print_m = clamp(frame + ring + dot_in
+					+ bars * 0.85, 0.0, 1.0);
+			alb = mix(alb, ink * mix(0.85, 1.1, lum),
+					print_m * 0.82);
+			// gusset fold shading near the side edges
+			float fold = 1.0 - smoothstep(0.02, 0.10,
+					min(p.x, 1.0 - p.x));
+			alb *= 1.0 - fold * 0.16;
+		}
+		// damp paper darkens and loses its matte dryness
+		alb *= mix(1.0, 0.80, wet);
+		rough = mix(clamp(rough_map * 1.05, 0.82, 0.97), 0.52, wet);
+		spec = mix(0.18, 0.45, wet);
+	} else if (mode < 3.5) {
+		// tortoiseshell acetate glasses frame over scratched
+		// plastic grain; amber patches in dark brown
+		float patch = smoothstep(0.42, 0.82,
+				macro * 0.55 + macro2 * 0.60);
+		vec3 amber = clamp(tint * vec3(3.4, 2.1, 1.15),
+				vec3(0.0), vec3(0.85));
+		alb = mix(tint * mix(0.75, 1.15, lum), amber, patch);
+		float scratch = smoothstep(0.93, 0.99, lum);
+		alb = mix(alb, mix(alb, vec3(0.85), 0.5), scratch * 0.35);
+		alb *= mix(0.85, 1.0, ao);
+		alb = mix(alb, alb * 1.3 + vec3(0.03), drop * wet * 0.5);
+		rough = clamp(0.20 + rough_map * 0.20 - wet * 0.06
+				- drop * wet * 0.08, 0.10, 0.45);
+		spec = 0.80;
+	} else {
+		// sunglasses: dark dirty glass with sky sheen
+		float smear = clamp((lum - 0.48) * 2.2, 0.0, 1.0);
+		alb = tint * mix(0.70, 1.35, lum);
+		alb = mix(alb, vec3(0.20, 0.24, 0.26),
+				clamp(smear * 0.20, 0.0, 0.28));
+		alb *= mix(0.82, 1.0, ao);
+		rough = clamp(0.08 + rough_map * 0.22 + smear * 0.28
+				- wet * 0.04, 0.05, 0.55);
+		spec = 0.85;
+		float fres = pow(1.0 - clamp(dot(NORMAL, VIEW),
+				0.0, 1.0), 3.0);
+		emis = vec3(0.45, 0.55, 0.62) * fres * 0.10
+				+ vec3(0.5, 0.55, 0.6) * drop * wet * 0.06;
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(lnormal.x + 0.0001);
+	float sy = sign(lnormal.y + 0.0001);
+	float sz = sign(lnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 local_n = normalize(lnormal + (normalize(wn) - lnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * MODEL_MATRIX
+			* vec4(local_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough, 0.04, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.4;
+	SPECULAR = spec;
+	BACKLIGHT = back;
+	EMISSION = emis;
+}
+"""
+
+var _hand_item_shader: Shader
+var _hand_item_cache := {}
+var _hand_item_mats: Array = []  # wet uniform follows the weather
+
+func _hand_item_mat(mode: int, tint: Color, seed_v := 0.0,
+		print_amount := 1.0) -> Material:
+	var cache_key := str(mode) + "|" + str(tint) + "|" + str(seed_v) \
+			+ "|" + str(print_amount) + "|" \
+			+ str(geometry_merge_enabled) + quality_tier
+	if _hand_item_cache.has(cache_key):
+		return _hand_item_cache[cache_key]
+	var suffix := "_1k" if geometry_merge_enabled \
+			or quality_tier == "low" else ""
+	var base := "res://assets/canvas/canvas"
+	var tile := 0.16
+	var fb_rough := 0.85
+	match mode:
+		1, 2:
+			base = "res://assets/paper/paper"
+			tile = 0.20 if mode == 1 else 0.12
+			fb_rough = 0.9
+		3:
+			base = "res://assets/plastic/button"
+			tile = 0.05
+			fb_rough = 0.3
+		4:
+			base = "res://assets/plastic/glass"
+			tile = 0.10
+			fb_rough = 0.15
+	var result: Material
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		var fb := _pmat(tint, fb_rough)
+		fb.set_meta("base_tint", tint)
+		result = fb
+	else:
+		if _hand_item_shader == null:
+			_hand_item_shader = Shader.new()
+			_hand_item_shader.code = HAND_ITEM_SHADER
+		var m := ShaderMaterial.new()
+		m.shader = _hand_item_shader
+		m.set_meta("base_tint", tint)
+		m.set_shader_parameter("albedo_tex",
+				load(base + "_color" + suffix + ".jpg"))
+		m.set_shader_parameter("normal_tex",
+				load(base + "_normal" + suffix + ".jpg"))
+		m.set_shader_parameter("roughness_tex",
+				load(base + "_rough" + suffix + ".jpg"))
+		m.set_shader_parameter("ao_tex",
+				load(base + "_ao" + suffix + ".jpg"))
+		m.set_shader_parameter("macro_tex",
+				_noise_tex(7331, 0.05, 0.5, 0.9))
+		m.set_shader_parameter("tint", tint)
+		m.set_shader_parameter("mode", float(mode))
+		m.set_shader_parameter("tile_m", tile)
+		m.set_shader_parameter("seed_v", seed_v)
+		m.set_shader_parameter("print_amount", print_amount)
+		m.set_shader_parameter("wet",
+				1.0 if weather == "rain" else 0.0)
+		m.set_shader_parameter("normal_strength",
+				(0.45 if geometry_merge_enabled else 0.70)
+				* (0.55 if mode >= 3 else 1.0))
+		_hand_item_mats.append(m)
+		result = m
+	_hand_item_cache[cache_key] = result
+	return result
+
+# ---------- flower petal PBR (batch 31) ----------
+# Blooms were flat-colour spheres. Petal structure is drawn from the
+# sphere UVs (u = around the stem axis, v = centre disc at the top
+# pole down to the sepal underside) so it survives static merging,
+# where local vertex positions are baked into world space. Surface
+# grain / normal come from the existing CC0 foliage maps; a world
+# macro mottle gives every bloom its own tint shift. Seasonal
+# recolour matches the foliage table (autumn fade, winter snow).
+const FLOWER_SHADER := """
+shader_type spatial;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform vec3 season_color : source_color = vec3(1.0);
+uniform float season_mix = 0.0;
+uniform float seed_v = 0.0;
+uniform float petal_count = 6.0;
+uniform float petal_amount = 1.0;
+varying vec3 wpos;
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	float u = UV.x;
+	float v = UV.y;
+	float ang = u * 6.2831853;
+	// petal lobes around the stem axis: bright ridges, shaded grooves
+	float groove = 0.5 + 0.5 * cos(ang * petal_count + seed_v * 6.2831853);
+	float band = smoothstep(0.06, 0.30, v) * (1.0 - smoothstep(0.72, 0.94, v));
+	vec3 alb = tint;
+	alb *= mix(1.0, mix(0.85, 1.06, pow(groove, 1.4)), band * petal_amount);
+	// fine veins running centre -> tip
+	float vein = 0.5 + 0.5 * sin(ang * petal_count * 3.0 + seed_v * 17.0);
+	alb *= mix(1.0, 0.97 + 0.05 * vein, band * petal_amount);
+	// petals pale toward the tip, deepen toward the base
+	alb = mix(alb, alb * 1.16 + vec3(0.035), smoothstep(0.42, 0.72, v) * band * petal_amount * 0.7);
+	alb *= mix(1.0, mix(0.82, 1.0, smoothstep(0.10, 0.38, v)), petal_amount);
+	// surface grain at two scales (world space, so merged blooms keep it)
+	float grain = texture(macro_tex, wpos.xz / 0.055 + wpos.yy / 0.07 + seed_v).r;
+	float grain2 = texture(macro_tex, wpos.zy / 0.16 + vec2(0.41, 0.13) + seed_v).r;
+	alb *= mix(0.83, 1.13, grain) * mix(0.92, 1.07, grain2);
+	// per-bloom variation: neighbouring flowers never share a tint
+	float vary = texture(macro_tex, wpos.xz / 0.85 + wpos.yy / 1.3 + seed_v * 3.1).r;
+	alb *= mix(0.85, 1.11, vary);
+	alb = mix(alb, alb * vec3(1.07, 0.95, 0.92), smoothstep(0.58, 0.92, vary) * 0.55);
+	// golden centre disc with speckled pollen texture
+	float centre = (1.0 - smoothstep(0.15, 0.32, v)) * petal_amount;
+	float speck = texture(macro_tex, wpos.xz / 0.028 + seed_v).r;
+	vec3 centre_col = vec3(0.50, 0.31, 0.08) * mix(0.65, 1.30, speck);
+	alb = mix(alb, centre_col, centre);
+	// green sepal underside
+	float sepal = smoothstep(0.76, 0.95, v) * petal_amount;
+	alb = mix(alb, vec3(0.15, 0.29, 0.11) * mix(0.8, 1.15, grain), sepal * 0.85);
+	// seasonal fade / snow, luminance-preserving like the foliage
+	float lum = dot(alb, vec3(0.299, 0.587, 0.114));
+	alb = mix(alb, season_color * (0.30 + lum * 1.55), season_mix);
+	ALBEDO = alb * COLOR.rgb;
+	NORMAL_MAP = texture(normal_tex, vec2(u * 8.0 + seed_v, v * 4.0)).rgb;
+	NORMAL_MAP_DEPTH = 0.32;
+	ROUGHNESS = clamp(0.58 + (texture(roughness_tex, vec2(u * 8.0, v * 4.0)).r - 0.7) * 0.35, 0.42, 0.9);
+	AO = mix(1.0, 0.72 + 0.28 * groove, band * petal_amount);
+	AO_LIGHT_AFFECT = 0.5;
+	SPECULAR = 0.35;
+	// thin petals glow when low sun sits behind them
+	BACKLIGHT = alb * 0.45;
+}
+"""
+
+var _flower_shader: Shader
+var _flower_mat_cache := {}
+var _flower_mats: Array = []
+
+func _flower_mat(col: Color, seed_idx := 0, petal_amount := 1.0) -> Material:
+	var key := col.to_html() + "|" + str(seed_idx) + "|" + str(petal_amount)
+	if _flower_mat_cache.has(key):
+		return _flower_mat_cache[key]
+	# PC keeps the 1K foliage maps; Web/Android (merged) and low use 512px.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/foliage/hedge"
+	var m: Material
+	if not ResourceLoader.exists(base + "_normal" + suffix + ".jpg"):
+		var fb := _pmat(col, 0.85)
+		fb.set_meta("base_tint", col)
+		m = fb
+	else:
+		if _flower_shader == null:
+			_flower_shader = Shader.new()
+			_flower_shader.code = FLOWER_SHADER
+		var sm := ShaderMaterial.new()
+		sm.shader = _flower_shader
+		sm.set_meta("base_tint", col)
+		sm.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+		sm.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+		sm.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+		sm.set_shader_parameter("tint", Color(col.r * 1.06, col.g * 1.0, col.b * 1.0))
+		sm.set_shader_parameter("seed_v", float(seed_idx) * 0.37)
+		sm.set_shader_parameter("petal_count", 8.0 + float(seed_idx % 3) * 2.0)
+		sm.set_shader_parameter("petal_amount", petal_amount)
+		m = sm
+	_flower_mat_cache[key] = m
+	_flower_mats.append(m)
+	return m
+
+# ---------- water + flame (procedural, no texture assets) ----------
+# Fountain basin / terrain ponds / splash pool share one animated
+# water surface: two scrolling value-noise layers perturb the normal
+# (world XZ, so merged decor and rebuilt terrain keep the same
+# ripples), fresnel mixes the deep colour toward the sky tint the
+# daylight cycle feeds in, and low roughness lets the sun glint off
+# the ripple crests. Rain adds expanding ring ripples and dims the
+# glint; winter skins the surface with pale ice and stills it. The
+# fountain variant adds a foam ring at the basin rim (cylinder cap
+# UVs are a planar disc) and around the centre column.
+const WATER_SHADER := """
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_back;
+uniform vec3 deep_color : source_color = vec3(0.03, 0.16, 0.26);
+uniform vec3 shallow_color : source_color = vec3(0.08, 0.32, 0.42);
+uniform vec3 sky_color : source_color = vec3(0.55, 0.70, 0.85);
+uniform float alpha_v = 0.93;
+uniform float foam_mode = 0.0;
+uniform float rain_amount = 0.0;
+uniform float ice_amount = 0.0;
+uniform float glint = 1.0;
+varying vec3 wpos;
+varying vec3 wnormal;
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x),
+			mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float ripple_h(vec2 p, float t) {
+	// two layers drifting against each other: chop, not a flow field
+	return fbm(p * 2.6 + vec2(t * 0.55, t * 0.34)) * 0.65
+			+ fbm(p * 5.2 - vec2(t * 0.42, -t * 0.61)) * 0.35;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec2 p = wpos.xz;
+	float amp = 0.24 * (1.0 - ice_amount * 0.88);
+	float e = 0.055;
+	float h0 = ripple_h(p, TIME);
+	vec2 grad = vec2(ripple_h(p + vec2(e, 0.0), TIME)
+			- ripple_h(p - vec2(e, 0.0), TIME),
+			ripple_h(p + vec2(0.0, e), TIME)
+			- ripple_h(p - vec2(0.0, e), TIME)) / (2.0 * e);
+	// rain rings: hashed cells, each an expanding fading circle
+	float ring = 0.0;
+	if (rain_amount > 0.01) {
+		vec2 cell = floor(p * 3.0);
+		for (int ix = -1; ix <= 1; ix++) {
+			for (int iz = -1; iz <= 1; iz++) {
+				vec2 c = cell + vec2(float(ix), float(iz));
+				float rnd = hash12(c);
+				vec2 ctr = (c + 0.15 + 0.7 * vec2(rnd,
+						hash12(c + 19.7))) / 3.0;
+				float age = fract(TIME * 0.55 + rnd * 7.0);
+				float d = length(p - ctr);
+				ring += smoothstep(0.035, 0.0, abs(d - age * 0.30))
+						* (1.0 - age) * step(0.35, rnd);
+			}
+		}
+		ring = clamp(ring, 0.0, 1.0) * rain_amount;
+		grad += vec2(vnoise(p * 14.0 + TIME * 2.0) - 0.5,
+				vnoise(p * 14.0 - TIME * 1.7) - 0.5) * 0.55 * rain_amount;
+	}
+	vec3 wn = normalize(vec3(-grad.x * amp, 1.0, -grad.y * amp));
+	// side faces of the basin disc / pool box keep their own normal
+	wn = normalize(mix(wnormal, wn, smoothstep(0.35, 0.85, wnormal.y)));
+	float ndv = clamp(dot(wn, normalize(VIEW)), 0.0, 1.0);
+	// view-space normal for the PBR specular glints
+	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
+	float crest = clamp(h0 * 1.25 - 0.18, 0.0, 1.0);
+	vec3 alb = mix(deep_color, shallow_color, crest * 0.75);
+	float fres = pow(1.0 - ndv, 3.0);
+	alb = mix(alb, sky_color, clamp(fres * 0.85, 0.0, 0.55));
+	alb += sky_color * ring * 0.35;
+	float alpha = alpha_v;
+	// foam where the falling jets land and at the basin rim
+	if (foam_mode > 0.5) {
+		float r = length(UV - 0.5) * 2.0;
+		float fn = fbm(p * 7.0 + vec2(TIME * 0.8, -TIME * 0.6));
+		float foam = smoothstep(0.86, 0.98, r + (fn - 0.5) * 0.14)
+				+ smoothstep(0.30, 0.10, r + (fn - 0.5) * 0.10) * 0.8;
+		foam = clamp(foam, 0.0, 1.0) * smoothstep(0.45, 0.72, fn)
+				* (1.0 - ice_amount);
+		alb = mix(alb, vec3(0.90, 0.95, 0.96), foam * 0.75);
+		alpha = mix(alpha, 0.97, foam);
+	}
+	// winter ice: pale, matte, faint cracks in the ripple field
+	if (ice_amount > 0.01) {
+		float crack = smoothstep(0.46, 0.5, abs(h0 - 0.5))
+				* smoothstep(0.56, 0.5, abs(h0 - 0.5));
+		vec3 ice_col = mix(vec3(0.72, 0.80, 0.86), sky_color, 0.35)
+				* (0.92 + 0.14 * crest) - crack * 0.18;
+		alb = mix(alb, ice_col, ice_amount);
+		alpha = mix(alpha, 0.96, ice_amount);
+	}
+	ALBEDO = alb;
+	ALPHA = alpha;
+	ROUGHNESS = mix(clamp(0.42 - crest * 0.24, 0.16, 0.42)
+			+ ring * 0.15, 0.55, ice_amount);
+	SPECULAR = 0.38;
+	METALLIC = 0.0;
+	// sky tint guarantee: env reflection alone is weak in the
+	// Compatibility renderer, so fresnel carries the evening colour
+	EMISSION = sky_color * fres * 0.08 * glint * (1.0 - ice_amount * 0.7);
+}
+"""
+
+# Falling water (fountain jets, splash spray): streaky alpha noise
+# scrolling down the world Y axis, so the same material works on the
+# slanted jet beams and the spray boxes whatever their orientation.
+const WATER_FALL_SHADER := """
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_back;
+uniform vec3 sky_color : source_color = vec3(0.55, 0.70, 0.85);
+uniform float rain_amount = 0.0;
+uniform float ice_amount = 0.0;
+varying vec3 wpos;
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x),
+			mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	float flow = TIME * 2.9 * (1.0 - ice_amount);
+	float n = fbm(vec2((wpos.x + wpos.z) * 9.0, wpos.y * 2.2 + flow))
+			* 0.7 + fbm(vec2((wpos.x - wpos.z) * 17.0,
+			wpos.y * 4.5 + flow * 1.6)) * 0.3;
+	float streak = smoothstep(0.42, 0.82, n);
+	vec3 alb = mix(sky_color * 0.75 + vec3(0.10, 0.22, 0.30),
+			vec3(0.94, 0.98, 1.0), streak);
+	alb = mix(alb, vec3(0.80, 0.87, 0.92), ice_amount * 0.8);
+	ALBEDO = alb;
+	ALPHA = clamp(0.10 + streak * 0.68 + rain_amount * 0.08
+			+ ice_amount * 0.25, 0.0, 0.92);
+	ROUGHNESS = mix(0.12, 0.5, ice_amount);
+	SPECULAR = 0.6;
+	EMISSION = sky_color * 0.22 * (1.0 - ice_amount * 0.6);
+}
+"""
+
+# Torch flame: the same scaled sphere as before, but the silhouette
+# is eroded by rising noise tongues (sphere UVs, so it survives the
+# static merge like the flower petals), the tip tapers and sways in
+# the vertex stage, and colour runs pale core -> amber -> orange ->
+# deep red tip with a faint blue root. Phase comes from the model
+# origin so neighbouring torches never flicker in sync. The daylight
+# cycle raises glow_boost toward evening (flames read brighter as
+# the park darkens) and rain shrinks the flame.
+const FLAME_SHADER := """
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_back, unshaded;
+uniform float glow_boost = 1.0;
+uniform float rain_amount = 0.0;
+varying float phase;
+varying float flick;
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x),
+			mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+void vertex() {
+	vec3 origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	phase = origin.x * 1.71 + origin.z * 2.33;
+	float h = 1.0 - UV.y;
+	// taper the tip, sway it, stretch it with the flicker
+	VERTEX.xz *= 1.0 - 0.34 * smoothstep(0.40, 1.0, h);
+	VERTEX.x += (sin(TIME * 6.3 + phase)
+			+ 0.6 * sin(TIME * 11.7 + phase * 1.7)) * 0.013 * h * h;
+	VERTEX.z += cos(TIME * 5.1 + phase) * 0.011 * h * h;
+	VERTEX.y *= 1.0 + 0.07 * sin(TIME * 9.3 + phase) * h;
+	flick = 0.92 + 0.10 * sin(TIME * 13.0 + phase)
+			+ 0.08 * sin(TIME * 23.7 + phase * 2.9);
+}
+void fragment() {
+	float h = 1.0 - UV.y;
+	float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
+	// rising tongues: noise scrolls toward the tip
+	float n = fbm(vec2(UV.x * 7.0 + phase, UV.y * 2.6 + TIME * 1.55))
+			* 0.72 + fbm(vec2(UV.x * 15.0 - phase,
+			UV.y * 5.5 + TIME * 2.6)) * 0.28;
+	float body = smoothstep(1.04, 0.60,
+			h * (1.0 + rain_amount * 0.38) + (0.5 - n) * 0.46
+			+ (1.0 - ndv) * 0.34);
+	body *= 0.72 + 0.28 * smoothstep(0.0, 0.14, h);
+	float heat = clamp(1.18 - h * 1.30 + (n - 0.5) * 0.60
+			+ ndv * 0.22 - rain_amount * 0.12, 0.0, 1.0);
+	vec3 col = mix(vec3(0.52, 0.07, 0.01), vec3(1.0, 0.36, 0.04),
+			smoothstep(0.05, 0.42, heat));
+	col = mix(col, vec3(1.0, 0.72, 0.20), smoothstep(0.42, 0.72, heat));
+	col = mix(col, vec3(1.0, 0.96, 0.80), smoothstep(0.78, 0.99, heat));
+	// faint blue root where the flame leaves the cup
+	col = mix(mix(vec3(0.22, 0.34, 0.92), col, 0.55), col,
+			smoothstep(0.02, 0.18, h));
+	ALBEDO = col * glow_boost * flick;
+	ALPHA = body * 0.97;
+}
+"""
+
+# ---------- snow cover (batch 44) ----------
+# Ground patches and roof strips were one flat near-white _pmat
+# that blew out to featureless discs. Procedural snow instead:
+# world-XZ drift noise perturbs the normal so the surface rolls
+# like wind-packed drifts, hollows and the patch sides fall to
+# blue shadow tint, stretched noise packs trampled lanes grey-
+# blue with subtle oval footprint depressions inside them, icy
+# crust patches drop the roughness, and sparse crystal cells
+# glint toward the sun (sparkle_amount / sparkle_color /
+# shade_tint / sun_dir follow the day cycle and weather, so
+# overcast kills the glints and evening warms them). World-space
+# throughout, so the merged Web geometry keeps the pattern.
+const SNOW_SHADER := """
+shader_type spatial;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+varying vec3 wpos;
+varying vec3 wnormal;
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x),
+			mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float snow_height(vec2 p) {
+	return fbm(p * 0.55) * 0.75 + vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec2 p = wpos.xz;
+	float drift = fbm(p * 0.55);
+	float grain = vnoise(p * 22.0 + 4.7);
+	// trampled lanes: noise stretched along z packs grey-blue
+	float trample = fbm(vec2(p.x * 0.38, p.y * 1.35) + 7.7);
+	float packed = smoothstep(0.56, 0.80, trample);
+	// footprint ovals in staggered rows, mostly inside the
+	// packed lanes so they read as a walked-on path
+	float row = floor(p.y / 0.62);
+	float fx = p.x + mod(row, 2.0) * 0.17;
+	vec2 fcell = vec2(floor(fx / 0.34), row);
+	vec2 flocal = vec2(fract(fx / 0.34) - 0.5,
+			fract(p.y / 0.62) - 0.5);
+	float fell = length(flocal * vec2(1.9, 1.0));
+	float foot = (1.0 - smoothstep(0.16, 0.30, fell))
+			* step(0.42, hash12(fcell * 1.37 + 3.1))
+			* (0.25 + 0.75 * packed);
+	// drift normal from the height gradient
+	float e = 0.07;
+	float h0 = snow_height(p);
+	float hx = snow_height(p + vec2(e, 0.0));
+	float hz = snow_height(p + vec2(0.0, e));
+	vec3 dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+			-(hz - h0) / e * 0.30));
+	float top = smoothstep(0.30, 0.78, wnormal.y);
+	float drift_n = smoothstep(0.22, 0.78, drift);
+	vec3 alb = mix(vec3(0.34, 0.41, 0.55), vec3(0.52, 0.56, 0.62),
+			drift_n);
+	alb *= 0.95 + grain * 0.08;
+	// hollows hold blue shadow; packed snow and footprints go
+	// greyer and bluer still
+	float hollow = smoothstep(0.60, 0.28, drift);
+	alb = mix(alb, shade_tint * 0.50, hollow * 0.45);
+	alb = mix(alb, vec3(0.32, 0.39, 0.52), packed * 0.50);
+	alb = mix(alb, shade_tint * 0.44, foot * 0.55);
+	// patch sides / strip edges: icy blue-grey cut face
+	alb = mix(shade_tint * 0.48, alb, top);
+	ALBEDO = alb;
+	// icy crust patches shine; fresh snow stays matte
+	float crust = smoothstep(0.58, 0.82, fbm(p * 0.9 + 31.0));
+	ROUGHNESS = mix(0.68, 0.38, crust) + foot * 0.15;
+	SPECULAR = 0.42;
+	NORMAL = normalize(mix(NORMAL,
+			normalize(mat3(VIEW_MATRIX) * dn), top));
+	BACKLIGHT = shade_tint * 0.16;
+	// crystal glints: sparse cells flash when their random
+	// facet aligns between sun and camera, fading with distance
+	vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+	float dist = length(to_cam);
+	vec3 view_dir = to_cam / max(dist, 0.001);
+	vec2 cell = floor(p * 55.0);
+	float hc = hash12(cell);
+	vec3 facet = normalize(dn + vec3(hash12(cell + 17.0) - 0.5,
+			hash12(cell + 29.0) - 0.5,
+			hash12(cell + 43.0) - 0.5) * 1.1);
+	vec3 hv = normalize(normalize(sun_dir) + view_dir);
+	float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+			* step(0.92, hc) * sparkle_amount * top
+			* exp(-dist * 0.05);
+	EMISSION = sparkle_color * glint * 2.4;
+}
+"""
+
+var _water_shader: Shader
+var _water_fall_shader: Shader
+var _flame_shader: Shader
+var _snow_shader: Shader
+var _water_mats: Array = []  # surface + falling ShaderMaterials
+var _flame_mats: Array = []
+var _snow_mats: Array = []  # snow cover, day-cycle driven
+
+func _water_mat(foam: bool) -> Material:
+	if _water_shader == null:
+		_water_shader = Shader.new()
+		_water_shader.code = WATER_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _water_shader
+	m.set_shader_parameter("foam_mode", 1.0 if foam else 0.0)
+	_water_mats.append(m)
+	return m
+
+func _water_fall_mat() -> Material:
+	if _water_fall_shader == null:
+		_water_fall_shader = Shader.new()
+		_water_fall_shader.code = WATER_FALL_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _water_fall_shader
+	_water_mats.append(m)
+	return m
+
+func _flame_mat() -> Material:
+	if _flame_shader == null:
+		_flame_shader = Shader.new()
+		_flame_shader.code = FLAME_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _flame_shader
+	_flame_mats.append(m)
+	return m
+
+func _snow_cover_mat() -> Material:
+	if _snow_shader == null:
+		_snow_shader = Shader.new()
+		_snow_shader.code = SNOW_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _snow_shader
+	_snow_mats.append(m)
+	return m
+
+func _kenney_flower_apply(inst: Node) -> void:
+	# Kenney flower models: flat petal colours get the petal grain /
+	# variation / seasonal shader (petal pattern weakened: their UVs
+	# are not sphere UVs); green parts already became foliage PBR.
+	if inst == null:
+		return
+	if inst is MeshInstance3D:
+		var mi := inst as MeshInstance3D
+		if mi.mesh:
+			for si in mi.mesh.get_surface_count():
+				var m := mi.get_surface_override_material(si)
+				if m == null:
+					m = mi.mesh.surface_get_material(si)
+				if m is BaseMaterial3D \
+						and (m as BaseMaterial3D).albedo_texture == null:
+					var kc: Color = (m as BaseMaterial3D).albedo_color
+					if not (kc.g > kc.r + 0.08 and kc.g >= kc.b):
+						mi.set_surface_override_material(si,
+							_flower_mat(kc.lightened(0.25), 1, 0.35))
+	for c in inst.get_children():
+		_kenney_flower_apply(c)
+
+func _kenney_rock_apply(inst: Node) -> void:
+	# Kenney rock models: flat grey facets get the natural-rock PBR
+	# (triplanar world projection, so the faceted geometry needs no
+	# UVs); surface override so the geometry merge keeps it
+	if inst == null:
+		return
+	if inst is MeshInstance3D:
+		var mi := inst as MeshInstance3D
+		if mi.mesh:
+			for si in mi.mesh.get_surface_count():
+				mi.set_surface_override_material(si, MATS["rock"])
+	for c in inst.get_children():
+		_kenney_rock_apply(c)
+
+# ---------- deadwood PBR: stump / fallen log (batch 85) ----------
+# The Kenney stump_round / log scatter was flat pale-peach
+# woodInner + flat brown woodBark ("like cake" next to the
+# batch-84 foot rings). The models ship two surfaces, so:
+# surface 0 (woodBark) gets the photographed Bark 014 PBR in
+# triplanar world projection like the natural rock (batch 35),
+# and surface 1 (woodInner) gets weathered end-grain: growth
+# rings, pith, radial checks and a dark rim on the cut faces,
+# longitudinal grey-brown streaks on the debarked log sides.
+# The GLB UVs are colormap-atlas junk, so the ring coordinates
+# (radial fraction + angle in UV, cut-face factor + axis
+# fraction in UV2) are baked into a cached copy of each mesh;
+# the geometry merger preserves UV/UV2, so merged Web builds
+# keep the rings. Winter snow caps the up-facing wood with
+# the shared drift/glint field (registered in
+# _slope_snow_mats), autumn leaf litter shadows the cut face
+# (leaf_amt, driven with the prop bases), rain darkens and
+# glosses the wood (wet, driven in _update_daylight).
+const DEADWOOD_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform float mode = 0.0;
+uniform float ring_count = 9.0;
+uniform float tile_m = 0.6;
+uniform float normal_strength = 0.85;
+uniform float snow_amount = 0.0;
+uniform float leaf_amt = 0.05;
+uniform float wet = 0.0;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+varying vec3 wpos;
+varying vec3 wnormal;
+float dw_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float dw_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(dw_hash12(i), dw_hash12(i + vec2(1, 0)), f.x),
+			mix(dw_hash12(i + vec2(0, 1)), dw_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float dw_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * dw_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float dw_snow_height(vec2 p) {
+	return dw_fbm(p * 0.55) * 0.75 + dw_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 alb;
+	float ao = 1.0;
+	float rough = 0.88;
+	float groove = 0.0;
+	if (mode < 0.5) {
+		// bark: triplanar photographed bark, grooves running
+		// along the stump height / log length by projection
+		vec3 an = abs(wnormal);
+		vec3 blend = pow(an, vec3(6.0));
+		blend /= blend.x + blend.y + blend.z;
+		vec2 uvx = wpos.zy / tile_m;
+		vec2 uvy = wpos.xz / tile_m;
+		vec2 uvz = wpos.xy / tile_m;
+		alb = texture(albedo_tex, uvx).rgb * blend.x
+				+ texture(albedo_tex, uvy).rgb * blend.y
+				+ texture(albedo_tex, uvz).rgb * blend.z;
+		ao = texture(ao_tex, uvx).r * blend.x
+				+ texture(ao_tex, uvy).r * blend.y
+				+ texture(ao_tex, uvz).r * blend.z;
+		rough = texture(roughness_tex, uvx).r * blend.x
+				+ texture(roughness_tex, uvy).r * blend.y
+				+ texture(roughness_tex, uvz).r * blend.z;
+		alb *= vec3(0.84, 0.79, 0.72);
+		float macro = texture(macro_tex, wpos.xz / 3.1 + wpos.yy / 5.3).r;
+		alb *= mix(0.78, 1.10, macro);
+		// moss creeping up the shaded foot, soil dirt at the base
+		float moss_n = texture(macro_tex, wpos.xz / 1.3 + wpos.yy / 2.1).r;
+		float moss = smoothstep(0.30, 0.62, moss_n)
+				* (1.0 - smoothstep(0.05, 0.42, wpos.y))
+				* smoothstep(0.75, 0.15, wnormal.y);
+		alb = mix(alb, vec3(0.13, 0.20, 0.09) * (0.6 + macro), moss * 0.65);
+		float dirt = 1.0 - smoothstep(0.0, 0.30, wpos.y);
+		alb = mix(alb, alb * vec3(0.58, 0.50, 0.40), dirt * 0.55);
+		groove = smoothstep(0.78, 0.38, ao);
+		vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+		vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+		vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+		float sx = sign(wnormal.x + 0.0001);
+		float sy = sign(wnormal.y + 0.0001);
+		float sz = sign(wnormal.z + 0.0001);
+		vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+				+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+				+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+		vec3 world_n = normalize(wnormal
+				+ (normalize(wn) - wnormal) * normal_strength);
+		NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	} else {
+		// inner wood: UV = (radial fraction, angle),
+		// UV2 = (cut-face factor, axis fraction), baked per
+		// vertex in _deadwood_mesh so merging keeps them
+		float r = clamp(UV.x, 0.0, 1.15);
+		float ang = UV.y * 6.2831853;
+		vec2 dir = vec2(cos(ang), sin(ang));
+		float cut = clamp(UV2.x, 0.0, 1.0);
+		float axis = UV2.y;
+		float macro = texture(macro_tex, wpos.xz / 2.7 + wpos.yy / 4.3).r;
+		// cut face: growth rings with wobble, latewood bands,
+		// dark pith, radial checks, shadowed rim
+		float wob = dw_fbm(dir * 2.3 + vec2(r * 3.1, r * 1.7));
+		float phase = r * ring_count + (wob - 0.5) * 1.1;
+		float ring = fract(phase);
+		float late = smoothstep(0.52, 0.88, ring)
+				* (1.0 - smoothstep(0.90, 1.0, ring));
+		vec3 early = vec3(0.75, 0.61, 0.43);
+		vec3 late_c = vec3(0.39, 0.25, 0.14);
+		vec3 cut_col = mix(early, late_c, late);
+		float speckle = dw_vnoise(dir * 16.0 + vec2(r * 34.0, axis * 8.0));
+		cut_col *= 0.88 + speckle * 0.24;
+		cut_col = mix(cut_col, vec3(0.30, 0.20, 0.12),
+				(1.0 - smoothstep(0.02, 0.10, r)) * 0.8);
+		float check = pow(abs(sin(ang * 3.5 + wob * 4.0)), 36.0)
+				* smoothstep(0.18, 0.75, r);
+		cut_col *= 1.0 - check * 0.55;
+		cut_col *= 1.0 - smoothstep(0.88, 1.05, r) * 0.38;
+		groove = late * 0.6 + check * 0.5;
+		// debarked side: longitudinal weathered streaks
+		float streak = dw_fbm(dir * 9.0 + vec2(axis * 1.4, axis * -0.9));
+		float streak2 = dw_vnoise(dir * 26.0 + vec2(axis * 5.0));
+		vec3 side_col = mix(vec3(0.47, 0.38, 0.28),
+				vec3(0.66, 0.55, 0.41), streak);
+		side_col *= 0.86 + streak2 * 0.28;
+		alb = mix(side_col, cut_col, cut);
+		// sun-bleached grey weathering over the whole piece
+		float lum = dot(alb, vec3(0.299, 0.587, 0.114));
+		alb = mix(alb, vec3(lum) * vec3(1.04, 0.99, 0.92),
+				0.30 + macro * 0.22);
+		alb *= mix(0.82, 1.08, macro);
+		// moss on the shaded side, damp darkening at the foot
+		float moss_n = texture(macro_tex, wpos.xz / 1.3 + wpos.yy / 2.1).r;
+		float moss = smoothstep(0.34, 0.66, moss_n)
+				* (1.0 - smoothstep(0.05, 0.40, wpos.y))
+				* smoothstep(0.65, 0.10, wnormal.y) * (1.0 - cut);
+		alb = mix(alb, vec3(0.14, 0.21, 0.10) * (0.6 + macro), moss * 0.6);
+		float dirt = 1.0 - smoothstep(0.0, 0.26, wpos.y);
+		alb = mix(alb, alb * vec3(0.60, 0.52, 0.42), dirt * 0.5);
+		ao = 1.0 - groove * 0.35 - dirt * 0.25;
+		rough = 0.86;
+	}
+	// autumn: fallen-leaf shadow mottling on the up faces
+	float leaf_patch = dw_fbm(wpos.xz * 6.5 + 3.7);
+	float leaf = leaf_amt * smoothstep(0.42, 0.78, leaf_patch)
+			* smoothstep(0.25, 0.75, wnormal.y);
+	alb = mix(alb, vec3(0.38, 0.23, 0.10), leaf * 0.45);
+	// rain soaks the deadwood darker and glossier
+	alb *= 1.0 - wet * 0.28;
+	rough = mix(rough, 0.42, wet * 0.7);
+	// winter snow cap on up-facing wood, shared drift field;
+	// lodges in bark grooves / latewood bands longest
+	float dw_cover = 0.0;
+	float dw_crust = 0.0;
+	float dw_top = smoothstep(0.22, 0.62, wnormal.y);
+	vec3 dw_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001) {
+		vec2 sp = wpos.xz;
+		float drift = dw_fbm(sp * 0.55);
+		float grain = dw_vnoise(sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = dw_snow_height(sp);
+		float hx = dw_snow_height(sp + vec2(e, 0.0));
+		float hz = dw_snow_height(sp + vec2(0.0, e));
+		dw_dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 snow_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n);
+		snow_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		snow_alb = mix(snow_alb, shade_tint * 0.50, hollow * 0.45);
+		snow_alb *= 1.16;
+		dw_crust = smoothstep(0.58, 0.82, dw_fbm(sp * 0.9 + 31.0));
+		float cap = 0.50 + smoothstep(0.30, 0.62,
+				drift * 0.75 + dw_vnoise(sp * 3.0) * 0.35) * 0.57;
+		dw_cover = snow_amount * dw_top * clamp(
+				cap + groove * 0.45, 0.0, 1.0);
+		alb = mix(alb, alb * vec3(0.74, 0.78, 0.90),
+				snow_amount * dw_top * (1.0 - dw_cover) * 0.50);
+		alb = mix(alb, snow_alb, dw_cover * 0.94);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	ROUGHNESS = clamp(rough, 0.35, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.5;
+	SPECULAR = mix(0.25, 0.5, wet * 0.6);
+	if (dw_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * dw_dn),
+				dw_cover * dw_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, dw_crust),
+				dw_cover);
+		SPECULAR = mix(SPECULAR, 0.42, dw_cover);
+		BACKLIGHT = shade_tint * 0.14 * dw_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = dw_hash12(cell);
+		vec3 facet = normalize(dw_dn + vec3(
+				dw_hash12(cell + 17.0) - 0.5,
+				dw_hash12(cell + 29.0) - 0.5,
+				dw_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * dw_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+}
+"""
+
+var _deadwood_shader: Shader
+var _deadwood_mats := {}
+var _deadwood_meshes := {}
+
+func _deadwood_mat(mode: int, kind: int) -> Material:
+	# kind 0 = stump (axis Y), 1 = fallen log (axis Z);
+	# the bark material is shared, inner wood differs by rings
+	var key := "%d/%d" % [mode, 0 if mode == 0 else kind]
+	if _deadwood_mats.has(key):
+		return _deadwood_mats[key]
+	var suffix := "_1k" if geometry_merge_enabled \
+			or quality_tier == "low" else ""
+	var base := "res://assets/bark/bark"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		_deadwood_mats[key] = null
+		return null
+	if _deadwood_shader == null:
+		_deadwood_shader = Shader.new()
+		_deadwood_shader.code = DEADWOOD_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _deadwood_shader
+	m.set_shader_parameter("albedo_tex",
+			load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex",
+			load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex",
+			load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex",
+			load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("mode", float(mode))
+	m.set_shader_parameter("ring_count", 9.0 if kind == 0 else 7.0)
+	m.set_shader_parameter("normal_strength",
+			0.65 if geometry_merge_enabled else 0.85)
+	m.set_shader_parameter("snow_amount",
+			1.0 if _season() == "winter" else 0.0)
+	m.set_shader_parameter("leaf_amt",
+			1.0 if _season() == "autumn" else 0.05)
+	_deadwood_mats[key] = m
+	_slope_snow_mats.append(m)
+	return m
+
+func _deadwood_mesh(src: Mesh, kind: int) -> Mesh:
+	# cached copy with ring coordinates baked into UV/UV2
+	# (see DEADWOOD_SHADER); geometry itself is untouched
+	if _deadwood_meshes.has(kind):
+		return _deadwood_meshes[kind]
+	var out := ArrayMesh.new()
+	for si in src.get_surface_count():
+		var arrays := src.surface_get_arrays(si)
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+		var uv := PackedVector2Array()
+		var uv2 := PackedVector2Array()
+		uv.resize(verts.size())
+		uv2.resize(verts.size())
+		for i in verts.size():
+			var p := verts[i]
+			var n := norms[i]
+			var r: float
+			var ang: float
+			var cut: float
+			var axis: float
+			if kind == 0:
+				r = Vector2(p.x, p.z).length() / 0.115
+				ang = atan2(p.z, p.x) / TAU + 0.5
+				cut = clampf((n.y - 0.30) / 0.50, 0.0, 1.0)
+				axis = p.y / 0.2065
+			else:
+				var c := Vector2(p.x - 0.008, p.y - 0.087)
+				r = c.length() / 0.095
+				ang = atan2(c.y, c.x) / TAU + 0.5
+				cut = clampf((absf(n.z) - 0.42) / 0.45, 0.0, 1.0)
+				axis = p.z / 0.71 + 0.5
+			uv[i] = Vector2(r, ang)
+			uv2[i] = Vector2(cut, axis)
+		arrays[Mesh.ARRAY_TEX_UV] = uv
+		arrays[Mesh.ARRAY_TEX_UV2] = uv2
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	_deadwood_meshes[kind] = out
+	return out
+
+func _kenney_deadwood_apply(inst: Node, kind: int) -> void:
+	# Kenney stump_round (kind 0) / log (kind 1): bark PBR on
+	# surface 0, ringed end-grain on surface 1; surface
+	# override + baked UV/UV2 so the geometry merge keeps both
+	if inst == null:
+		return
+	var bark := _deadwood_mat(0, kind)
+	var inner := _deadwood_mat(1, kind)
+	if bark == null or inner == null:
+		return
+	if inst is MeshInstance3D:
+		var mi := inst as MeshInstance3D
+		if mi.mesh and mi.mesh.get_surface_count() >= 2:
+			mi.mesh = _deadwood_mesh(mi.mesh, kind)
+			mi.set_surface_override_material(0, bark)
+			mi.set_surface_override_material(1, inner)
+	for c in inst.get_children():
+		_kenney_deadwood_apply(c, kind)
+
+# ---------- mushroom cap / stem (batch 86) ----------
+# The Kenney mushroom_red scatter was a flat pink-red cap
+# (colorRed washed out by the noon sun) on a flat white
+# stem, next to the batch-85 deadwood. Two surfaces: 0 is
+# stem + gill disc, 1 is the cap. Planar cap coordinates
+# (UV = local xz / cap radius) and radial/height fractions
+# (UV2) are baked into a cached mesh copy like the
+# deadwood rings, so the geometry merge keeps the spots.
+# Cap: deep-red centre grading to an orange rim, cream
+# warts from jittered cells, moist sheen patches. Stem:
+# cream fibres running up, soil dirt at the foot; the
+# underside reads as radial gill plates. Per-instance
+# tint seed comes from the model origin (merged builds
+# share one seed). Winter snow caps the cap with the
+# shared drift/glint field (_slope_snow_mats), autumn
+# leaf litter shadows it (leaf_amt), rain darkens and
+# glosses it (wet) -- same drives as batch 85.
+const MUSHROOM_SHADER := """
+shader_type spatial;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform float mode = 0.0;
+uniform float snow_amount = 0.0;
+uniform float leaf_amt = 0.05;
+uniform float wet = 0.0;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+varying vec3 wpos;
+varying vec3 wnormal;
+varying float seed;
+float mu_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float mu_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(mu_hash12(i), mu_hash12(i + vec2(1, 0)), f.x),
+			mix(mu_hash12(i + vec2(0, 1)), mu_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float mu_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * mu_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float mu_snow_height(vec2 p) {
+	return mu_fbm(p * 0.55) * 0.75 + mu_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	seed = mu_hash12(floor(MODEL_MATRIX[3].xz * 3.7));
+}
+void fragment() {
+	vec2 planar = UV;
+	float r = clamp(UV2.x, 0.0, 1.15);
+	float h = clamp(UV2.y, 0.0, 1.0);
+	float ang = atan(planar.y, planar.x);
+	float macro = texture(macro_tex, wpos.xz / 2.3 + wpos.yy / 3.9).r;
+	vec3 alb;
+	float ao = 1.0;
+	float rough = 0.8;
+	float groove = 0.0;
+	if (mode > 0.5) {
+		// cap: deep red centre -> orange rim, per-mushroom
+		// tint drift so the scatter is not clones
+		vec3 deep = mix(vec3(0.42, 0.06, 0.05),
+				vec3(0.55, 0.10, 0.06), seed);
+		vec3 mid = mix(vec3(0.66, 0.12, 0.07),
+				vec3(0.74, 0.20, 0.09), seed);
+		vec3 rim = vec3(0.80, 0.32, 0.15);
+		alb = mix(deep, mid, smoothstep(0.05, 0.55, r));
+		alb = mix(alb, rim, smoothstep(0.62, 1.0, r));
+		// radial fibre streaks + damp mottling
+		float streak = mu_fbm(vec2(ang * 9.0 + seed * 40.0, r * 3.0));
+		alb *= 0.90 + streak * 0.20;
+		float damp = mu_fbm(planar * 3.4 + seed * 17.0);
+		alb *= mix(0.82, 1.06, damp);
+		// cream warts: jittered cells in planar space,
+		// sparser and smaller toward the rim
+		vec2 gp = planar * 3.1 + seed * 23.0;
+		vec2 cell = floor(gp);
+		vec2 ctr = cell + 0.5 + (vec2(mu_hash12(cell + 3.1),
+				mu_hash12(cell + 7.7)) - 0.5) * 0.7;
+		float cd = length(gp - ctr);
+		float wart_r = mix(0.30, 0.16, r)
+				* (0.6 + mu_hash12(cell + 11.3) * 0.8);
+		float wart = (1.0 - smoothstep(wart_r * 0.55, wart_r, cd))
+				* step(0.30, mu_hash12(cell + 5.9))
+				* (1.0 - smoothstep(0.90, 1.02, r));
+		vec3 wart_col = vec3(0.90, 0.85, 0.72)
+				* (0.85 + mu_vnoise(planar * 26.0) * 0.3);
+		alb = mix(alb, wart_col, wart * 0.92);
+		ao = 1.0 - wart * 0.18;
+		// moist sheen: glossy damp patches, warts stay matte
+		rough = mix(0.46, 0.24, smoothstep(0.45, 0.75, damp));
+		rough = mix(rough, 0.85, wart);
+		// darkened rim edge where cap meets the gills
+		alb *= 1.0 - smoothstep(0.93, 1.05, r) * 0.30;
+		groove = wart * 0.5;
+	} else {
+		// stem + gills share surface 0; the gill disc is
+		// the down-facing part at cap radius
+		float gill = smoothstep(-0.12, -0.55, wnormal.y)
+				* smoothstep(0.30, 0.55, r);
+		// stem: cream fibres running up, soil at the foot,
+		// a faint ring band under the cap
+		float fibre = mu_fbm(vec2(ang * 11.0 + seed * 31.0, h * 2.2));
+		float fibre2 = mu_vnoise(vec2(ang * 34.0, h * 6.0));
+		vec3 stem = mix(vec3(0.72, 0.64, 0.50),
+				vec3(0.90, 0.84, 0.71), fibre);
+		stem *= 0.90 + fibre2 * 0.18;
+		float ring_band = smoothstep(0.10, 0.0, abs(h - 0.52));
+		stem *= 1.0 - ring_band * 0.16;
+		float dirt = 1.0 - smoothstep(0.02, 0.30, h);
+		stem = mix(stem, vec3(0.38, 0.29, 0.19), dirt * 0.55);
+		// gills: radial plates, cream edges over tan grooves,
+		// darker toward the stem
+		float plate = 0.5 + 0.5 * sin(ang * 84.0 + seed * 20.0);
+		float plate2 = 0.5 + 0.5 * sin(ang * 42.0 + 1.7);
+		vec3 gill_col = mix(vec3(0.55, 0.44, 0.32),
+				vec3(0.88, 0.80, 0.66),
+				pow(plate, 1.6) * 0.75 + plate2 * 0.25);
+		gill_col *= mix(0.72, 1.0, smoothstep(0.35, 0.95, r));
+		alb = mix(stem, gill_col, gill);
+		ao = mix(1.0 - dirt * 0.30,
+				0.55 + pow(plate, 1.6) * 0.40, gill);
+		rough = mix(0.82, 0.92, gill);
+		groove = gill * (1.0 - plate) * 0.6;
+	}
+	alb *= mix(0.86, 1.08, macro);
+	// autumn: fallen-leaf shadow mottling on the up faces
+	float leaf_patch = mu_fbm(wpos.xz * 6.5 + 3.7);
+	float leaf = leaf_amt * smoothstep(0.42, 0.78, leaf_patch)
+			* smoothstep(0.25, 0.75, wnormal.y);
+	alb = mix(alb, vec3(0.38, 0.23, 0.10), leaf * 0.45);
+	// rain: cap turns dark and glossy, stem soaks through
+	alb *= 1.0 - wet * (mode > 0.5 ? 0.30 : 0.22);
+	rough = mix(rough, mode > 0.5 ? 0.14 : 0.45, wet * 0.75);
+	// winter snow cap on up-facing parts, shared drift field
+	float mu_cover = 0.0;
+	float mu_crust = 0.0;
+	float mu_top = smoothstep(0.22, 0.62, wnormal.y);
+	vec3 mu_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001) {
+		vec2 sp = wpos.xz;
+		float drift = mu_fbm(sp * 0.55);
+		float grain = mu_vnoise(sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = mu_snow_height(sp);
+		float hx = mu_snow_height(sp + vec2(e, 0.0));
+		float hz = mu_snow_height(sp + vec2(0.0, e));
+		mu_dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 snow_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n);
+		snow_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		snow_alb = mix(snow_alb, shade_tint * 0.50, hollow * 0.45);
+		snow_alb *= 1.16;
+		mu_crust = smoothstep(0.58, 0.82, mu_fbm(sp * 0.9 + 31.0));
+		float cap_amt = 0.62 + smoothstep(0.30, 0.62,
+				drift * 0.75 + mu_vnoise(sp * 3.0) * 0.35) * 0.45;
+		mu_cover = snow_amount * mu_top * clamp(
+				cap_amt + groove * 0.35, 0.0, 1.0);
+		alb = mix(alb, alb * vec3(0.74, 0.78, 0.90),
+				snow_amount * mu_top * (1.0 - mu_cover) * 0.50);
+		alb = mix(alb, snow_alb, mu_cover * 0.94);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	ROUGHNESS = clamp(rough, 0.08, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.5;
+	SPECULAR = mix(mode > 0.5 ? 0.55 : 0.30, 0.65, wet * 0.6);
+	if (mu_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * mu_dn),
+				mu_cover * mu_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, mu_crust),
+				mu_cover);
+		SPECULAR = mix(SPECULAR, 0.42, mu_cover);
+		BACKLIGHT = shade_tint * 0.14 * mu_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = mu_hash12(cell);
+		vec3 facet = normalize(mu_dn + vec3(
+				mu_hash12(cell + 17.0) - 0.5,
+				mu_hash12(cell + 29.0) - 0.5,
+				mu_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * mu_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+}
+"""
+
+var _mushroom_shader: Shader
+var _mushroom_mats := {}
+var _mushroom_mesh: Mesh
+
+func _mushroom_mat(mode: int) -> Material:
+	if _mushroom_mats.has(mode):
+		return _mushroom_mats[mode]
+	if _mushroom_shader == null:
+		_mushroom_shader = Shader.new()
+		_mushroom_shader.code = MUSHROOM_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _mushroom_shader
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("mode", float(mode))
+	m.set_shader_parameter("snow_amount",
+			1.0 if _season() == "winter" else 0.0)
+	m.set_shader_parameter("leaf_amt",
+			1.0 if _season() == "autumn" else 0.05)
+	_mushroom_mats[mode] = m
+	_slope_snow_mats.append(m)
+	return m
+
+func _mushroom_mesh_baked(src: Mesh) -> Mesh:
+	# cached copy with planar cap coordinates in UV and
+	# radial / height fractions in UV2 (see MUSHROOM_SHADER);
+	# geometry itself is untouched
+	if _mushroom_mesh != null:
+		return _mushroom_mesh
+	var out := ArrayMesh.new()
+	for si in src.get_surface_count():
+		var arrays := src.surface_get_arrays(si)
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var uv := PackedVector2Array()
+		var uv2 := PackedVector2Array()
+		uv.resize(verts.size())
+		uv2.resize(verts.size())
+		for i in verts.size():
+			var p := verts[i]
+			uv[i] = Vector2(p.x, p.z) / 0.105
+			uv2[i] = Vector2(Vector2(p.x, p.z).length() / 0.105,
+					p.y / 0.203)
+		arrays[Mesh.ARRAY_TEX_UV] = uv
+		arrays[Mesh.ARRAY_TEX_UV2] = uv2
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	_mushroom_mesh = out
+	return out
+
+func _kenney_mushroom_apply(inst: Node) -> void:
+	# Kenney mushroom_red: fibrous stem + gill plates on
+	# surface 0, spotted moist cap on surface 1; surface
+	# override + baked UV/UV2 so the geometry merge keeps both
+	if inst == null:
+		return
+	if inst is MeshInstance3D:
+		var mi := inst as MeshInstance3D
+		if mi.mesh and mi.mesh.get_surface_count() >= 2:
+			mi.mesh = _mushroom_mesh_baked(mi.mesh)
+			mi.set_surface_override_material(0, _mushroom_mat(0))
+			mi.set_surface_override_material(1, _mushroom_mat(1))
+	for c in inst.get_children():
+		_kenney_mushroom_apply(c)
+
+# ---------- ruins decor props PBR (batch 39) ----------
+# Crates / barrels / plant pots were plain wood/stone PBR boxes and
+# cylinders: no plank seams, no barrel staves, no lid, and the
+# Kenney survival barrels were flat orange/white colormap. One
+# shader, four modes, all from existing CC0 sets (Wood 051 for
+# crate/barrel timber, PaintedMetal 011 wear for the steel drum,
+# Plaster 001 for the terracotta pot): crate planks run in 0.155 m
+# rows with per-row tint and dark seams (world Y, so the merged
+# Web geometry keeps them), barrel staves follow the cylinder UV
+# (14 staves, per-stave tint, plank lid with a dark rim), the drum
+# keeps its orange/white banding by world height with chipped
+# paint and rust, and the pot gets a cream painted band with a
+# diamond row over plaster grain tinted terracotta.
+const PROP_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float mode = 0.0;
+// winter prop-top snow (batch 49): drift cap on crate lids /
+// barrel lids / drum tops / pot rims, snow held in the plank
+// seams, frozen sheen where it wears thin. snow_amount is 0
+// outside winter, so other seasons are untouched. Same
+// world-space drift / glint field as the ground snow
+// (batches 44-48); sun_dir / sparkle / shade follow the day
+// cycle in _update_daylight.
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 1.0;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+varying vec3 wpos;
+varying vec3 wnormal;
+float hash1(float n) {
+	return fract(sin(n * 127.1) * 43758.5453);
+}
+float p_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float p_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(p_hash12(i), p_hash12(i + vec2(1, 0)), f.x),
+			mix(p_hash12(i + vec2(0, 1)), p_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float p_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * p_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float p_snow_height(vec2 p) {
+	return p_fbm(p * 0.55) * 0.75 + p_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	float cap = smoothstep(0.62, 0.88, an.y);
+	vec2 guv;
+	if (mode < 0.5) {
+		// crate: grain horizontal on the sides, along x on top
+		float horiz = an.x > an.z ? wpos.z : wpos.x;
+		guv = mix(vec2(horiz, wpos.y), wpos.xz, cap) / 0.8;
+	} else if (mode < 1.5) {
+		// barrel: cylinder side UV is the top half of V
+		float v = clamp(UV.y * 2.0, 0.0, 1.0);
+		guv = mix(vec2(v * 1.1, UV.x * 2.4),
+			vec2(UV.x * 1.4, UV.y * 1.4), cap);
+	} else {
+		// drum / pot: triplanar-ish by dominant axis
+		vec2 uvx = wpos.zy / 0.55;
+		vec2 uvy = wpos.xz / 0.55;
+		vec2 uvz = wpos.xy / 0.55;
+		vec3 blend = pow(an, vec3(6.0));
+		blend /= blend.x + blend.y + blend.z;
+		guv = uvx * blend.x + uvy * blend.y + uvz * blend.z;
+	}
+	vec3 tex = texture(albedo_tex, guv).rgb;
+	float ao = texture(ao_tex, guv).r;
+	float rough_tex = texture(roughness_tex, guv).r;
+	float macro = texture(macro_tex, wpos.xz / 1.9 + wpos.yy / 2.6).r;
+	vec3 alb = tex * tint * mix(0.88, 1.08, macro);
+	float rough = clamp(rough_tex * 1.05, 0.45, 1.0);
+	float metal = 0.0;
+	float joint = 0.0;
+	if (mode < 0.5) {
+		// plank rows: dark seam + per-row tint (sides), plank
+		// seams across the lid (top)
+		float row_coord = mix(wpos.y, wpos.z, cap) / 0.155;
+		float row = floor(row_coord);
+		float f = fract(row_coord);
+		float seam = 1.0 - smoothstep(0.0, 0.055, min(f, 1.0 - f));
+		alb *= mix(0.82, 1.12, hash1(row * 3.7 + 11.0));
+		alb *= 1.0 - seam * 0.55;
+		joint = seam;
+		rough = mix(rough, 0.95, seam);
+		// scuffed pale wear along each plank's lower edge
+		float wear = smoothstep(0.10, 0.02, f) * (1.0 - cap);
+		alb = mix(alb, alb * 1.25 + vec3(0.03), wear * 0.35);
+	} else if (mode < 1.5) {
+		float v = clamp(UV.y * 2.0, 0.0, 1.0);
+		float stave_coord = UV.x * 14.0;
+		float stave = floor(stave_coord);
+		float sf = fract(stave_coord);
+		float seam = (1.0 - smoothstep(0.0, 0.06, min(sf, 1.0 - sf)))
+			* (1.0 - cap);
+		alb *= mix(0.80, 1.14, hash1(stave * 5.3 + 4.0));
+		alb *= 1.0 - seam * 0.6;
+		// damp darkening toward the foot, pale worn belly
+		alb *= mix(1.0, 0.72, smoothstep(0.70, 1.0, v));
+		alb *= 1.0 + 0.10 * exp(-pow((v - 0.52) * 4.0, 2.0));
+		// lid: plank seams + dark rim ring
+		float lid_seam = 1.0 - smoothstep(0.0, 0.03,
+			abs(fract(UV.y * 5.0) - 0.5) * 0.2);
+		float rim = smoothstep(0.40, 0.48, length(UV - 0.5));
+		alb *= mix(1.0, 0.62, cap * max(lid_seam * 0.7, rim));
+		joint = cap * max(lid_seam * 0.85, rim * 0.45);
+	} else if (mode < 2.5) {
+		// steel drum: orange paint, white band by world height,
+		// chips and rust where the paint photo is worn through
+		float lum = tex.r;
+		vec3 paint = tint * mix(0.82, 1.02, lum) * mix(0.92, 1.04, macro);
+		float band = smoothstep(0.32, 0.37, wpos.y)
+			* (1.0 - smoothstep(0.50, 0.55, wpos.y));
+		vec3 white = vec3(0.86, 0.84, 0.80) * mix(0.85, 1.0, lum);
+		alb = mix(paint, white, band * (1.0 - cap));
+		float chip = clamp(smoothstep(0.55, 0.78, lum)
+			* smoothstep(0.42, 0.72, macro) * 1.5, 0.0, 0.65);
+		vec3 rust = vec3(0.36, 0.20, 0.11) * mix(0.8, 1.15, macro);
+		alb = mix(alb, rust, chip);
+		alb *= mix(0.78, 1.0, smoothstep(0.0, 0.22, wpos.y));
+		rough = mix(0.42, 0.9, chip);
+		metal = mix(0.35, 0.05, chip);
+	} else {
+		// terracotta pot: plaster grain tinted clay, cream band
+		// with a diamond row (cylinder UV), dark soil-line inside
+		float v = clamp(UV.y * 2.0, 0.0, 1.0);
+		float lum = dot(tex, vec3(0.299, 0.587, 0.114));
+		alb = tint * mix(0.72, 1.18, lum) * mix(0.90, 1.06, macro);
+		float band = smoothstep(0.16, 0.21, v)
+			* (1.0 - smoothstep(0.40, 0.45, v)) * (1.0 - cap);
+		vec3 cream = vec3(0.84, 0.76, 0.60) * mix(0.85, 1.05, lum);
+		alb = mix(alb, cream, band * 0.9);
+		float dia = abs(fract(UV.x * 10.0) - 0.5)
+			+ abs(v - 0.305) * 3.2;
+		float print_m = (1.0 - smoothstep(0.10, 0.17, dia)) * band;
+		alb = mix(alb, tint * 0.55, print_m * 0.85);
+		// water staining low on the pot, pale salt bloom
+		alb *= mix(1.0, 0.74, smoothstep(0.65, 1.0, v));
+		alb = mix(alb, vec3(0.80, 0.76, 0.68),
+			smoothstep(0.62, 0.85, macro) * 0.22 * (1.0 - cap));
+		rough = 0.88;
+	}
+	float pr_cover = 0.0;
+	float pr_crust = 0.0;
+	float pr_top = smoothstep(0.45, 0.85, abs(wnormal.y));
+	vec3 pr_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// untouched props hold a thick drift cap; seams and
+		// dark grain cracks keep their snow where the cap
+		// thins, and the bare top reads frozen-damp
+		vec2 sp = wpos.xz;
+		float drift = p_fbm(sp * 0.55);
+		float grain = p_vnoise(sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = p_snow_height(sp);
+		float hx = p_snow_height(sp + vec2(e, 0.0));
+		float hz = p_snow_height(sp + vec2(0.0, e));
+		pr_dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 pr_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n) * 1.16;
+		pr_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		pr_alb = mix(pr_alb, shade_tint * 0.58, hollow * 0.45);
+		pr_crust = smoothstep(0.58, 0.82, p_fbm(sp * 0.9 + 31.0));
+		float joint_snow = max(joint,
+				smoothstep(0.78, 0.38, ao) * 0.55);
+		float board = 0.72 + smoothstep(0.28, 0.60,
+				drift * 0.75 + macro * 0.35) * 0.26;
+		pr_cover = snow_amount * snow_strength * pr_top * clamp(
+				board + joint_snow * (0.55 + 0.45 * drift_n),
+				0.0, 1.0);
+		alb = mix(alb, alb * vec3(0.74, 0.78, 0.90),
+				snow_amount * pr_top * (1.0 - pr_cover) * 0.50);
+		alb = mix(alb, pr_alb, pr_cover * 0.94);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tn = texture(normal_tex, guv).rgb * 2.0 - 1.0;
+	NORMAL_MAP = tn * 0.5 + 0.5;
+	NORMAL_MAP_DEPTH = 0.55 * (1.0 - pr_cover * 0.85);
+	ROUGHNESS = rough;
+	METALLIC = metal * (1.0 - pr_cover);
+	AO = mix(ao, 1.0, 0.35);
+	AO_LIGHT_AFFECT = 0.5;
+	SPECULAR = 0.35;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wears off the top
+		float damp = pr_top * (1.0 - pr_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.55);
+		SPECULAR = mix(SPECULAR, 0.55, damp * 0.6);
+	}
+	if (pr_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * pr_dn),
+				pr_cover * pr_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, pr_crust),
+				pr_cover);
+		SPECULAR = mix(SPECULAR, 0.42, pr_cover);
+		BACKLIGHT = shade_tint * 0.14 * pr_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = p_hash12(cell);
+		vec3 facet = normalize(pr_dn + vec3(
+				p_hash12(cell + 17.0) - 0.5,
+				p_hash12(cell + 29.0) - 0.5,
+				p_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * pr_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+}
+"""
+
+var _prop_shader: Shader
+var _prop_mat_cache := {}
+
+func _prop_mat(mode: int) -> Material:
+	if _prop_mat_cache.has(mode):
+		return _prop_mat_cache[mode]
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/wood/wood"
+	var tint := Color(3.55, 2.95, 2.25) if mode == 0 else Color(2.35, 1.95, 1.55)
+	if mode == 2:
+		base = "res://assets/paint/paint"
+		tint = Color(0.78, 0.36, 0.16)
+	elif mode == 3:
+		base = "res://assets/facade/facade1"
+		tint = Color(0.62, 0.34, 0.22)
+	var m: Material
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		m = _pmat(tint, 0.85)
+	else:
+		if _prop_shader == null:
+			_prop_shader = Shader.new()
+			_prop_shader.code = PROP_SHADER
+		var sm := ShaderMaterial.new()
+		sm.shader = _prop_shader
+		sm.set_meta("wood_grain", true)  # metre-UV box mesh for crates
+		sm.set_shader_parameter("albedo_tex",
+			load(base + "_color" + suffix + ".jpg"))
+		sm.set_shader_parameter("normal_tex",
+			load(base + "_normal" + suffix + ".jpg"))
+		sm.set_shader_parameter("roughness_tex",
+			load(base + "_rough" + suffix + ".jpg"))
+		sm.set_shader_parameter("ao_tex",
+			load(base + "_ao" + suffix + ".jpg"))
+		sm.set_shader_parameter("macro_tex",
+			_noise_tex(7331, 0.05, 0.5, 0.9))
+		sm.set_shader_parameter("tint", tint)
+		sm.set_shader_parameter("mode", float(mode))
+		# winter snow cap on the prop tops (batch 49): crates
+		# and barrels untouched, drum slightly thinner, the
+		# pot rim thinnest (soil disc already snow-covered)
+		sm.set_shader_parameter("snow_strength",
+			[1.0, 1.0, 0.9, 0.7][mode])
+		sm.set_shader_parameter("snow_amount",
+			1.0 if _season() == "winter" else 0.0)
+		m = sm
+	_prop_mat_cache[mode] = m
+	return m
+
+func _kenney_drum_apply(inst: Node) -> void:
+	# Kenney survival barrels: flat orange/white colormap becomes
+	# chipped painted steel with rust (surface override so the
+	# geometry merge keeps it)
+	if inst == null:
+		return
+	if inst is MeshInstance3D:
+		var mi := inst as MeshInstance3D
+		if mi.mesh:
+			for si in mi.mesh.get_surface_count():
+				mi.set_surface_override_material(si, _prop_mat(2))
+	for c in inst.get_children():
+		_kenney_drum_apply(c)
+
+const CAN_SHADER := """
+shader_type spatial;
+uniform sampler2D paint_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D paint_ao : repeat_enable, filter_linear_mipmap;
+uniform sampler2D paint_rough : repeat_enable, filter_linear_mipmap;
+uniform sampler2D paint_normal : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float seed_v = 0.0;
+varying vec3 wpos;
+varying vec3 wnormal;
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / 0.38 + seed_v;
+	vec2 uvy = wpos.xz / 0.38 + seed_v;
+	vec2 uvz = wpos.xy / 0.38 + seed_v;
+	float lum = texture(paint_tex, uvx).r * blend.x
+			+ texture(paint_tex, uvy).r * blend.y
+			+ texture(paint_tex, uvz).r * blend.z;
+	float ao = texture(paint_ao, uvx).r * blend.x
+			+ texture(paint_ao, uvy).r * blend.y
+			+ texture(paint_ao, uvz).r * blend.z;
+	float rough_tex = texture(paint_rough, uvx).r * blend.x
+			+ texture(paint_rough, uvy).r * blend.y
+			+ texture(paint_rough, uvz).r * blend.z;
+	float macro = texture(macro_tex, wpos.xz / 0.9 + wpos.yy / 1.3
+			+ seed_v).r;
+	// printed label: vivid colour, faint mottle, sparse chips
+	// where bare tin shows through
+	vec3 label = tint * mix(0.88, 1.02, lum) * mix(0.95, 1.04, macro);
+	label *= mix(0.94, 1.0, ao);
+	// CylinderMesh side UVs occupy only the top half of V
+	// (caps live in the bottom half), so remap to 0..1
+	float v = UV.y * 2.0;
+	// cream centre band with darker pinstripes (symmetric in v,
+	// so cylinder UV direction does not matter)
+	float band = smoothstep(0.345, 0.375, v)
+			* (1.0 - smoothstep(0.625, 0.655, v));
+	vec3 cream = vec3(0.86, 0.79, 0.64) * mix(0.90, 1.02, lum)
+			* mix(0.96, 1.0, ao);
+	vec3 alb = mix(label, cream, band);
+	float pin = (1.0 - smoothstep(0.004, 0.014, abs(v - 0.325)))
+			+ (1.0 - smoothstep(0.004, 0.014, abs(v - 0.675)));
+	alb = mix(alb, tint * 0.55, clamp(pin, 0.0, 1.0) * 0.85);
+	// small diamond row printed on the cream band
+	float dia = abs(fract(UV.x * 8.0 + seed_v) - 0.5)
+			+ abs(v - 0.5) * 2.6;
+	float print_m = (1.0 - smoothstep(0.10, 0.16, dia)) * band;
+	alb = mix(alb, tint * 0.8, print_m * 0.8);
+	// bare silver rims top and bottom, lid with pressed rings
+	float rim = (1.0 - smoothstep(0.055, 0.085, v))
+			+ smoothstep(0.915, 0.945, v);
+	float cap = smoothstep(0.62, 0.88, abs(wnormal.y));
+	float ring_r = length(UV - 0.5);
+	float rings = 0.92 + 0.08 * sin(ring_r * 90.0);
+	vec3 silver = vec3(0.78, 0.80, 0.82) * mix(0.85, 1.05, lum)
+			* mix(0.92, 1.0, ao);
+	alb = mix(alb, silver, clamp(rim, 0.0, 1.0) * (1.0 - cap));
+	alb = mix(alb, silver * rings, cap);
+	// chips to bare tin, never a ruined can
+	float chip = smoothstep(0.62, 0.80, lum)
+			* smoothstep(0.52, 0.78, macro);
+	chip = clamp(chip * 1.1, 0.0, 0.45) * (1.0 - cap);
+	alb = mix(alb, silver * 0.9, chip);
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(paint_normal, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(paint_normal, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(paint_normal, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal
+			+ (normalize(wn) - wnormal) * 0.28);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	float metal_zone = max(clamp(rim, 0.0, 1.0), cap);
+	ROUGHNESS = clamp(mix(0.36 + (rough_tex - 0.6) * 0.3, 0.30,
+			metal_zone), 0.16, 0.85);
+	METALLIC = mix(mix(0.45, 0.08, band), 0.85, metal_zone);
+	METALLIC = mix(METALLIC, 0.85, chip);
+	AO = mix(ao, 1.0, 0.4);
+	AO_LIGHT_AFFECT = 0.45;
+	SPECULAR = 0.6;
+}
+"""
+
+var _can_shader: Shader
+var _can_mat_cache := {}
+var _goods_mat_cache := {}
+
+func _can_mat(tint: Color) -> Material:
+	var key := tint.to_html()
+	if _can_mat_cache.has(key):
+		return _can_mat_cache[key]
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/paint/paint"
+	var m: Material
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		var fb := _pmat(tint, 0.4, 0.4)
+		fb.set_meta("base_tint", tint)
+		m = fb
+	else:
+		if _can_shader == null:
+			_can_shader = Shader.new()
+			_can_shader.code = CAN_SHADER
+		var sm := ShaderMaterial.new()
+		sm.shader = _can_shader
+		sm.set_meta("base_tint", tint)
+		sm.set_shader_parameter("paint_tex", load(base + "_color" + suffix + ".jpg"))
+		sm.set_shader_parameter("paint_ao", load(base + "_ao" + suffix + ".jpg"))
+		sm.set_shader_parameter("paint_rough", load(base + "_rough" + suffix + ".jpg"))
+		sm.set_shader_parameter("paint_normal", load(base + "_normal" + suffix + ".jpg"))
+		sm.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+		sm.set_shader_parameter("tint", tint)
+		sm.set_shader_parameter("seed_v",
+			fposmod(tint.r * 3.1 + tint.g * 5.7 + tint.b * 7.3, 1.0))
+		m = sm
+	_can_mat_cache[key] = m
+	return m
+
+func _goods_plastic_mat(tint: Color) -> Material:
+	# glossy toy / photo-print plastic (Plastic 013 B), cached
+	# per colour so the goods table shares a handful of materials
+	var key := "p" + tint.to_html()
+	if not _goods_mat_cache.has(key):
+		_goods_mat_cache[key] = _plastic_glass_mat(0.0, tint,
+			fposmod(tint.r * 2.3 + tint.g * 4.1 + tint.b * 6.7, 1.0))
+	return _goods_mat_cache[key]
+
+func _goods_box_mat(tint: Color) -> Material:
+	# printed cardboard goods box: gentle paint wear, matte
+	var key := "b" + tint.to_html()
+	if not _goods_mat_cache.has(key):
+		_goods_mat_cache[key] = _paint_gentle_mat(tint, 0.58,
+			fposmod(tint.r * 1.9 + tint.g * 3.7 + tint.b * 5.3, 1.0))
+	return _goods_mat_cache[key]
+
+# ---------- lampshade PBR (ambientCG CC0 Paper 001) ----------
+# Washi / frosted-glass lantern shades: photographed paper fibre
+# (triplanar, 0.35 m tile so the grain reads at promenade distance),
+# contrast-lifted because the scan is near-white. Face UVs (kept by
+# the geometry merge) drive the wooden frame's edge shadow and the
+# warm centre glow of the bulb behind the paper. The lit uniform is
+# driven from _update_daylight: shades are dark cream paper by day,
+# glow warm at dawn and from evening through closing.
+const LAMPSHADE_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float tile_m = 0.35;
+uniform float normal_strength = 0.7;
+uniform float lit = 0.0;
+// winter snow on the shade's top face (batch 50): the caps above
+// the shades carry the thick drift (wood_cap / stone_cap), the
+// paper top itself only holds a thin dusting where it peeks out,
+// and the bulb glow dims under it. Same world-space field as
+// batches 44-49; snow_amount follows the season, sun_dir /
+// sparkle / shade the day cycle in _update_daylight
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.55;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+varying vec3 wpos;
+varying vec3 wnormal;
+float ls_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float ls_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(ls_hash12(i), ls_hash12(i + vec2(1, 0)), f.x),
+			mix(ls_hash12(i + vec2(0, 1)), ls_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float ls_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * ls_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / tile_m;
+	vec2 uvy = wpos.xz / tile_m;
+	vec2 uvz = wpos.xy / tile_m;
+	vec3 alb = texture(albedo_tex, uvx).rgb * blend.x
+			+ texture(albedo_tex, uvy).rgb * blend.y
+			+ texture(albedo_tex, uvz).rgb * blend.z;
+	float ao = texture(ao_tex, uvx).r * blend.x
+			+ texture(ao_tex, uvy).r * blend.y
+			+ texture(ao_tex, uvz).r * blend.z;
+	float rough = texture(roughness_tex, uvx).r * blend.x
+			+ texture(roughness_tex, uvy).r * blend.y
+			+ texture(roughness_tex, uvz).r * blend.z;
+	// lift the near-white scan's fibre contrast, warm washi tint
+	float lum = dot(alb, vec3(0.35, 0.45, 0.20));
+	alb *= tint * (1.0 + (lum - 0.93) * 3.2);
+	// long fibre streaks + soft age mottle
+	float fibre = texture(macro_tex, vec2((wpos.x + wpos.z) / 0.06,
+			wpos.y / 0.55)).r;
+	float mottle = texture(macro_tex, wpos.xz / 0.8 + wpos.yy / 1.7).r;
+	alb *= mix(0.88, 1.06, fibre) * mix(0.86, 1.04, mottle);
+	// face-UV frame shadow: dark where the paper meets the wooden
+	// frame, soft inner falloff toward the edges
+	vec2 euv = min(UV, 1.0 - UV);
+	float edge = min(euv.x, euv.y);
+	float frame = 1.0 - smoothstep(0.0, 0.055, edge);
+	float inner = smoothstep(0.0, 0.30, edge);
+	alb *= (1.0 - frame * 0.55) * mix(0.76, 1.0, inner);
+	// grime settling at the bottom edge of each face
+	alb *= mix(0.88, 1.0, smoothstep(0.0, 0.22, UV.y));
+	float ls_cover = 0.0;
+	float ls_top = smoothstep(0.55, 0.90, wnormal.y);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		vec2 sp = wpos.xz;
+		float drift = ls_fbm(sp * 0.55);
+		float grain = ls_vnoise(sp * 22.0 + 4.7);
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 ls_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n) * 1.16;
+		ls_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		ls_alb = mix(ls_alb, shade_tint * 0.58, hollow * 0.45);
+		// thin dusting only: the paper is warm from the bulb,
+		// so the cover never closes completely
+		ls_cover = snow_amount * snow_strength * ls_top * clamp(
+				0.55 + smoothstep(0.28, 0.60,
+					drift * 0.75 + mottle * 0.35) * 0.40,
+				0.0, 1.0);
+		alb = mix(alb, ls_alb, ls_cover * 0.94);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * 1.15, 0.72, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.45;
+	SPECULAR = 0.28;
+	// bulb glow through the paper: brightest at face centre, fibre
+	// and AO break it up so it never reads as a flat white box
+	float centre = 1.0 - clamp(length((UV - 0.5) * vec2(1.15, 0.9))
+			* 1.55, 0.0, 1.0);
+	vec3 glow_col = mix(vec3(1.0, 0.62, 0.28), vec3(1.0, 0.82, 0.55),
+			centre);
+	float glow = lit * (0.30 + 0.95 * centre * centre)
+			* mix(0.75, 1.1, fibre) * mix(0.8, 1.05, ao)
+			* (1.0 - frame * 0.75)
+			* (1.0 - ls_cover * 0.72);
+	EMISSION = glow_col * glow;
+	BACKLIGHT = alb * (0.35 + 0.65 * lit) * (1.0 - ls_cover * 0.6);
+	if (ls_cover > 0.001) {
+		ROUGHNESS = mix(ROUGHNESS, 0.62, ls_cover);
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = ls_hash12(cell);
+		vec3 facet = normalize(vec3(
+				ls_hash12(cell + 17.0) - 0.5,
+				1.0 + (ls_hash12(cell + 29.0) - 0.5) * 0.6,
+				ls_hash12(cell + 43.0) - 0.5));
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * ls_cover
+				* exp(-dist * 0.05);
+		EMISSION += sparkle_color * glint * 2.4;
+	}
+}
+"""
+
+var _lampshade_shader: Shader
+
+func _lampshade_mat() -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/paper/paper"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _lampshade_shader == null:
+		_lampshade_shader = Shader.new()
+		_lampshade_shader.code = LAMPSHADE_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _lampshade_shader
+	var tint := Color(0.96, 0.88, 0.73)
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7411, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("normal_strength",
+		0.5 if geometry_merge_enabled else 0.7)
+	return m
+
+# ---------- frosted bulb PBR (ambientCG CC0 Paper 001 reuse) ----------
+# Station hanging-lamp bulbs: the photographed paper fibre reads as
+# frosted glass at bulb scale (fine 0.12 m tile), warm-white and
+# matte by day. The lit uniform follows the daylight cycle like the
+# lantern shades: off at noon, warm emission at dawn and from
+# evening through closing, fibre/AO breaking the glow up so the
+# sphere never reads as a flat white ball.
+const BULB_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform float lit = 0.0;
+varying vec3 wpos;
+varying vec3 wnormal;
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / 0.12;
+	vec2 uvy = wpos.xz / 0.12;
+	vec2 uvz = wpos.xy / 0.12;
+	vec3 alb = texture(albedo_tex, uvx).rgb * blend.x
+			+ texture(albedo_tex, uvy).rgb * blend.y
+			+ texture(albedo_tex, uvz).rgb * blend.z;
+	float ao = texture(ao_tex, uvx).r * blend.x
+			+ texture(ao_tex, uvy).r * blend.y
+			+ texture(ao_tex, uvz).r * blend.z;
+	float rough = texture(roughness_tex, uvx).r * blend.x
+			+ texture(roughness_tex, uvy).r * blend.y
+			+ texture(roughness_tex, uvz).r * blend.z;
+	// lift the near-white scan's fibre contrast, warm frosted tint;
+	// the unlit bulb keeps a soft cream tone, never blue-white
+	float lum = dot(alb, vec3(0.35, 0.45, 0.20));
+	alb *= vec3(1.0, 0.93, 0.80) * (1.0 + (lum - 0.93) * 2.6);
+	float fibre = texture(macro_tex, vec2((wpos.x + wpos.z) / 0.03,
+			wpos.y / 0.25)).r;
+	alb *= mix(0.90, 1.05, fibre);
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal) * 0.45);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * 0.85, 0.38, 0.85);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.35;
+	SPECULAR = 0.45;
+	// filament glow diffused through the frosting: brightest on the
+	// underside facing the platform, fibre/AO mottling on top
+	float under = clamp(-wnormal.y * 0.5 + 0.5, 0.0, 1.0);
+	vec3 glow_col = mix(vec3(1.0, 0.60, 0.26), vec3(1.0, 0.84, 0.58),
+			under);
+	float glow = lit * (0.55 + 1.15 * under * under)
+			* mix(0.78, 1.08, fibre) * mix(0.82, 1.05, ao);
+	EMISSION = glow_col * glow;
+	BACKLIGHT = alb * (0.25 + 0.75 * lit);
+}
+"""
+
+var _bulb_shader: Shader
+
+func _bulb_mat() -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/paper/paper"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _bulb_shader == null:
+		_bulb_shader = Shader.new()
+		_bulb_shader.code = BULB_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _bulb_shader
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7411, 0.05, 0.5, 0.9))
+	return m
+
+# ---------- guide-board map panel (ambientCG CC0 Paper 001 reuse) --
+# The expedition guide board's blank white panel becomes a printed
+# parchment trail map: photographed paper fibre (Paper 001, PC 2K /
+# Web-Android-low 1K) under shader-drawn cartography -- hypsometric
+# terrain tint with contour lines, a river, the dashed expedition
+# route with map pins, a coaster loop, forest marks, legend box,
+# compass rose, scale bar, double-rule border, age stains and a
+# coffee ring. Drawn from world position so the geometry merge keeps it
+# intact; only the platform-facing (-Z) face carries the map, the
+# thin edges read as aged paper stock. Small carved labels beside
+# the pins are placed in _build_station.
+const MAP_PANEL_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+// panel placement in world space: map coords come from wpos, not
+// face UVs (BoxMesh UV layout is not a plain 0..1 per face)
+uniform vec3 panel_center = vec3(11.3, 4.82, 8.38);
+uniform vec2 panel_size = vec2(1.3, 1.55);
+varying vec3 wpos;
+varying vec3 wnormal;
+float hash21(vec2 p) {
+	p = fract(p * vec2(234.34, 435.345));
+	p += dot(p, p + 34.23);
+	return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+			mix(hash21(i + vec2(0.0, 1.0)),
+					hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int i = 0; i < 5; i++) {
+		v += a * vnoise(p);
+		p = p * 2.13 + vec2(17.3, 9.1);
+		a *= 0.52;
+	}
+	return v;
+}
+vec2 seg_d(vec2 p, vec2 a, vec2 b) {
+	vec2 pa = p - a;
+	vec2 ba = b - a;
+	float t = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+	return vec2(length(pa - ba * t), t * length(ba));
+}
+float box_d(vec2 p, vec2 c, vec2 half_sz) {
+	vec2 q = abs(p - c) - half_sz;
+	return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
+}
+float line_mask(float d, float w) {
+	return 1.0 - smoothstep(w * 0.55, w, d);
+}
+vec3 pin(vec3 alb, vec2 p, vec2 c, vec3 col) {
+	// drop shadow, teardrop body, white core, specular dot
+	vec2 tip = c + vec2(0.0, -0.052);
+	float d_sh = seg_d(p, c + vec2(0.007, -0.010),
+			tip + vec2(0.007, -0.010)).x;
+	alb *= 1.0 - line_mask(d_sh, 0.030) * 0.28;
+	float d_head = length(p - c);
+	float d_tail = seg_d(p, c + vec2(0.0, -0.012), tip).x;
+	float body = max(line_mask(d_head, 0.027),
+			line_mask(d_tail, 0.016)
+					* smoothstep(-0.052, -0.010, p.y - c.y));
+	alb = mix(alb, col * 0.72, line_mask(d_head, 0.030) * 0.9);
+	alb = mix(alb, col, body);
+	alb = mix(alb, vec3(0.97, 0.95, 0.90),
+			line_mask(d_head, 0.0115));
+	alb = mix(alb, vec3(1.0),
+			line_mask(length(p - c - vec2(-0.008, 0.009)), 0.005)
+					* 0.85);
+	return alb;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	// screen-right is -X on the platform-facing side
+	vec2 m = vec2(0.5 - (wpos.x - panel_center.x) / panel_size.x,
+			0.5 + (wpos.y - panel_center.y) / panel_size.y);
+	vec2 fuv = m * vec2(3.0, 3.6);
+	vec3 paper = texture(albedo_tex, fuv).rgb;
+	float ao = texture(ao_tex, fuv).r;
+	float rough = texture(roughness_tex, fuv).r;
+	float lum = dot(paper, vec3(0.35, 0.45, 0.20));
+	// parchment: warm cream, fibre contrast lifted like the shades
+	vec3 alb = vec3(0.92, 0.83, 0.63)
+			* (1.0 + (lum - 0.93) * 2.6);
+	float mottle = texture(macro_tex, m * 1.7 + vec2(0.31, 0.57)).r;
+	float stain = texture(macro_tex, m * 0.9 + vec2(0.73, 0.12)).r;
+	alb *= mix(0.90, 1.04, mottle);
+	alb = mix(alb, vec3(0.78, 0.64, 0.42),
+			smoothstep(0.62, 0.92, stain) * 0.38);
+	if (wnormal.z < -0.5) {
+		// p is aspect-corrected so circles stay round
+		vec2 p = vec2(m.x * 0.839, m.y);
+		vec3 ink = vec3(0.30, 0.22, 0.14);
+		// terrain: hypsometric tint rising to the top-right
+		float h = clamp(fbm(p * vec2(4.4, 3.6) + vec2(3.7, 1.2))
+				* 0.92 + m.y * 0.30 + m.x * 0.14 - 0.34, 0.0, 1.0);
+		vec3 terr = mix(vec3(0.62, 0.72, 0.48),
+				vec3(0.86, 0.76, 0.52), smoothstep(0.15, 0.45, h));
+		terr = mix(terr, vec3(0.76, 0.56, 0.36),
+				smoothstep(0.45, 0.72, h));
+		terr = mix(terr, vec3(0.58, 0.42, 0.30),
+				smoothstep(0.72, 0.95, h));
+		alb = mix(alb, terr * (0.90 + 0.16 * mottle), 0.80);
+		// contour lines, every third one heavier
+		float cf = fract(h * 9.0);
+		float cw = fwidth(h * 9.0) * 1.1 + 0.012;
+		float contour = 1.0 - smoothstep(0.0, cw, min(cf, 1.0 - cf));
+		float cf3 = fract(h * 3.0);
+		float index_c = 1.0 - smoothstep(0.0, cw * 1.4,
+				min(cf3, 1.0 - cf3));
+		alb = mix(alb, vec3(0.55, 0.40, 0.26),
+				contour * 0.42 + index_c * 0.36);
+		// faint graticule
+		vec2 grid = abs(fract(m * vec2(8.0, 10.0)) - 0.5);
+		float grat = 1.0 - smoothstep(0.46, 0.5,
+				max(grid.x, grid.y));
+		alb = mix(alb, vec3(0.45, 0.52, 0.55), grat * 0.16);
+		// forest marks: jittered dots where the ground is mid-height
+		vec2 cell = floor(m * vec2(30.0, 36.0));
+		vec2 jitter = vec2(hash21(cell + 4.7), hash21(cell + 9.3));
+		vec2 cpos = (cell + 0.25 + jitter * 0.5) / vec2(30.0, 36.0);
+		float tree = line_mask(length(p - vec2(cpos.x * 0.839, cpos.y)),
+				0.0095)
+				* step(0.68, hash21(cell + 1.9))
+				* smoothstep(0.10, 0.28, h)
+				* (1.0 - smoothstep(0.62, 0.85, h));
+		alb = mix(alb, vec3(0.30, 0.45, 0.28), tree * 0.34);
+		// river winding down the right side to the falls pin
+		float river_x = (0.80 + 0.055 * sin(m.y * 10.5 + 1.2)
+				+ 0.03 * sin(m.y * 23.0)) * 0.839;
+		float river_d = abs(p.x - river_x);
+		alb = mix(alb, vec3(0.34, 0.55, 0.66),
+				line_mask(river_d, 0.013) * 0.9);
+		alb = mix(alb, vec3(0.55, 0.72, 0.80),
+				line_mask(river_d, 0.0055) * 0.85);
+		// coaster loop outline around the start pin
+		vec2 loop_c = vec2(0.36 * 0.839, 0.30);
+		vec2 loop_r = vec2(0.21 * 0.839, 0.125);
+		float loop_d = abs(length((p - loop_c) / loop_r) - 1.0)
+				* loop_r.y;
+		alb = mix(alb, vec3(0.32, 0.34, 0.40),
+				line_mask(loop_d, 0.0042) * 0.68);
+		// dashed expedition route, start pin to the ruins pin
+		vec2 r0 = vec2(0.30 * 0.839, 0.18);
+		vec2 r1 = vec2(0.44 * 0.839, 0.31);
+		vec2 r2 = vec2(0.35 * 0.839, 0.45);
+		vec2 r3 = vec2(0.53 * 0.839, 0.56);
+		vec2 r4 = vec2(0.65 * 0.839, 0.61);
+		vec2 r5 = vec2(0.67 * 0.839, 0.70);
+		vec2 s0 = seg_d(p, r0, r1);
+		vec2 s1 = seg_d(p, r1, r2);
+		vec2 s2 = seg_d(p, r2, r3);
+		vec2 s3 = seg_d(p, r3, r4);
+		vec2 s4 = seg_d(p, r4, r5);
+		float route_d = min(min(s0.x, s1.x),
+				min(s2.x, min(s3.x, s4.x)));
+		float along = s0.y;
+		if (s1.x < s0.x) { along = length(r1 - r0) + s1.y; }
+		if (s2.x < min(s0.x, s1.x)) {
+			along = length(r1 - r0) + length(r2 - r1) + s2.y;
+		}
+		if (s3.x < min(min(s0.x, s1.x), s2.x)) {
+			along = length(r1 - r0) + length(r2 - r1)
+					+ length(r3 - r2) + s3.y;
+		}
+		if (s4.x < min(min(s0.x, s1.x), min(s2.x, s3.x))) {
+			along = length(r1 - r0) + length(r2 - r1)
+					+ length(r3 - r2) + length(r4 - r3) + s4.y;
+		}
+		float dash = step(fract(along / 0.052), 0.62);
+		alb = mix(alb, vec3(0.98, 0.94, 0.86),
+				line_mask(route_d, 0.0095) * dash * 0.9);
+		alb = mix(alb, vec3(0.72, 0.24, 0.16),
+				line_mask(route_d, 0.0062) * dash);
+		// side path to the lookout pin, dotted
+		vec2 sp = seg_d(p, r2, vec2(0.24 * 0.839, 0.66));
+		float dots = step(fract(sp.y / 0.030), 0.45);
+		alb = mix(alb, vec3(0.45, 0.32, 0.20),
+				line_mask(sp.x, 0.0048) * dots * 0.9);
+		// legend box, bottom-right
+		vec2 leg_c = vec2(0.76 * 0.839, 0.115);
+		vec2 leg_h = vec2(0.175 * 0.839, 0.082);
+		float leg_d = box_d(p, leg_c, leg_h);
+		alb = mix(alb, vec3(0.96, 0.91, 0.78),
+				(1.0 - smoothstep(-0.002, 0.002, leg_d)) * 0.94);
+		alb = mix(alb, ink, line_mask(abs(leg_d), 0.0028) * 0.85);
+		for (int i = 0; i < 3; i++) {
+			float ry = leg_c.y + 0.042 - float(i) * 0.042;
+			vec2 sw = seg_d(p, vec2(leg_c.x - leg_h.x + 0.018, ry),
+					vec2(leg_c.x - leg_h.x + 0.058, ry));
+			vec3 sw_col = i == 0 ? vec3(0.72, 0.24, 0.16)
+					: (i == 1 ? vec3(0.42, 0.62, 0.70)
+					: vec3(0.32, 0.34, 0.40));
+			float sw_dash = i == 0
+					? step(fract(sw.y / 0.016), 0.62) : 1.0;
+			alb = mix(alb, sw_col,
+					line_mask(sw.x, 0.0042) * sw_dash);
+			// caption bars, two weights like set type
+			float bar_w = 0.052 + 0.030 * hash21(vec2(float(i), 7.0));
+			float bar = 1.0 - smoothstep(-0.001, 0.001,
+					box_d(p, vec2(leg_c.x - leg_h.x + 0.070
+							+ bar_w * 0.5, ry + 0.006),
+							vec2(bar_w * 0.5, 0.0055)));
+			float bar2 = 1.0 - smoothstep(-0.001, 0.001,
+					box_d(p, vec2(leg_c.x - leg_h.x + 0.070
+							+ bar_w * 0.32, ry - 0.009),
+							vec2(bar_w * 0.32, 0.0038)));
+			alb = mix(alb, ink * 1.25, max(bar, bar2) * 0.75);
+		}
+		// compass rose, top-left
+		vec2 comp = vec2(0.115 * 0.839, 0.665);
+		float comp_d = length(p - comp);
+		alb = mix(alb, vec3(0.96, 0.91, 0.78),
+				line_mask(comp_d, 0.044) * 0.55);
+		alb = mix(alb, ink, line_mask(abs(comp_d - 0.042), 0.0026)
+				* 0.8);
+		vec2 cd = p - comp;
+		float star = max(
+				line_mask(abs(cd.x), 0.004)
+						* line_mask(abs(cd.y), 0.038),
+				line_mask(abs(cd.y), 0.004)
+						* line_mask(abs(cd.x), 0.038));
+		float diag = line_mask(abs(abs(cd.x) - abs(cd.y)), 0.003)
+				* line_mask(comp_d, 0.028);
+		alb = mix(alb, ink, max(star, diag * 0.7) * 0.85);
+		// north arrow head
+		float north = line_mask(seg_d(p, comp + vec2(0.0, 0.016),
+				comp + vec2(0.0, 0.048)).x,
+				mix(0.010, 0.001, clamp((cd.y - 0.016) / 0.032,
+						0.0, 1.0)));
+		alb = mix(alb, vec3(0.72, 0.24, 0.16), north);
+		// scale bar, bottom-left
+		for (int i = 0; i < 4; i++) {
+			float sx = 0.085 * 0.839 + float(i) * 0.036;
+			float segm = 1.0 - smoothstep(-0.001, 0.001,
+					box_d(p, vec2(sx + 0.018, 0.052),
+							vec2(0.018, 0.006)));
+			alb = mix(alb, i % 2 == 0 ? ink : vec3(0.96, 0.91, 0.78),
+					segm * 0.9);
+			alb = mix(alb, ink, line_mask(abs(box_d(p,
+					vec2(sx + 0.018, 0.052), vec2(0.018, 0.006))),
+					0.0016) * 0.8);
+		}
+		// pins: you-are-here, lookout, falls, ruins
+		alb = pin(alb, p, vec2(0.24 * 0.839, 0.66),
+				vec3(0.16, 0.48, 0.52));
+		alb = pin(alb, p, vec2(0.80 * 0.839, 0.42),
+				vec3(0.20, 0.45, 0.72));
+		alb = pin(alb, p, vec2(0.67 * 0.839, 0.70),
+				vec3(0.85, 0.62, 0.16));
+		alb = pin(alb, p, vec2(0.30 * 0.839, 0.18),
+				vec3(0.80, 0.22, 0.16));
+		// double-rule border with corner dots
+		vec2 bc = vec2(0.5 * 0.839, 0.5);
+		float b1 = box_d(p, bc, vec2(0.452 * 0.839, 0.462));
+		float b2 = box_d(p, bc, vec2(0.432 * 0.839, 0.442));
+		alb = mix(alb, ink, line_mask(abs(b1), 0.0032) * 0.9);
+		alb = mix(alb, ink, line_mask(abs(b2), 0.0016) * 0.75);
+		// coffee ring + diagonal crease + pin holes
+		float ring = line_mask(abs(length(p - vec2(0.16 * 0.839, 0.30))
+				- 0.052), 0.006);
+		alb = mix(alb, vec3(0.58, 0.42, 0.24), ring * 0.30);
+		float crease = line_mask(abs((m.x + m.y) - 1.28), 0.004);
+		alb *= 1.0 - crease * 0.10;
+		alb = mix(alb, ink * 0.7,
+				line_mask(length(p - vec2(0.055 * 0.839, 0.725)),
+						0.006) * 0.8);
+		alb = mix(alb, ink * 0.7,
+				line_mask(length(p - vec2(0.945 * 0.839, 0.725)),
+						0.006) * 0.8);
+		// edge age darkening
+		vec2 euv = min(m, 1.0 - m);
+		alb *= mix(0.82, 1.0, smoothstep(0.0, 0.09,
+				min(euv.x * 0.839, euv.y)));
+	} else {
+		alb *= 0.88;  // paper stock edge / covered back
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tn = texture(normal_tex, fuv).rgb * 2.0 - 1.0;
+	vec3 world_n = normalize(wnormal
+			+ vec3(tn.x, tn.y, 0.0) * 0.22
+			* step(0.5, abs(wnormal.z)));
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * 1.1, 0.74, 0.98);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.4;
+	SPECULAR = 0.26;
+}
+"""
+
+var _map_panel_shader: Shader
+
+func _map_panel_mat() -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/paper/paper"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _map_panel_shader == null:
+		_map_panel_shader = Shader.new()
+		_map_panel_shader.code = MAP_PANEL_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _map_panel_shader
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7411, 0.05, 0.5, 0.9))
+	return m
+
+# ---------- facade PBR (ambientCG CC0 Plaster 001 / Concrete 034 /
+# Concrete 048) ----------
+# Background skyline buildings: photographed plaster/concrete walls
+# (triplanar, real-world tile) with a shader-built window grid laid
+# over the vertical faces in world metres, so every building shares
+# one material per variant and window size stays constant whatever
+# the box size. Windows are recessed (frame + inner shadow + sill
+# grime streak), glass is smooth/low-roughness against the rough
+# wall, per-window hash varies tint/blinds, and a share of windows
+# light up warm as the daylight cycle reaches evening (dusk uniform
+# driven from _update_daylight). Top faces read as dark roof slab.
+const FACADE_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform vec3 glass_tint : source_color = vec3(0.16, 0.26, 0.36);
+uniform vec2 tile_m = vec2(2.2, 2.2);
+uniform float normal_strength = 0.8;
+uniform float seed_v = 0.0;
+uniform float dusk = 0.0;
+// distance haze (batch 67): aerial perspective matching the
+// ground melt (batch 66) so distant buildings / trees stop
+// floating saturated over the hazed ground; warm toward the
+// sun's azimuth at sunset, driven from _update_daylight
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 60.0;
+uniform float haze_end = 220.0;
+uniform float haze_strength = 1.0;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+
+varying vec3 wpos;
+varying vec3 wnormal;
+float hash21(vec2 p) {
+	p = fract(p * vec2(234.34, 435.345));
+	p += dot(p, p + 34.23);
+	return fract(p.x * p.y);
+}
+float box_d(vec2 p, vec2 c, vec2 half_sz) {
+	vec2 q = abs(p - c) - half_sz;
+	return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = vec2(wpos.z / tile_m.x, wpos.y / tile_m.y);
+	vec2 uvy = vec2(wpos.x / tile_m.x, wpos.z / tile_m.y);
+	vec2 uvz = vec2(wpos.x / tile_m.x, wpos.y / tile_m.y);
+	vec3 alb = texture(albedo_tex, uvx, 0.7).rgb * blend.x
+			+ texture(albedo_tex, uvy, 0.7).rgb * blend.y
+			+ texture(albedo_tex, uvz, 0.7).rgb * blend.z;
+	float ao = texture(ao_tex, uvx, 0.7).r * blend.x
+			+ texture(ao_tex, uvy, 0.7).r * blend.y
+			+ texture(ao_tex, uvz, 0.7).r * blend.z;
+	float rough = texture(roughness_tex, uvx, 0.7).r * blend.x
+			+ texture(roughness_tex, uvy, 0.7).r * blend.y
+			+ texture(roughness_tex, uvz, 0.7).r * blend.z;
+	alb *= tint;
+	// large weather stains + fine grime mottle (world scale)
+	float macro = texture(macro_tex, vec2(wpos.x + wpos.z, wpos.y) / 9.0).r;
+	float macro2 = texture(macro_tex,
+			vec2(wpos.x - wpos.z, wpos.y) / 3.1 + vec2(0.37, 0.71)).r;
+	alb *= mix(0.78, 1.06, macro) * mix(0.90, 1.04, macro2);
+	// rain streaks running down the wall
+	float streak = texture(macro_tex,
+			vec2((wpos.x + wpos.z) / 0.55, wpos.y / 7.0)).r;
+	alb *= mix(1.0, mix(0.88, 1.0, streak), 1.0 - an.y);
+	// ground splash grime
+	alb *= mix(0.72, 1.0, smoothstep(0.0, 1.6, wpos.y));
+	// roof slab: dark weathered concrete, no windows
+	float roof = smoothstep(0.55, 0.9, an.y);
+	alb = mix(alb, alb * vec3(0.42, 0.42, 0.44), roof);
+	rough = mix(rough, 0.95, roof);
+	// ---- window grid on vertical faces (world metres) ----
+	float vert = 1.0 - roof;
+	vec2 fuv = an.x > an.z ? vec2(wpos.z, wpos.y) : vec2(wpos.x, wpos.y);
+	float face_id = an.x > an.z ? sign(wnormal.x) * 3.0
+			: sign(wnormal.z) * 7.0;
+	vec2 cell_sz = vec2(3.0, 3.3);
+	vec2 cell = floor(fuv / cell_sz);
+	vec2 lp = fuv - cell * cell_sz;
+	// window rect inside the cell: 1.3 x 1.8 m, sill at 0.95 m
+	vec2 wc = vec2(1.5, 1.85);
+	vec2 wh = vec2(0.65, 0.90);
+	float aa = max(fwidth(fuv.x), fwidth(fuv.y)) * 1.2 + 0.004;
+	float d_glass = box_d(lp, wc, wh);
+	float d_frame = box_d(lp, wc, wh + vec2(0.10));
+	float glass_m = (1.0 - smoothstep(-aa, aa, d_glass)) * vert;
+	float frame_m = (1.0 - smoothstep(-aa, aa, d_frame)) * vert;
+	// floor band shadow line at each storey
+	float band = (1.0 - smoothstep(0.0, 0.10, lp.y)) * vert;
+	alb *= 1.0 - band * 0.16;
+	// grime streak below the sill
+	float below = smoothstep(0.95, 0.15, lp.y)
+			* smoothstep(0.85, 0.45, abs(lp.x - wc.x)) * vert;
+	alb *= 1.0 - below * 0.20 * (0.5 + 0.5 * macro2);
+	float h1 = hash21(cell + vec2(face_id + seed_v, seed_v * 1.7));
+	float h2 = hash21(cell * 1.31 + vec2(seed_v * 2.3, face_id));
+	// frame: dark painted metal/wood, sill lighter on top edge
+	vec3 frame_col = vec3(0.13, 0.12, 0.11) * (0.8 + 0.4 * h2);
+	alb = mix(alb, frame_col, frame_m);
+	rough = mix(rough, 0.55, frame_m);
+	// glass: sky reflection gradient + per-window variation
+	float grad = clamp((lp.y - (wc.y - wh.y)) / (2.0 * wh.y), 0.0, 1.0);
+	vec3 glass = glass_tint * mix(0.55, 1.5, grad);
+	glass = mix(glass, vec3(0.55, 0.65, 0.72), h1 * 0.45);
+	// some windows have blinds drawn
+	float blinds = step(0.78, h2);
+	float slat = 0.85 + 0.15 * sin(lp.y * 90.0);
+	glass = mix(glass, vec3(0.62, 0.60, 0.54) * slat, blinds * 0.85);
+	// recess shading: darker toward the frame edges
+	float recess = smoothstep(0.0, -0.16, d_glass);
+	glass *= mix(0.55, 1.0, recess);
+	alb = mix(alb, glass, glass_m);
+	rough = mix(rough, mix(0.08, 0.6, blinds), glass_m);
+	// mullion cross bars over the glass
+	float mull_v = (1.0 - smoothstep(0.018, 0.018 + aa, abs(lp.x - wc.x)));
+	float mull_h = (1.0 - smoothstep(0.018, 0.018 + aa,
+			abs(lp.y - (wc.y + 0.25))));
+	float mull = max(mull_v, mull_h) * glass_m;
+	alb = mix(alb, frame_col, mull);
+	rough = mix(rough, 0.55, mull);
+	ALBEDO = alb * COLOR.rgb;
+	// wall normal from the PBR maps; glass stays flat (recessed)
+	vec3 tnx = texture(normal_tex, uvx, 0.7).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy, 0.7).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz, 0.7).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal)
+			* normal_strength);
+	world_n = mix(world_n, wnormal, glass_m);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough, 0.05, 1.0);
+	AO = mix(ao, 0.75, glass_m);
+	AO_LIGHT_AFFECT = 0.6;
+	SPECULAR = mix(0.28, 0.95, glass_m * (1.0 - blinds));
+	// evening: a share of windows light up warm
+	float lit = step(h1, 0.30) * (1.0 - blinds * 0.6);
+	vec3 lamp = mix(vec3(1.0, 0.62, 0.28), vec3(1.0, 0.80, 0.52), h2);
+	EMISSION = lamp * lit * glass_m * dusk * (0.8 + 0.6 * h2);
+	// distance haze melt (batch 67, see uniforms)
+	float cam_dist = length(wpos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist),
+			0.75) * 0.60 * haze_strength;
+	if (haze_f > 0.001) {
+		vec2 to_frag = wpos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f);
+		// lit windows dim through the haze like everything else
+		EMISSION *= 1.0 - haze_f * 0.55;
+		AO = mix(AO, 1.0, haze_f);
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		EMISSION += haze * haze_energy * haze_f * 0.32;
+	}
+}
+"""
+
+var _facade_shader: Shader
+
+func _facade_mat(variant: String, tint: Color, glass: Color,
+		tile: Vector2, seed_v: float) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/brick/brick" if variant == "brick" \
+			else "res://assets/facade/" + variant
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _facade_shader == null:
+		_facade_shader = Shader.new()
+		_facade_shader.code = FACADE_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _facade_shader
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("glass_tint", glass)
+	m.set_shader_parameter("tile_m", tile)
+	m.set_shader_parameter("seed_v", seed_v)
+	m.set_shader_parameter("normal_strength",
+		0.55 if geometry_merge_enabled else 0.8)
+	return m
+
+# Station roof underside: plank ceiling + rafters + purlins under
+# the thatch slab, so looking up from the platform reads as a built
+# roof structure instead of one flat board. `off` shifts the whole
+# assembly for the second coaster's station.
+func _station_roof_underside(parent: Node, off: Vector3) -> void:
+	var under := boxm(parent, Vector3(0, PLATFORM_Y + 4.22, 5.1) + off,
+		Vector3(25.2, 0.06, 8.8), MATS["roof_under"])
+	under.rotation.x = 0.045
+	for i in 16:
+		var rx := -12.0 + float(i) * 1.6
+		var rafter := boxm(parent,
+			Vector3(rx, PLATFORM_Y + 4.10, 5.1) + off,
+			Vector3(0.09, 0.15, 8.8), MATS["support_dark"])
+		rafter.rotation.x = 0.045
+	for pz in [1.6, 5.1, 8.6]:
+		var purlin := boxm(parent,
+			Vector3(0, PLATFORM_Y + 4.00, pz) + off,
+			Vector3(25.2, 0.11, 0.13), MATS["support_dark"])
+		purlin.rotation.x = 0.045
 
 func _facade_tex(base: Color, win: Color, cols: int, rows: int, seed_v: int) -> ImageTexture:
 	var img := Image.create(256, 256, false, Image.FORMAT_RGB8)
@@ -2618,12 +8376,15 @@ func _sign_board(parent: Node, pos: Vector3, w: float, h: float, rot_y := 0.0,
 	var slab: Material = MATS["sign_stone_dark"] if dark else MATS["sign_stone"]
 	boxm(root, Vector3(0, 0, -0.055), Vector3(w + 0.10, h + 0.10, 0.09), MATS["stone_dark"])
 	boxm(root, Vector3(0, 0, 0.0), Vector3(w, h, 0.15), slab)
-	# timber frame
+	# timber frame (wood_cap: same summer look as wood_dark, own
+	# variant so winter caps the frame's top edge with snow,
+	# batch 50)
+	var frame_mat: Material = MATS.get("wood_cap", MATS["wood_dark"])
 	var ft := minf(0.13, h * 0.16)
-	boxm(root, Vector3(0, h * 0.5 + ft * 0.32, 0.02), Vector3(w + ft * 1.7, ft, 0.20), MATS["wood_dark"])
-	boxm(root, Vector3(0, -h * 0.5 - ft * 0.32, 0.02), Vector3(w + ft * 1.7, ft, 0.20), MATS["wood_dark"])
-	boxm(root, Vector3(-w * 0.5 - ft * 0.32, 0, 0.02), Vector3(ft, h, 0.20), MATS["wood_dark"])
-	boxm(root, Vector3(w * 0.5 + ft * 0.32, 0, 0.02), Vector3(ft, h, 0.20), MATS["wood_dark"])
+	boxm(root, Vector3(0, h * 0.5 + ft * 0.32, 0.02), Vector3(w + ft * 1.7, ft, 0.20), frame_mat)
+	boxm(root, Vector3(0, -h * 0.5 - ft * 0.32, 0.02), Vector3(w + ft * 1.7, ft, 0.20), frame_mat)
+	boxm(root, Vector3(-w * 0.5 - ft * 0.32, 0, 0.02), Vector3(ft, h, 0.20), frame_mat)
+	boxm(root, Vector3(w * 0.5 + ft * 0.32, 0, 0.02), Vector3(ft, h, 0.20), frame_mat)
 	# corner brackets + bolts
 	for sx in [-1.0, 1.0]:
 		for sy in [-1.0, 1.0]:
@@ -2667,9 +8428,8 @@ func _sign_chains(parent: Node, top_y: float, board_top: Vector3, spread: float)
 			parent.add_child(link)
 
 func _sign_glow(pos: Vector3, energy := 0.55, range_m := 6.5) -> void:
-	# Android (Mobile renderer): skip the point lights entirely.
-	# The gilt lettering is emissive, so signs still read as glowing;
-	# each OmniLight otherwise taxes every mesh's shader.
+	# Android: skip the omni lights entirely (commit 507f872);
+	# the gilt lettering is emissive material, so it stays readable
 	if OS.has_feature("android"):
 		return
 	# warm lantern light so the gilt lettering glints (no shadows: llvmpipe)
@@ -2681,6 +8441,1483 @@ func _sign_glow(pos: Vector3, energy := 0.55, range_m := 6.5) -> void:
 	omni.omni_attenuation = 1.4
 	omni.shadow_enabled = false
 	add_child(omni)
+
+# aerial perspective opt-in (batches 68-69): far skyline clutter
+# and distant attractions (ferris wheel, drop tower, carousel,
+# wooden coaster) melt into the
+# same distance haze as the ground / facades / leaves (batches
+# 66-67). Registered materials are driven from _update_daylight
+# on the batch-67 curve; everything else keeps haze_strength 0,
+# so near paint / metal is pixel-identical. Fallback flat
+# materials simply carry no haze.
+var _haze_mats: Array = []
+
+func _haze_opt_in(m: Material, strength := 1.0) -> Material:
+	if m is ShaderMaterial:
+		var sm := m as ShaderMaterial
+		sm.set_shader_parameter("haze_strength", strength)
+		if not _haze_mats.has(sm):
+			_haze_mats.append(sm)
+	return m
+
+# ---------- metal PBR (ambientCG CC0 MetalPlates 008 / 012) ----------
+# Photographed steel for the rails / spine / handrails (008, satin
+# grey) and rusted iron for steel-course supports and dark hardware
+# (012, rust-brown); wooden supports keep the wood PBR, so the two
+# course materials read apart. Triplanar world-space projection
+# like the stone, so MultiMesh rail segments, beams and boxes all
+# get real-world scale with no stretched faces. The rail variant
+# polishes its local top face (wheel wear): bright, smooth and
+# fully metallic, so the running band glints at sunrise / sunset
+# while the sides stay weathered.
+const METAL_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D metalness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float tile_m = 0.9;
+uniform float normal_strength = 0.7;
+uniform float rough_mul = 1.0;
+uniform float metal_mul = 1.0;
+uniform float wear_top = 0.0;
+uniform float local_space = 0.0;
+uniform vec3 emission_color : source_color = vec3(0.0);
+// winter snow on painted metal (batch 55, ferris gondola roofs
+// + rim): snow_strength 0 for every other metal part. The
+// pattern is glued in LOCAL (model) space -- mode 1 caps the
+// local +Y face (gondola roof slab), mode 2 caps the outward
+// radial surface of the rim torus -- so the snow rotates with
+// the wheel instead of swimming through it. snow_plane picks
+// the torus ring plane: 0 = XZ (mesh-local, desktop), 1 = XY
+// (merged Web geometry bakes wheel-space positions). Batch 63
+// adds mode 3 for the winch-drum flange discs: a patchy cap on
+// the rim top edge (plus a thin dusting caught on the upper
+// face edge), glued in model space so it turns with the drum
+// (snow_plane 0 = cylinder-local -Z up before merging, 1 =
+// drum-space Y up once merged; snow_seed keeps the two
+// flanges from wearing identical frost). Batch 64 adds mode 4
+// for the platform-corner pulley and lift-base sprocket
+// torus rims: a patchy cap glued to the top arc of the rim
+// in model space (snow_plane 0 = torus-local -Z up before
+// merging, 1 = baked XY ring around snow_center once
+// merged), turning with the wheel. Sun / sparkle / shade
+// follow the day cycle in _update_daylight via
+// _slope_snow_mats; snow_amount follows the season.
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.0;
+uniform float snow_mode = 0.0;
+uniform float snow_plane = 0.0;
+uniform vec2 snow_seed = vec2(0.0);
+uniform vec3 snow_center = vec3(0.0);
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+// distance haze (batch 68): aerial perspective matching the
+// ground / facades / leaves (batches 66-67), warm toward the
+// sunset azimuth. haze_strength 0 = untouched, so near paint /
+// metal (cars, panel, motor) never washes out; only far
+// skyline + attraction materials opt in via _haze_opt_in.
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 60.0;
+uniform float haze_end = 220.0;
+uniform float haze_strength = 0.0;
+varying vec3 wpos;
+varying vec3 wnormal;
+varying vec3 lnormal;
+varying vec3 lpos;
+varying vec3 world_pos;
+varying vec3 snow_wdir;
+float mt_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float mt_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(mt_hash12(i), mt_hash12(i + vec2(1, 0)), f.x),
+			mix(mt_hash12(i + vec2(0, 1)), mt_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float mt_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * mt_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float mt_snow_height(vec2 p) {
+	return mt_fbm(p * 0.55) * 0.75 + mt_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	// local_space=1 projects in model space so rotating parts
+	// (ferris wheel) carry their paint instead of swimming
+	// through a world-space texture
+	wpos = mix((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz, VERTEX, local_space);
+	// merged (Web) geometry bakes world positions into VERTEX, so
+	// local-space parts far from the origin get huge UVs and the
+	// texture collapses to mip patches; wrapping by a whole number
+	// of tiles keeps the sampled pattern identical
+	wpos.xz = mod(wpos.xz, vec2(tile_m * 16.0));
+	wnormal = normalize(mix(
+			(MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz, NORMAL, local_space));
+	lnormal = NORMAL;
+	lpos = VERTEX;
+	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	// local direction the snow cap faces (roof top / rim outward
+	// / drum-flange top edge)
+	vec3 cap_dir = vec3(0.0, 1.0, 0.0);
+	if (snow_mode > 2.5) {
+		cap_dir = snow_plane > 0.5
+				? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, -1.0);
+	} else if (snow_mode > 1.5) {
+		cap_dir = snow_plane > 0.5
+				? normalize(vec3(VERTEX.x, VERTEX.y, 0.0) + vec3(0.0001))
+				: normalize(vec3(VERTEX.x, 0.0, VERTEX.z) + vec3(0.0001));
+	}
+	snow_wdir = normalize((MODEL_MATRIX * vec4(cap_dir, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / tile_m;
+	vec2 uvy = wpos.xz / tile_m;
+	vec2 uvz = wpos.xy / tile_m;
+	vec3 alb = texture(albedo_tex, uvx).rgb * blend.x
+			+ texture(albedo_tex, uvy).rgb * blend.y
+			+ texture(albedo_tex, uvz).rgb * blend.z;
+	float ao = texture(ao_tex, uvx).r * blend.x
+			+ texture(ao_tex, uvy).r * blend.y
+			+ texture(ao_tex, uvz).r * blend.z;
+	float rough = texture(roughness_tex, uvx).r * blend.x
+			+ texture(roughness_tex, uvy).r * blend.y
+			+ texture(roughness_tex, uvz).r * blend.z;
+	float metal = texture(metalness_tex, uvx).r * blend.x
+			+ texture(metalness_tex, uvy).r * blend.y
+			+ texture(metalness_tex, uvz).r * blend.z;
+	alb *= tint;
+	float macro = texture(macro_tex, wpos.xz / 5.0 + wpos.yy / 7.0).r;
+	alb *= mix(0.86, 1.08, macro);
+	// grime low on the part, near the ground line
+	alb *= mix(0.78, 1.0, smoothstep(0.0, 0.7, wpos.y));
+	rough = clamp(rough * rough_mul, 0.08, 1.0);
+	metal = clamp(metal * metal_mul, 0.0, 1.0);
+	// wheel-polished running band on the rail head
+	float wear = wear_top * smoothstep(0.72, 0.96, lnormal.y);
+	alb = mix(alb, vec3(0.82, 0.84, 0.86), wear * 0.85);
+	rough = mix(rough, 0.16, wear);
+	metal = mix(metal, 1.0, wear);
+	// winter snow cap glued in local space (batch 55): the
+	// drift field is sampled from model coordinates, so it
+	// rotates with the wheel; only the cap direction (roof
+	// top face / rim outward surface) takes the snow
+	float mt_cover = 0.0;
+	float mt_crust = 0.0;
+	float mt_top = 0.0;
+	vec2 mt_sp = lpos.xz;
+	vec3 mt_dn = snow_wdir;
+	float mt_macro = macro;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		vec3 mt_up = vec3(0.0, 1.0, 0.0);
+		vec3 mt_tan = vec3(1.0, 0.0, 0.0);
+		vec3 mt_bit = vec3(0.0, 0.0, 1.0);
+		if (snow_mode > 3.5) {
+			// pulley / sprocket torus: patchy cap glued to
+			// the top arc of the rim in model space, turning
+			// with the wheel; desktop torus ring is XZ
+			// (local -Z up), merged bakes the wheel into the
+			// XY plane around snow_center (Y up)
+			mt_up = snow_plane > 0.5
+					? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, -1.0);
+			mt_bit = snow_plane > 0.5
+					? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+			vec3 cpos = lpos - (snow_plane > 0.5
+					? snow_center : vec3(0.0));
+			vec2 ring_pos = vec2(dot(cpos, mt_tan),
+					dot(cpos, mt_up));
+			float mt_r = length(ring_pos);
+			float mt_ang = mt_r > 0.001
+					? ring_pos.y / mt_r : 0.0;
+			float rim_top = smoothstep(0.30, 0.80,
+					dot(normalize(lnormal), mt_up))
+					* smoothstep(0.25, 0.75, mt_ang);
+			float face_edge = smoothstep(0.70, 0.95,
+					abs(dot(normalize(lnormal), mt_bit)))
+					* smoothstep(0.55, 0.92, mt_ang) * 0.45;
+			mt_top = max(rim_top, face_edge);
+			mt_sp = vec2(dot(cpos, mt_tan),
+					dot(cpos, mt_bit)) * 3.2 + snow_seed;
+			mt_macro = texture(macro_tex, mt_sp * 0.37).r;
+		} else if (snow_mode > 2.5) {
+			// drum flange: snow glued to the rim top edge in
+			// model space, turning with the drum; the disc
+			// faces stay bare apart from a thin dusting
+			// caught on the upper face edge
+			mt_up = snow_plane > 0.5
+					? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, -1.0);
+			mt_bit = snow_plane > 0.5
+					? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+			vec3 mt_axis = snow_plane > 0.5
+					? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+			vec2 radial_pos = vec2(dot(lpos, mt_tan),
+					dot(lpos, mt_up));
+			float mt_r = length(radial_pos);
+			float mt_ang = mt_r > 0.001
+					? radial_pos.y / mt_r : 0.0;
+			float rim_top = smoothstep(0.30, 0.80,
+					dot(normalize(lnormal), mt_up));
+			float face_edge = smoothstep(0.75, 0.95,
+					abs(dot(normalize(lnormal), mt_axis)))
+					* smoothstep(0.235, 0.325, mt_r)
+					* smoothstep(0.42, 0.85, mt_ang) * 0.55;
+			mt_top = max(rim_top, face_edge);
+			mt_sp = vec2(dot(lpos, mt_tan),
+					dot(lpos, mt_bit)) * 3.2 + snow_seed;
+			mt_macro = texture(macro_tex, mt_sp * 0.37).r;
+		} else if (snow_mode > 1.5) {
+			vec3 radial = snow_plane > 0.5
+					? normalize(vec3(lpos.x, lpos.y, 0.0) + vec3(0.0001))
+					: normalize(vec3(lpos.x, 0.0, lpos.z) + vec3(0.0001));
+			mt_top = smoothstep(0.05, 0.65,
+					dot(normalize(lnormal), radial));
+			mt_sp = snow_plane > 0.5 ? lpos.xy : lpos.xz;
+		} else {
+			mt_top = smoothstep(0.35, 0.75, lnormal.y);
+		}
+		float drift = mt_fbm(mt_sp * 0.55);
+		float grain = mt_vnoise(mt_sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = mt_snow_height(mt_sp);
+		float hx = mt_snow_height(mt_sp + vec2(e, 0.0));
+		float hz = mt_snow_height(mt_sp + vec2(0.0, e));
+		if (snow_mode > 2.5) {
+			// snow normal in the flange frame, so it rides
+			// around with the drum instead of staying world-up
+			vec3 mt_dn_raw = normalize(vec3(
+					-(hx - h0) / e * 0.30, 1.0,
+					-(hz - h0) / e * 0.30));
+			mt_dn = normalize((MODEL_MATRIX * vec4(
+					mt_tan * mt_dn_raw.x + mt_up * mt_dn_raw.y
+					+ mt_bit * mt_dn_raw.z, 0.0)).xyz);
+		} else {
+			mt_dn = normalize(snow_wdir + vec3(
+					-(hx - h0) / e * 0.30, 0.0,
+					-(hz - h0) / e * 0.30));
+		}
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 mt_alb = mix(vec3(0.29, 0.37, 0.52),
+				vec3(0.47, 0.52, 0.60), drift_n)
+				* (snow_mode > 2.5 ? 1.28 : 1.08);
+		mt_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		mt_alb = mix(mt_alb, shade_tint * 0.55, hollow * 0.65);
+		mt_crust = smoothstep(0.58, 0.82, mt_fbm(mt_sp * 0.9 + 31.0));
+		float joint_snow = smoothstep(0.78, 0.38, ao) * 0.30;
+		// the turning drum sheds most snow off the flange
+		// edge, leaving a patchier cap than the ferris roofs
+		float board = snow_mode > 2.5
+				? 0.44 + smoothstep(0.30, 0.62,
+						drift * 0.75 + mt_macro * 0.35) * 0.50
+				: 0.65 + smoothstep(0.30, 0.58,
+						drift * 0.80 + mt_macro * 0.30) * 0.35;
+		mt_cover = snow_amount * snow_strength * mt_top * clamp(
+				board + joint_snow * (0.45 + 0.55 * drift_n),
+				0.0, 1.0);
+		// bare paint where the snow wore off reads frozen-damp
+		alb = mix(alb, alb * vec3(0.72, 0.76, 0.88),
+				snow_amount * mt_top * (1.0 - mt_cover) * 0.50);
+		alb = mix(alb, mt_alb, mt_cover * 0.92);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal)
+			* normal_strength * (1.0 - wear * 0.8));
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = rough;
+	METALLIC = metal;
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.5;
+	SPECULAR = 0.6;
+	EMISSION = emission_color;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wore off the paint
+		float damp = mt_top * (1.0 - mt_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.50);
+		SPECULAR = mix(SPECULAR, 0.60, damp * 0.55);
+		METALLIC = mix(METALLIC, 0.0, mt_cover);
+	}
+	if (mt_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * mt_dn),
+				mt_cover * mt_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, mt_crust),
+				mt_cover);
+		SPECULAR = mix(SPECULAR, 0.42, mt_cover);
+		BACKLIGHT = shade_tint * 0.14 * mt_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - world_pos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(mt_sp * 55.0);
+		float hc = mt_hash12(cell);
+		vec3 facet = normalize(mt_dn + vec3(
+				mt_hash12(cell + 17.0) - 0.5,
+				mt_hash12(cell + 29.0) - 0.5,
+				mt_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * mt_cover
+				* exp(-dist * 0.05);
+		EMISSION = emission_color + sparkle_color * glint * 2.4;
+	}
+	// distance haze melt (batch 68, see uniforms)
+	float cam_dist = length(world_pos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist),
+			0.75) * 0.60 * haze_strength;
+	if (haze_f > 0.001) {
+		vec2 to_frag = world_pos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f);
+		AO = mix(AO, 1.0, haze_f);
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		METALLIC = mix(METALLIC, 0.0, haze_f);
+		EMISSION += haze * haze_energy * haze_f * 0.32;
+	}
+}
+"""
+
+var _metal_shader: Shader
+
+func _metal_mat(set_name: String, tint: Color, tile_m: float,
+		rough_mul := 1.0, metal_mul := 1.0, wear_top := 0.0,
+		dir := "metal", local := false,
+		emission := Color(0, 0, 0), normal_mul := 1.0) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/" + dir + "/" + set_name
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _metal_shader == null:
+		_metal_shader = Shader.new()
+		_metal_shader.code = METAL_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _metal_shader
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("metalness_tex", load(base + "_metal" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("tile_m", tile_m)
+	m.set_shader_parameter("rough_mul", rough_mul)
+	m.set_shader_parameter("metal_mul", metal_mul)
+	m.set_shader_parameter("wear_top", wear_top)
+	m.set_shader_parameter("normal_strength",
+		(0.5 if geometry_merge_enabled else 0.7) * normal_mul)
+	m.set_shader_parameter("local_space", 1.0 if local else 0.0)
+	m.set_shader_parameter("emission_color", emission)
+	return m
+
+# painted metal (PaintedMetal 011, colour desaturated to a warm-white
+# base so one set tints to any paint colour): chipped/scratched paint
+# with dirt in the recesses. Low metalness = paint, not bare metal.
+func _paint_mat(tint: Color, local := true) -> Material:
+	var m := _metal_mat("paint", tint, 2.0, 0.8, 0.18, 0.0, "paint", local)
+	if m == null:
+		m = _pmat(tint, 0.45, 0.15)
+	return m
+
+# ferris winter snow (batch 55): white painted metal carrying a
+# local-space snow cap -- mode 1 = gondola roof top face,
+# mode 2 = rim outward surface. Registered with the slope
+# snow drive so sun / sparkle / shade follow the day cycle
+# and snow_amount follows the season; other seasons and the
+# frame / spokes / supports are untouched. The fallback flat
+# paint (missing maps) simply carries no snow.
+func _ferris_snow_mat(tint: Color, mode: float,
+		strength: float) -> Material:
+	var m := _paint_mat(tint)
+	if m is ShaderMaterial:
+		var sm := m as ShaderMaterial
+		sm.set_shader_parameter("snow_mode", mode)
+		sm.set_shader_parameter("snow_strength", strength)
+		# merged geometry bakes wheel-space (XY ring plane)
+		# positions; desktop keeps the torus mesh-local XZ ring
+		sm.set_shader_parameter("snow_plane",
+			1.0 if geometry_merge_enabled else 0.0)
+		sm.set_shader_parameter("snow_amount",
+			1.0 if _season() == "winter" else 0.0)
+		_slope_snow_mats.append(sm)
+	return m
+
+# vivid paint (red / teal / cream props): the PaintedMetal 011
+# photo is far too chipped to tint directly without dulling the
+# colour, so -- like the platform line paint -- its maps drive a
+# gentle wear layer instead: mostly intact glossy paint with fine
+# orange-peel normal grain, faint mottle, and small primer-grey
+# chips only where the photo paint is fully gone and the macro
+# field agrees. World-space triplanar at 1.1 m tile keeps chips
+# at real scale on boxes and cylinders alike; the local-space
+# variant glues the same wear to moving parts (car paint).
+# Winter snow (batch 56, drop-tower top box + red ring): the
+# same world-space drift / glint field as the ground snow
+# (batches 44-55) laid over the upward faces only, lodged in
+# the paint AO recesses. Batch 59 adds the lap-bar pad shell:
+# it swings with the bar pivot, so it uses the LOCAL-space
+# variant (snow_local 1 = model-space Y-up, 2 = capsule X-up
+# before merging) with a thin, patchy cover -- hands brush
+# most of it off. snow_strength is 0 for every other
+# gentle-paint part, so car body paint / props / machinery are
+# untouched. Sun / sparkle / shade follow the day cycle in
+# _update_daylight via _slope_snow_mats; snow_amount follows
+# the season. Other seasons are untouched.
+const PAINT_GENTLE_SHADER := """
+shader_type spatial;
+uniform sampler2D paint_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D paint_ao : repeat_enable, filter_linear_mipmap;
+uniform sampler2D paint_rough : repeat_enable, filter_linear_mipmap;
+uniform sampler2D paint_normal : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform float rough_base = 0.38;
+uniform float seed_v = 0.0;
+uniform float local_space = 0.0;
+uniform float grime_lift = 0.0;
+uniform float grime_y0 = 0.0;
+uniform float oil_amount = 0.0;
+uniform float tile_scale = 1.1;
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.0;
+uniform float snow_cover_floor = 0.65;
+uniform float snow_local = 0.0;
+uniform vec2 snow_seed = vec2(0.0);
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+// distance haze (batch 68): aerial perspective matching the
+// ground / facades / leaves (batches 66-67), warm toward the
+// sunset azimuth. haze_strength 0 = untouched, so near paint /
+// metal (cars, panel, motor) never washes out; only far
+// skyline + attraction materials opt in via _haze_opt_in.
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 60.0;
+uniform float haze_end = 220.0;
+uniform float haze_strength = 0.0;
+varying vec3 ppos;
+varying vec3 pnormal;
+varying vec3 wnormal;
+varying vec3 world_pos;
+varying mat3 prot;
+float pg_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float pg_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(pg_hash12(i), pg_hash12(i + vec2(1, 0)), f.x),
+			mix(pg_hash12(i + vec2(0, 1)), pg_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float pg_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * pg_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float pg_snow_height(vec2 p) {
+	return pg_fbm(p * 0.55) * 0.75 + pg_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	// local_space=1 projects in model space so moving parts (car
+	// body paint, lap-bar pads) carry their wear instead of
+	// swimming through a world-space texture; lighting still uses
+	// the true world normal
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	world_pos = wp;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	if (local_space > 0.5) {
+		ppos = VERTEX;
+		pnormal = NORMAL;
+		prot = mat3(MODEL_MATRIX);
+	} else {
+		ppos = wp;
+		pnormal = wnormal;
+		prot = mat3(1.0);
+	}
+}
+void fragment() {
+	vec3 an = abs(pnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = ppos.zy / tile_scale + seed_v;
+	vec2 uvy = ppos.xz / tile_scale + seed_v;
+	vec2 uvz = ppos.xy / tile_scale + seed_v;
+	float lum = texture(paint_tex, uvx).r * blend.x
+		+ texture(paint_tex, uvy).r * blend.y
+		+ texture(paint_tex, uvz).r * blend.z;
+	float ao = texture(paint_ao, uvx).r * blend.x
+		+ texture(paint_ao, uvy).r * blend.y
+		+ texture(paint_ao, uvz).r * blend.z;
+	float rough_tex = texture(paint_rough, uvx).r * blend.x
+		+ texture(paint_rough, uvy).r * blend.y
+		+ texture(paint_rough, uvz).r * blend.z;
+	float macro = texture(macro_tex, ppos.xz / 3.1 + ppos.yy / 4.7
+		+ seed_v).r;
+	// intact paint: colour stays vivid, only a whisper of mottle
+	vec3 paint = tint * mix(0.85, 1.0, lum) * mix(0.94, 1.03, macro);
+	paint *= mix(0.92, 1.0, ao);
+	// sparse small chips to grey primer, never a ruined surface
+	float chip = smoothstep(0.58, 0.76, lum)
+		* smoothstep(0.45, 0.72, macro);
+	chip = clamp(chip * 1.25, 0.0, 0.55);
+	vec3 primer = vec3(0.42, 0.40, 0.38) * mix(0.8, 1.05, ao);
+	// grime settling low on the part (grime_y0 lifts the band
+	// to parts mounted above ground level, e.g. the lift motor)
+	float low_band = smoothstep(grime_y0, grime_y0 + 0.55,
+		ppos.y + grime_lift);
+	paint *= mix(0.88, 1.0, low_band);
+	vec3 alb = mix(paint, primer, chip);
+	// machine oil: dark glossy streaks running down from the
+	// bearings, pooling low on the casing (oil_amount > 0 only
+	// for machinery paint; other props stay clean)
+	float oil_noise = texture(macro_tex,
+		vec2((ppos.x + ppos.z) * 1.9, ppos.y * 0.22) + seed_v).r;
+	float oil = oil_amount * (smoothstep(0.42, 0.72, oil_noise)
+		* mix(1.0, 0.30, low_band)
+		+ 0.38 * (1.0 - low_band)
+		* smoothstep(0.35, 0.65, oil_noise));
+	alb = mix(alb, vec3(0.045, 0.038, 0.030), clamp(oil, 0.0, 0.85));
+	// winter snow cap on upward faces (batches 56, 59): drift
+	// field shared with the ground snow, lodged in the paint AO
+	// recesses; bare paint reads frozen-damp. Static parts
+	// sample it in world space; the moving lap-bar pad
+	// (snow_local > 0) samples it in model space so the pattern
+	// rides with the bar instead of swimming.
+	float pg_cover = 0.0;
+	float pg_crust = 0.0;
+	float pg_top = 0.0;
+	vec3 pg_up = snow_local > 1.5 ? vec3(1.0, 0.0, 0.0)
+			: vec3(0.0, 1.0, 0.0);
+	vec3 pg_tan = snow_local > 1.5 ? vec3(0.0, 1.0, 0.0)
+			: vec3(1.0, 0.0, 0.0);
+	vec3 pg_bit = vec3(0.0, 0.0, 1.0);
+	vec2 pg_sp = snow_local > 0.5
+			? vec2(dot(ppos, pg_tan), dot(ppos, pg_bit)) * 2.6
+					+ snow_seed
+			: world_pos.xz;
+	vec3 pg_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		pg_top = smoothstep(0.35, 0.75, snow_local > 0.5
+				? dot(pnormal, pg_up) : wnormal.y);
+		float drift = pg_fbm(pg_sp * 0.55);
+		float grain = pg_vnoise(pg_sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = pg_snow_height(pg_sp);
+		float hx = pg_snow_height(pg_sp + vec2(e, 0.0));
+		float hz = pg_snow_height(pg_sp + vec2(0.0, e));
+		vec3 pg_dn_raw = normalize(vec3(
+				-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		pg_dn = snow_local > 0.5
+				? normalize(prot * (pg_tan * pg_dn_raw.x
+						+ pg_up * pg_dn_raw.y
+						+ pg_bit * pg_dn_raw.z))
+				: pg_dn_raw;
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 pg_alb = mix(vec3(0.29, 0.37, 0.52),
+				vec3(0.47, 0.52, 0.60), drift_n) * 1.08;
+		pg_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		pg_alb = mix(pg_alb, shade_tint * 0.55, hollow * 0.65);
+		pg_crust = smoothstep(0.58, 0.82, pg_fbm(pg_sp * 0.9 + 31.0));
+		float joint_snow = smoothstep(0.78, 0.38, ao) * 0.30;
+		float board = snow_cover_floor + smoothstep(0.30, 0.58,
+				drift * 0.80 + macro * 0.30)
+				* (1.0 - snow_cover_floor);
+		pg_cover = snow_amount * snow_strength * pg_top * clamp(
+				board + joint_snow * (0.45 + 0.55 * drift_n),
+				0.0, 1.0);
+		alb = mix(alb, alb * vec3(0.72, 0.76, 0.88),
+				snow_amount * pg_top * (1.0 - pg_cover) * 0.50);
+		alb = mix(alb, pg_alb, pg_cover * 0.92);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(paint_normal, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(paint_normal, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(paint_normal, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(pnormal.x + 0.0001);
+	float sy = sign(pnormal.y + 0.0001);
+	float sz = sign(pnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+		+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+		+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal
+		+ (normalize(prot * wn) - wnormal) * 0.32);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(mix(mix(rough_base + (rough_tex - 0.6) * 0.35,
+		0.85, chip), 0.20, clamp(oil, 0.0, 0.8)), 0.18, 0.9);
+	METALLIC = mix(0.05, 0.35, chip);
+	AO = mix(ao, 1.0, 0.45);
+	AO_LIGHT_AFFECT = 0.45;
+	SPECULAR = mix(0.55, 0.85, clamp(oil, 0.0, 0.8));
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wore off the paint
+		float damp = pg_top * (1.0 - pg_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.50);
+		SPECULAR = mix(SPECULAR, 0.60, damp * 0.55);
+		METALLIC = mix(METALLIC, 0.0, pg_cover);
+	}
+	if (pg_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * pg_dn),
+				pg_cover * pg_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, pg_crust),
+				pg_cover);
+		SPECULAR = mix(SPECULAR, 0.42, pg_cover);
+		BACKLIGHT = shade_tint * 0.14 * pg_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - world_pos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(pg_sp * 55.0);
+		float hc = pg_hash12(cell);
+		vec3 facet = normalize(pg_dn + vec3(
+				pg_hash12(cell + 17.0) - 0.5,
+				pg_hash12(cell + 29.0) - 0.5,
+				pg_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * pg_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+	// distance haze melt (batch 68, see uniforms)
+	float cam_dist = length(world_pos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist),
+			0.75) * 0.60 * haze_strength;
+	if (haze_f > 0.001) {
+		vec2 to_frag = world_pos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f);
+		AO = mix(AO, 1.0, haze_f);
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		METALLIC = mix(METALLIC, 0.0, haze_f);
+		EMISSION += haze * haze_energy * haze_f * 0.32;
+	}
+}
+"""
+
+var _paint_gentle_shader: Shader
+
+func _paint_gentle_mat(tint: Color, rough_base: float,
+		seed_v: float, local := false, oil := 0.0,
+		grime_y0 := 0.0, tile := 1.1, snow := 0.0,
+		snow_cover_floor := 0.65, snow_local := 0.0,
+		snow_seed := Vector2.ZERO) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/paint/paint"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		var fb := _pmat(tint, rough_base, 0.1)
+		fb.set_meta("base_tint", tint)
+		return fb
+	if _paint_gentle_shader == null:
+		_paint_gentle_shader = Shader.new()
+		_paint_gentle_shader.code = PAINT_GENTLE_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _paint_gentle_shader
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("paint_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("paint_ao", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("paint_rough", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("paint_normal", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("rough_base", rough_base)
+	m.set_shader_parameter("seed_v", seed_v)
+	m.set_shader_parameter("local_space", 1.0 if local else 0.0)
+	# car-local parts sit near y=0 in model space; lift the grime
+	# band so the stripe/pad are not uniformly dirtied
+	m.set_shader_parameter("grime_lift", 0.30 if local else 0.0)
+	m.set_shader_parameter("grime_y0", grime_y0)
+	m.set_shader_parameter("oil_amount", oil)
+	m.set_shader_parameter("tile_scale", tile)
+	if snow > 0.001:
+		# winter snow cap (batches 56, 59): registered with the
+		# slope snow drive so sun / sparkle / shade follow the
+		# day cycle and snow_amount follows the season
+		m.set_shader_parameter("snow_strength", snow)
+		m.set_shader_parameter("snow_cover_floor", snow_cover_floor)
+		m.set_shader_parameter("snow_local", snow_local)
+		m.set_shader_parameter("snow_seed", snow_seed)
+		m.set_shader_parameter("snow_amount",
+			1.0 if _season() == "winter" else 0.0)
+		_slope_snow_mats.append(m)
+	return m
+
+# carousel canopy: classic red/cream radial painted panels. The
+# stripes and the slight sag shading between ribs come from the
+# angle around the pavilion centre (world space, so the merged Web
+# geometry keeps them), while the PaintedMetal 011 maps drive the
+# same gentle wear as the other vivid paint -- mottle, sparse
+# primer chips, rain streaks running down the slope and grime
+# gathering at the eave.
+# Winter canopy snow (batch 53): the same world-space drift /
+# glint field as the ground snow (batches 44-52) laid over the
+# cone. Thickest at the apex, thinning to the eave, lodged in
+# the panel valleys between ribs, with radial slide streaks;
+# thin enough that the red/cream stripes show through.
+# snow_amount follows the season, sun_dir / sparkle / shade
+# the day cycle in _update_daylight via _slope_snow_mats.
+# Other seasons are untouched.
+const CANOPY_SHADER := """
+shader_type spatial;
+uniform sampler2D paint_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D paint_ao : repeat_enable, filter_linear_mipmap;
+uniform sampler2D paint_rough : repeat_enable, filter_linear_mipmap;
+uniform sampler2D paint_normal : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec2 center = vec2(0.0);
+uniform vec3 red_col : source_color = vec3(0.52, 0.13, 0.11);
+uniform vec3 cream_col : source_color = vec3(0.88, 0.81, 0.68);
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.95;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+// distance haze (batch 69): aerial perspective matching the
+// ground / facades / leaves / skyline (batches 66-68), warm
+// toward the sunset azimuth. haze_strength 0 = untouched, so
+// near parts never wash out; only distant-attraction materials
+// opt in via _haze_opt_in.
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 60.0;
+uniform float haze_end = 220.0;
+uniform float haze_strength = 0.0;
+varying vec3 wpos;
+varying vec3 wnormal;
+float cn_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float cn_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(cn_hash12(i), cn_hash12(i + vec2(1, 0)), f.x),
+			mix(cn_hash12(i + vec2(0, 1)), cn_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float cn_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * cn_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float cn_snow_height(vec2 p) {
+	return cn_fbm(p * 0.55) * 0.75 + cn_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = wpos.zy / 1.4 + 0.37;
+	vec2 uvy = wpos.xz / 1.4 + 0.37;
+	vec2 uvz = wpos.xy / 1.4 + 0.37;
+	float lum = texture(paint_tex, uvx).r * blend.x
+		+ texture(paint_tex, uvy).r * blend.y
+		+ texture(paint_tex, uvz).r * blend.z;
+	float ao = texture(paint_ao, uvx).r * blend.x
+		+ texture(paint_ao, uvy).r * blend.y
+		+ texture(paint_ao, uvz).r * blend.z;
+	float rough_tex = texture(paint_rough, uvx).r * blend.x
+		+ texture(paint_rough, uvy).r * blend.y
+		+ texture(paint_rough, uvz).r * blend.z;
+	float macro = texture(macro_tex, wpos.xz / 3.4 + wpos.yy / 5.1).r;
+	// radial panels: 10 red + 10 cream stripes around the cone
+	vec2 d = wpos.xz - center;
+	float radius = length(d);
+	float ang = atan(d.y, d.x);
+	float seg = ang / 6.2831853 * 10.0;
+	float f = fract(seg);
+	float fw = fwidth(seg) + 0.001;
+	float stripe = smoothstep(0.5 - fw, 0.5 + fw, f)
+		- smoothstep(1.0 - fw, 1.0, f);
+	// each panel bellies slightly between its ribs
+	float phase = fract(seg * 2.0);
+	float sag = 0.90 + 0.10 * sin(phase * 3.14159265);
+	vec3 base = mix(red_col, cream_col, stripe);
+	// underside reads as muted lining, not bright stripes
+	base = mix(base, cream_col * 0.88,
+		smoothstep(-0.25, -0.75, wnormal.y) * 0.6);
+	vec3 paint = base * mix(0.82, 1.02, lum)
+		* mix(0.90, 1.04, macro) * sag;
+	paint *= mix(0.92, 1.0, ao);
+	// rain streaks running down the slope, grime at the eave
+	float streak = texture(macro_tex,
+		vec2(ang * 3.5, radius * 0.10)).r;
+	paint *= mix(1.0, mix(0.82, 1.0, streak),
+		smoothstep(1.5, 4.0, radius));
+	paint *= 1.0 - smoothstep(5.8, 7.4, radius) * 0.16;
+	float chip = smoothstep(0.58, 0.76, lum)
+		* smoothstep(0.45, 0.72, macro);
+	chip = clamp(chip * 1.1, 0.0, 0.42);
+	vec3 primer = vec3(0.42, 0.40, 0.38) * mix(0.8, 1.05, ao);
+	vec3 alb = mix(paint, primer, chip);
+	// winter snow blanket on the cone (batch 53)
+	float cn_cover = 0.0;
+	float cn_crust = 0.0;
+	float cn_top = smoothstep(0.35, 0.75, wnormal.y);
+	vec3 cn_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		vec2 sp = wpos.xz;
+		float drift = cn_fbm(sp * 0.55);
+		float grain = cn_vnoise(sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = cn_snow_height(sp);
+		float hx = cn_snow_height(sp + vec2(e, 0.0));
+		float hz = cn_snow_height(sp + vec2(0.0, e));
+		cn_dn = normalize(vec3(-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 cn_alb = mix(vec3(0.34, 0.41, 0.55),
+				vec3(0.52, 0.56, 0.62), drift_n) * 1.08;
+		cn_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		cn_alb = mix(cn_alb, shade_tint * 0.58, hollow * 0.55);
+		cn_crust = smoothstep(0.58, 0.82, cn_fbm(sp * 0.9 + 31.0));
+		// 20-degree cone: holds well at the apex, sheds
+		// toward the eave; snow lodges in the panel
+		// valleys between ribs and the paint AO
+		float hold = mix(0.75, 1.0, smoothstep(0.80, 0.99, wnormal.y));
+		float apex = mix(0.55, 1.0, smoothstep(7.4, 1.2, radius));
+		float valley = (1.0 - sin(phase * 3.14159265)) * 0.16;
+		float joint_snow = valley
+				+ smoothstep(0.78, 0.38, ao) * 0.30;
+		float slide = smoothstep(0.62, 0.85, streak)
+				* (1.0 - hold) * 0.55
+				* smoothstep(1.5, 4.0, radius);
+		float board = 0.55 + smoothstep(0.30, 0.58,
+				drift * 0.80 + macro * 0.30) * 0.45;
+		cn_cover = snow_amount * snow_strength * cn_top * clamp(
+				board * hold * apex
+				+ joint_snow * (0.45 + 0.55 * drift_n)
+				- slide, 0.0, 1.0);
+		// bare paint where the snow wore off reads frozen-damp
+		alb = mix(alb, alb * vec3(0.72, 0.76, 0.88),
+				snow_amount * cn_top * (1.0 - cn_cover) * 0.50);
+		alb = mix(alb, cn_alb, cn_cover * 0.92);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(paint_normal, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(paint_normal, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(paint_normal, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+		+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+		+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal) * 0.30);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(mix(0.56 + (rough_tex - 0.6) * 0.30,
+		0.85, chip), 0.30, 0.9);
+	METALLIC = mix(0.02, 0.30, chip);
+	AO = mix(ao, 1.0, 0.45);
+	AO_LIGHT_AFFECT = 0.45;
+	SPECULAR = 0.45;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wore off the paint
+		float damp = cn_top * (1.0 - cn_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.50);
+		SPECULAR = mix(SPECULAR, 0.60, damp * 0.55);
+		METALLIC = mix(METALLIC, 0.0, cn_cover);
+	}
+	if (cn_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * cn_dn),
+				cn_cover * cn_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, cn_crust),
+				cn_cover);
+		SPECULAR = mix(SPECULAR, 0.42, cn_cover);
+		BACKLIGHT = shade_tint * 0.14 * cn_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - wpos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(wpos.xz * 55.0);
+		float hc = cn_hash12(cell);
+		vec3 facet = normalize(cn_dn + vec3(
+				cn_hash12(cell + 17.0) - 0.5,
+				cn_hash12(cell + 29.0) - 0.5,
+				cn_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * cn_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+	// distance haze melt (batch 69, see uniforms)
+	float cam_dist = length(wpos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist),
+			0.75) * 0.60 * haze_strength;
+	if (haze_f > 0.001) {
+		vec2 to_frag = wpos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f);
+		AO = mix(AO, 1.0, haze_f);
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		METALLIC = mix(METALLIC, 0.0, haze_f);
+		BACKLIGHT *= 1.0 - haze_f;
+		EMISSION += haze * haze_energy * haze_f * 0.32;
+	}
+}
+"""
+
+var _canopy_shader: Shader
+
+func _carousel_canopy_mat(center: Vector2) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/paint/paint"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return _pmat(Color(0.66, 0.24, 0.20), 0.7)
+	if _canopy_shader == null:
+		_canopy_shader = Shader.new()
+		_canopy_shader.code = CANOPY_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _canopy_shader
+	m.set_shader_parameter("paint_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("paint_ao", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("paint_rough", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("paint_normal", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("center", center)
+	# winter snow (batch 53): season + day-cycle driven
+	m.set_shader_parameter("snow_amount",
+		1.0 if _season() == "winter" else 0.0)
+	_slope_snow_mats.append(m)
+	# distant attraction: canopy takes the aerial haze (69)
+	return _haze_opt_in(m)
+
+# painted carved wood (carousel horses): the Wood 051 grain shows
+# through glossy paint as a luminance modulation -- tinting the
+# photograph directly could never reach a white horse -- and the
+# PaintedMetal 011 wear mask chips the paint back to bare wood.
+# boxm() metre UVs (wood_grain meta) keep the grain flowing along
+# each part's long axis at real scale. Winter snow (batch 58):
+# the same world-space drift / glint field as the ground snow
+# (batches 44-57) rests on the upward faces only -- the exposed
+# back in front of / behind the saddle and the top of the neck --
+# lodged in the wood AO and paint chips. Sun / sparkle / shade
+# follow the day cycle in _update_daylight via _slope_snow_mats;
+# snow_amount follows the season. Other seasons are untouched.
+const PAINTED_WOOD_SHADER := """
+shader_type spatial;
+uniform sampler2D wood_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D wood_normal : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D wood_rough : repeat_enable, filter_linear_mipmap;
+uniform sampler2D wood_ao : repeat_enable, filter_linear_mipmap;
+uniform sampler2D paint_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform vec2 uv_offset = vec2(0.0);
+uniform float seed_v = 0.0;
+uniform float normal_strength = 0.55;
+uniform float snow_amount = 0.0;
+uniform float snow_strength = 0.0;
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform vec3 sparkle_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform float sparkle_amount = 1.0;
+uniform vec3 shade_tint : source_color = vec3(0.58, 0.67, 0.84);
+// distance haze (batch 69): aerial perspective matching the
+// ground / facades / leaves / skyline (batches 66-68), warm
+// toward the sunset azimuth. haze_strength 0 = untouched, so
+// near parts never wash out; only distant-attraction materials
+// opt in via _haze_opt_in.
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 60.0;
+uniform float haze_end = 220.0;
+uniform float haze_strength = 0.0;
+varying vec3 world_pos;
+varying vec3 wnormal;
+float pw_hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float pw_vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(pw_hash12(i), pw_hash12(i + vec2(1, 0)), f.x),
+			mix(pw_hash12(i + vec2(0, 1)), pw_hash12(i + vec2(1, 1)), f.x), f.y);
+}
+float pw_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * pw_vnoise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+float pw_snow_height(vec2 p) {
+	return pw_fbm(p * 0.55) * 0.75 + pw_vnoise(p * 5.5 + 13.1) * 0.25;
+}
+void vertex() {
+	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec2 uv = UV / 0.55 + uv_offset;
+	vec3 wood = texture(wood_tex, uv).rgb;
+	float lum = dot(wood, vec3(0.299, 0.587, 0.114));
+	float grain = clamp(0.52 + 0.46 * pow(lum / 0.055, 0.5),
+		0.70, 1.24);
+	float ao = texture(wood_ao, uv).r;
+	float macro = texture(macro_tex, uv * 0.45 + seed_v).r;
+	vec3 paint = tint * grain * mix(0.94, 1.03, macro);
+	paint *= mix(0.90, 1.0, ao);
+	float wear = texture(paint_tex, uv * 0.7 + seed_v).r;
+	float chip = smoothstep(0.60, 0.78, wear)
+		* smoothstep(0.45, 0.70, macro);
+	chip = clamp(chip * 1.1, 0.0, 0.35);
+	vec3 bare = wood * 3.2;
+	vec3 alb = mix(paint, bare, chip);
+	// winter snow cap on upward faces (batch 58): world-space
+	// drift field shared with the ground snow, lodged in the
+	// wood AO / paint chips; bare paint reads frozen-damp
+	float pw_cover = 0.0;
+	float pw_crust = 0.0;
+	float pw_top = 0.0;
+	vec2 pw_sp = world_pos.xz;
+	vec3 pw_dn = vec3(0.0, 1.0, 0.0);
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		pw_top = smoothstep(0.35, 0.75, wnormal.y);
+		float drift = pw_fbm(pw_sp * 0.55);
+		float grain = pw_vnoise(pw_sp * 22.0 + 4.7);
+		float e = 0.07;
+		float h0 = pw_snow_height(pw_sp);
+		float hx = pw_snow_height(pw_sp + vec2(e, 0.0));
+		float hz = pw_snow_height(pw_sp + vec2(0.0, e));
+		pw_dn = normalize(vec3(
+				-(hx - h0) / e * 0.30, 1.0,
+				-(hz - h0) / e * 0.30));
+		float drift_n = smoothstep(0.22, 0.78, drift);
+		vec3 pw_alb = mix(vec3(0.29, 0.37, 0.52),
+				vec3(0.47, 0.52, 0.60), drift_n) * 1.18;
+		pw_alb *= 0.95 + grain * 0.08;
+		float hollow = smoothstep(0.60, 0.28, drift);
+		pw_alb = mix(pw_alb, shade_tint * 0.55, hollow * 0.65);
+		pw_crust = smoothstep(0.58, 0.82, pw_fbm(pw_sp * 0.9 + 31.0));
+		float joint_snow = max(smoothstep(0.78, 0.38, ao),
+				chip * 1.6) * 0.30;
+		float cap = 0.80 + smoothstep(0.30, 0.58,
+				drift * 0.80 + macro * 0.30) * 0.20;
+		pw_cover = snow_amount * snow_strength * pw_top * clamp(
+				cap + joint_snow * (0.45 + 0.55 * drift_n),
+				0.0, 1.0);
+		alb = mix(alb, alb * vec3(0.72, 0.76, 0.88),
+				snow_amount * pw_top * (1.0 - pw_cover) * 0.50);
+		alb = mix(alb, pw_alb, pw_cover * 0.96);
+	}
+	ALBEDO = alb * COLOR.rgb;
+	NORMAL_MAP = texture(wood_normal, uv).rgb;
+	NORMAL_MAP_DEPTH = normal_strength * (1.0 - chip * 0.5)
+			* (1.0 - pw_cover * 0.85);
+	ROUGHNESS = clamp(mix(0.42
+		+ (texture(wood_rough, uv).r - 0.6) * 0.25,
+		0.82, chip), 0.30, 0.9);
+	METALLIC = 0.02;
+	AO = mix(ao, 1.0, 0.4);
+	AO_LIGHT_AFFECT = 0.4;
+	SPECULAR = 0.6;
+	if (snow_amount > 0.001 && snow_strength > 0.001) {
+		// frozen sheen where the snow wore off the paint
+		float damp = pw_top * (1.0 - pw_cover);
+		ROUGHNESS = mix(ROUGHNESS, 0.34, damp * 0.50);
+		SPECULAR = mix(SPECULAR, 0.65, damp * 0.55);
+	}
+	if (pw_cover > 0.001) {
+		NORMAL = normalize(mix(NORMAL,
+				normalize(mat3(VIEW_MATRIX) * pw_dn),
+				pw_cover * pw_top));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.68, 0.38, pw_crust),
+				pw_cover);
+		SPECULAR = mix(SPECULAR, 0.42, pw_cover);
+		BACKLIGHT = shade_tint * 0.14 * pw_cover;
+		vec3 to_cam = CAMERA_POSITION_WORLD - world_pos;
+		float dist = length(to_cam);
+		vec3 view_dir = to_cam / max(dist, 0.001);
+		vec2 cell = floor(pw_sp * 55.0);
+		float hc = pw_hash12(cell);
+		vec3 facet = normalize(pw_dn + vec3(
+				pw_hash12(cell + 17.0) - 0.5,
+				pw_hash12(cell + 29.0) - 0.5,
+				pw_hash12(cell + 43.0) - 0.5) * 1.1);
+		vec3 hv = normalize(normalize(sun_dir) + view_dir);
+		float glint = pow(max(dot(facet, hv), 0.0), 80.0)
+				* step(0.92, hc) * sparkle_amount * pw_cover
+				* exp(-dist * 0.05);
+		EMISSION = sparkle_color * glint * 2.4;
+	}
+	// distance haze melt (batch 69, see uniforms)
+	float cam_dist = length(world_pos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist),
+			0.75) * 0.60 * haze_strength;
+	if (haze_f > 0.001) {
+		vec2 to_frag = world_pos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f);
+		AO = mix(AO, 1.0, haze_f);
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		NORMAL_MAP_DEPTH *= 1.0 - haze_f;
+		BACKLIGHT *= 1.0 - haze_f;
+		EMISSION += haze * haze_energy * haze_f * 0.32;
+	}
+}
+"""
+
+var _painted_wood_shader: Shader
+
+func _painted_wood_mat(tint: Color, seed_v: float) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var wbase := "res://assets/wood/wood"
+	var pbase := "res://assets/paint/paint"
+	if not ResourceLoader.exists(wbase + "_color" + suffix + ".jpg") \
+			or not ResourceLoader.exists(pbase + "_color" + suffix + ".jpg"):
+		return _pmat(tint, 0.5, 0.1)
+	if _painted_wood_shader == null:
+		_painted_wood_shader = Shader.new()
+		_painted_wood_shader.code = PAINTED_WOOD_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _painted_wood_shader
+	m.set_meta("base_tint", tint)
+	m.set_meta("wood_grain", true)
+	m.set_shader_parameter("wood_tex", load(wbase + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("wood_normal", load(wbase + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("wood_rough", load(wbase + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("wood_ao", load(wbase + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("paint_tex", load(pbase + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("uv_offset",
+		Vector2(fmod(seed_v * 7.31, 1.0), fmod(seed_v * 3.97, 1.0)))
+	m.set_shader_parameter("seed_v", seed_v)
+	m.set_shader_parameter("normal_strength",
+		0.4 if geometry_merge_enabled else 0.55)
+	# winter snow cap (batch 58): registered with the slope
+	# snow drive so sun / sparkle / shade follow the day
+	# cycle and snow_amount follows the season
+	m.set_shader_parameter("snow_strength", 0.95)
+	m.set_shader_parameter("snow_amount",
+		1.0 if _season() == "winter" else 0.0)
+	_slope_snow_mats.append(m)
+	# distant attraction: horses take the aerial haze (69)
+	return _haze_opt_in(m)
+
+# platform line paint: the PaintedMetal 011 maps are far too chipped
+# to tint directly for a safety line, so they drive a wear mask
+# instead -- mostly intact paint with scuffs, dirt and small chips
+# where the concrete substrate (facade2 / Concrete 034) shows
+# through. World-space XZ projection keeps the wear at real scale
+# along the whole 24 m line with no repeat banding.
+const LINE_SHADER := """
+shader_type spatial;
+uniform sampler2D paint_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D paint_ao : repeat_enable, filter_linear_mipmap;
+uniform sampler2D paint_rough : repeat_enable, filter_linear_mipmap;
+uniform sampler2D paint_normal : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D substrate_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 paint_color : source_color = vec3(0.93, 0.93, 0.90);
+uniform float seed_v = 0.0;
+varying vec3 wpos;
+varying vec3 wnormal;
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec2 uv = wpos.xz / 1.6 + seed_v;
+	vec2 uv_big = wpos.xz / 6.5 + vec2(0.37, 0.61) + seed_v;
+	float wear_tex = texture(paint_tex, uv).r;
+	float ao = texture(paint_ao, uv).r;
+	float macro = texture(macro_tex, wpos.xz / 4.3 + seed_v).r;
+	float macro2 = texture(macro_tex, uv_big).r;
+	// chips only where the photographed paint is fully gone AND
+	// the macro wear field agrees: small worn patches, not ruin
+	float chip = smoothstep(0.55, 0.72, wear_tex)
+			* smoothstep(0.38, 0.65, macro);
+	chip = clamp(chip * 1.6, 0.0, 0.85);
+	// shoe scuffs: dark streaks stretched along the platform (x)
+	float scuff = texture(macro_tex,
+			vec2(wpos.x / 2.8, wpos.z / 0.35) + seed_v * 2.3).r;
+	float scuff_amt = smoothstep(0.52, 0.82, scuff) * 0.42;
+	vec3 substrate = texture(substrate_tex, wpos.xz / 2.4).rgb
+			* vec3(0.82, 0.80, 0.76);
+	vec3 paint = paint_color * mix(0.66, 1.08, wear_tex)
+			* mix(0.88, 1.04, macro2);
+	paint *= 1.0 - scuff_amt;
+	paint *= mix(0.90, 1.0, ao);
+	vec3 alb = mix(paint, substrate, chip);
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tn = texture(paint_normal, uv).rgb * 2.0 - 1.0;
+	vec3 world_n = normalize(wnormal
+			+ vec3(tn.x, 0.0, -tn.y) * 0.35 * (1.0 - chip));
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(mix(texture(paint_rough, uv).r * 0.85 + 0.25,
+			0.95, chip), 0.35, 1.0);
+	METALLIC = 0.0;
+	AO = mix(ao, 1.0, 0.4);
+	AO_LIGHT_AFFECT = 0.4;
+	SPECULAR = 0.35;
+}
+"""
+
+var _line_shader: Shader
+
+func _line_mat(color: Color, seed_v: float) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/paint/paint"
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return _pmat(color, 0.7)
+	if _line_shader == null:
+		_line_shader = Shader.new()
+		_line_shader.code = LINE_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _line_shader
+	m.set_meta("base_tint", color)
+	m.set_shader_parameter("paint_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("paint_ao", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("paint_rough", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("paint_normal", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("substrate_tex",
+		load("res://assets/facade/facade2_color" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("paint_color", color)
+	m.set_shader_parameter("seed_v", seed_v)
+	return m
+
+# ---------- concrete / asphalt PBR (ambientCG CC0, see THIRD_PARTY.md) --
+# Photographed concrete (Concrete 034 smooth / Concrete 048 rough,
+# shared with the facade sets) and asphalt (Asphalt 001) for plaza
+# edges, footings/foundations and road surfaces. Triplanar world-space
+# projection keeps real-world tile size on slabs/blocks of any shape;
+# the shader adds macro stain mottle, hairline cracks, dirt splash at
+# the ground line, rain streaks on vertical faces and (concrete only)
+# expansion-joint lines on up-facing slabs every 3 m.
+const CONCRETE_SHADER := """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D normal_tex : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D roughness_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ao_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D macro_tex : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint : source_color = vec3(1.0);
+uniform vec2 tile_m = vec2(2.4, 2.4);
+uniform float normal_strength = 0.8;
+uniform float rough_mul = 1.0;
+uniform float joint_strength = 0.0;
+uniform float crack_strength = 0.5;
+uniform float seed_v = 0.0;
+// distance haze (batch 67): aerial perspective matching the
+// ground melt (batch 66) so distant buildings / trees stop
+// floating saturated over the hazed ground; warm toward the
+// sun's azimuth at sunset, driven from _update_daylight
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform float sunset_amount = 0.0;
+uniform float haze_energy = 1.0;
+uniform float haze_begin = 60.0;
+uniform float haze_end = 220.0;
+uniform float haze_strength = 0.0;  // roof parts opt in (67)
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+
+varying vec3 wpos;
+varying vec3 wnormal;
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	vec3 an = abs(wnormal);
+	vec3 blend = pow(an, vec3(6.0));
+	blend /= blend.x + blend.y + blend.z;
+	vec2 uvx = vec2(wpos.z / tile_m.x, wpos.y / tile_m.y);
+	vec2 uvy = vec2(wpos.x / tile_m.x, wpos.z / tile_m.y);
+	vec2 uvz = vec2(wpos.x / tile_m.x, wpos.y / tile_m.y);
+	// rotated large-scale second sample breaks the tile repeat
+	mat2 rot = mat2(vec2(0.8, -0.6), vec2(0.6, 0.8));
+	vec2 uv2 = rot * (wpos.xz / (tile_m * 2.9)) + vec2(0.43, 0.71)
+			+ seed_v;
+	float macro = texture(macro_tex, wpos.xz / 23.0 + seed_v).r;
+	float b = smoothstep(0.34, 0.66, macro) * 0.55 * blend.y;
+	vec3 alb = texture(albedo_tex, uvx).rgb * blend.x
+			+ texture(albedo_tex, uvy).rgb * blend.y
+			+ texture(albedo_tex, uvz).rgb * blend.z;
+	alb = mix(alb, texture(albedo_tex, uv2).rgb, b);
+	float ao = texture(ao_tex, uvx).r * blend.x
+			+ texture(ao_tex, uvy).r * blend.y
+			+ texture(ao_tex, uvz).r * blend.z;
+	float rough = texture(roughness_tex, uvx).r * blend.x
+			+ texture(roughness_tex, uvy).r * blend.y
+			+ texture(roughness_tex, uvz).r * blend.z;
+	alb *= tint;
+	// large weather stains + fine grime mottle (world scale)
+	float macro2 = texture(macro_tex,
+			vec2(wpos.x - wpos.z, wpos.y) / 3.7
+			+ vec2(0.31, 0.57) + seed_v).r;
+	alb *= mix(0.80, 1.07, macro) * mix(0.90, 1.04, macro2);
+	// hairline cracks: thin dark veins where stretched noise crosses
+	// its midline, mostly on up-facing slabs
+	float cn = texture(macro_tex,
+			vec2((wpos.x + wpos.z) / 1.35, (wpos.x - wpos.z) / 1.35)
+			+ seed_v * 1.7).r;
+	float crack = (1.0 - smoothstep(0.0, 0.035, abs(cn - 0.5)))
+			* smoothstep(0.35, 0.75, macro2);
+	alb *= 1.0 - crack * crack_strength
+			* mix(0.35, 1.0, smoothstep(0.3, 0.85, an.y));
+	// expansion joints on up-facing concrete, 3 m grid in world space
+	vec2 jp = abs(fract(wpos.xz / 3.0) - 0.5) * 3.0;
+	float joint = (1.0 - smoothstep(0.012, 0.045, min(jp.x, jp.y)))
+			* smoothstep(0.55, 0.9, an.y) * joint_strength;
+	alb *= 1.0 - joint * 0.45;
+	rough = mix(rough, 1.0, joint);
+	// rain streaks down vertical faces + dirt splash at ground line
+	float streak = texture(macro_tex,
+			vec2((wpos.x + wpos.z) / 0.5, wpos.y / 6.0)).r;
+	alb *= mix(1.0, mix(0.86, 1.0, streak), 1.0 - an.y);
+	alb *= mix(0.70, 1.0, smoothstep(0.0, 0.9, wpos.y));
+	ALBEDO = alb * COLOR.rgb;
+	vec3 tnx = texture(normal_tex, uvx).rgb * 2.0 - 1.0;
+	vec3 tny = texture(normal_tex, uvy).rgb * 2.0 - 1.0;
+	vec3 tnz = texture(normal_tex, uvz).rgb * 2.0 - 1.0;
+	float sx = sign(wnormal.x + 0.0001);
+	float sy = sign(wnormal.y + 0.0001);
+	float sz = sign(wnormal.z + 0.0001);
+	vec3 wn = vec3(sx * tnx.z, tnx.y, -sx * tnx.x) * blend.x
+			+ vec3(tny.x, sy * tny.z, -sy * tny.y) * blend.y
+			+ vec3(sz * tnz.x, tnz.y, sz * tnz.z) * blend.z;
+	vec3 world_n = normalize(wnormal + (normalize(wn) - wnormal)
+			* normal_strength);
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	ROUGHNESS = clamp(rough * rough_mul, 0.55, 1.0);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.55;
+	SPECULAR = 0.30;
+	// distance haze melt (batch 67, see uniforms)
+	float cam_dist = length(wpos - CAMERA_POSITION_WORLD);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, cam_dist),
+			0.75) * 0.60 * haze_strength;
+	if (haze_f > 0.001) {
+		vec2 to_frag = wpos.xz - CAMERA_POSITION_WORLD.xz;
+		float az = max(dot(to_frag / max(length(to_frag), 0.001),
+				normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+		vec3 haze = mix(haze_color, sunset_color,
+				pow(az, 2.2) * sunset_amount * 0.45);
+		ALBEDO = mix(ALBEDO, haze, haze_f);
+		AO = mix(AO, 1.0, haze_f);
+		ROUGHNESS = mix(ROUGHNESS, 1.0, haze_f);
+		SPECULAR = mix(SPECULAR, 0.0, haze_f);
+		EMISSION += haze * haze_energy * haze_f * 0.32;
+	}
+}
+"""
+
+var _concrete_shader: Shader
+
+func _concrete_mat(dir: String, set_name: String, tint: Color,
+		tile: Vector2, joint := 0.0, crack := 0.5,
+		seed_v := 0.0) -> Material:
+	# PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	var suffix := "_1k" if geometry_merge_enabled or quality_tier == "low" else ""
+	var base := "res://assets/" + dir + "/" + set_name
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg"):
+		return null
+	if _concrete_shader == null:
+		_concrete_shader = Shader.new()
+		_concrete_shader.code = CONCRETE_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _concrete_shader
+	m.set_meta("base_tint", tint)
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"))
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"))
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"))
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"))
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9))
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("tile_m", tile)
+	m.set_shader_parameter("joint_strength", joint)
+	m.set_shader_parameter("crack_strength", crack)
+	m.set_shader_parameter("seed_v", seed_v)
+	m.set_shader_parameter("normal_strength",
+		0.55 if geometry_merge_enabled else 0.8)
+	return m
 
 func _build_materials() -> void:
 	var grass_n := _normal_tex(101, 0.09, 1.6)
@@ -2696,15 +9933,29 @@ func _build_materials() -> void:
 	MATS["gravel"] = _ground_mat("gravel", 1.6, Color(0.94, 0.91, 0.86), 0.9)
 	if MATS["gravel"] == null:
 		MATS["gravel"] = _tmat(_noise_tex(21, 0.14, 0.18, 0.95), Color(0.74, 0.68, 0.56), 1.0, 0.0, Vector3(30, 22, 1), conc_n)
-	MATS["asphalt"] = _tmat(_noise_tex(31, 0.11, 0.10, 0.7), Color(0.34, 0.34, 0.36), 0.96, 0.0, Vector3(40, 4, 1), conc_n)
+	# asphalt PBR (Asphalt 001, photo is bright grey so tinted down
+	# to road darkness; tile keeps the photo aspect)
+	MATS["asphalt"] = _concrete_mat("concrete", "asphalt",
+		Color(0.90, 0.90, 0.94), Vector2(2.6, 1.87), 0.0, 0.8, 0.19)
+	if MATS["asphalt"] == null:
+		MATS["asphalt"] = _tmat(_noise_tex(31, 0.11, 0.10, 0.7), Color(0.34, 0.34, 0.36), 0.96, 0.0, Vector3(40, 4, 1), conc_n)
 	MATS["sidewalk"] = _ground_mat("paving", 3.5, Color(0.86, 0.85, 0.82), 0.8)
 	MATS["plaza"] = _ground_mat("paving", 3.5, Color(0.92, 0.89, 0.83), 0.8)
 	MATS["platform_top"] = _ground_mat("paving", 3.5, Color(0.82, 0.81, 0.78), 0.75)
 	for _gk in ["sidewalk", "plaza", "platform_top"]:
 		if MATS[_gk] == null:
 			MATS[_gk] = _tmat(_paving_tex(), Color(0.85, 0.83, 0.78), 0.94, 0.0, Vector3(24, 8, 1), conc_n)
-	MATS["concrete"] = _tmat(_noise_tex(41, 0.05, 0.30, 0.55), Color(0.78, 0.77, 0.73), 0.95, 0.0, Vector3(6, 2, 1), conc_n)
-	MATS["concrete_dark"] = _tmat(_noise_tex(42, 0.06, 0.22, 0.6), Color(0.58, 0.57, 0.54), 0.97, 0.0, Vector3(4, 2, 1), conc_n)
+	# concrete PBR: smooth Concrete 034 (facade2 set) for light
+	# concrete, rough Concrete 048 (facade3 set) tinted down for dark;
+	# expansion joints + hairline cracks from the shader
+	MATS["concrete"] = _concrete_mat("facade", "facade2",
+		Color(1.06, 1.00, 0.92), Vector2(2.4, 1.2), 0.8, 0.45, 0.07)
+	if MATS["concrete"] == null:
+		MATS["concrete"] = _tmat(_noise_tex(41, 0.05, 0.30, 0.55), Color(0.78, 0.77, 0.73), 0.95, 0.0, Vector3(6, 2, 1), conc_n)
+	MATS["concrete_dark"] = _concrete_mat("facade", "facade3",
+		Color(1.02, 1.00, 0.97), Vector2(2.6, 2.6), 0.8, 0.55, 0.41)
+	if MATS["concrete_dark"] == null:
+		MATS["concrete_dark"] = _tmat(_noise_tex(42, 0.06, 0.22, 0.6), Color(0.58, 0.57, 0.54), 0.97, 0.0, Vector3(4, 2, 1), conc_n)
 	# wood PBR: Wood 051 grain (dark base, tinted up for light wood),
 	# Planks 016 decking for the alighting platform / stair treads
 	MATS["wood"] = _wood_mat("wood", Color(1.95, 1.60, 1.28), 0.8)
@@ -2712,9 +9963,43 @@ func _build_materials() -> void:
 		Vector2(0.37, 0.61))
 	MATS["wood_deck"] = _wood_mat("deck", Color(0.98, 0.90, 0.82), 1.8,
 		Vector2.ZERO, 1.0)
-	for wk in ["wood", "wood_dark", "wood_deck"]:
+	# bench slats / fence top rails / handrails get their own wood
+	# variants (same summer look as wood / wood_dark) so winter can
+	# cap just those tops with snow (batch 48)
+	MATS["wood_bench"] = _wood_mat("wood", Color(1.95, 1.60, 1.28), 0.8)
+	MATS["wood_rail"] = _wood_mat("wood", Color(1.10, 0.94, 0.80), 0.8,
+		Vector2(0.37, 0.61))
+	# stall / shop counter tops and shelves: same summer look
+	# as wood_dark, own variant so winter caps just those tops
+	# with snow (batch 49)
+	MATS["wood_counter"] = _wood_mat("wood", Color(1.10, 0.94, 0.80),
+		0.8, Vector2(0.37, 0.61))
+	# sign frames / lantern-post caps: same summer look as
+	# wood_dark, own variant so winter caps just those top
+	# edges with snow (batch 50)
+	MATS["wood_cap"] = _wood_mat("wood", Color(1.10, 0.94, 0.80),
+		0.8, Vector2(0.37, 0.61))
+	for wk in ["wood", "wood_dark", "wood_deck", "wood_bench",
+			"wood_rail", "wood_counter", "wood_cap"]:
 		if MATS[wk] == null:
 			MATS[wk] = _tmat(_wood_tex(), Color(1, 1, 1), 0.88)
+	# winter thin snow on deck boards / stair treads (batch 47);
+	# drift cap on bench slats and a narrower cap on round rails
+	# and fence top rails (batch 48)
+	_set_snow_params(MATS["wood_deck"], 1.0, 0.0, 0.35, 0.80)
+	_set_snow_params(MATS["wood_bench"], 1.0, 1.0, 0.50, 0.88)
+	_set_snow_params(MATS["wood_rail"], 0.95, 1.0, 0.55, 0.92)
+	# counters get wiped by trade, so a thinner cap (batch 49)
+	_set_snow_params(MATS["wood_counter"], 0.85, 1.0, 0.50, 0.88)
+	# sign frame top edges / lantern caps hold a full drift
+	# cap like the bench slats (batch 50)
+	_set_snow_params(MATS["wood_cap"], 0.95, 1.0, 0.50, 0.88)
+	# sleepers: same Wood 051 grain, sun-bleached and grimy (weather),
+	# grey-brown tint; per-instance colour varies tie to tie
+	MATS["sleeper"] = _wood_mat("wood", Color(2.45, 2.28, 2.08), 0.8,
+		Vector2(0.53, 0.29), 1.15, 0.75)
+	if MATS["sleeper"] == null:
+		MATS["sleeper"] = _tmat(_wood_tex(), Color(0.55, 0.47, 0.40), 0.95)
 	# bark PBR: palm trunks / fence posts / logs / OSS tree trunks,
 	# uv_scale per family keeps one tile near 1.2 m of trunk
 	MATS["bark"] = _bark_mat(Color(0.92, 0.88, 0.84), Vector2(1.0, 3.5))
@@ -2732,6 +10017,28 @@ func _build_materials() -> void:
 		if MATS[bk] == null:
 			MATS[bk] = _tmat(_noise_tex(51, 0.10, 0.12, 0.9),
 				Color(0.44, 0.34, 0.23), 1.0, 0.0, Vector3(2, 3, 1))
+	# winter snow cap on fence / queue rails and their post caps
+	# (batch 48); bark_post_snow is a copy so other bark_post
+	# parts (lantern / torch / flag poles, tops covered) keep
+	# their summer tops
+	MATS["bark_post_snow"] = (MATS["bark_post"] as Material).duplicate()
+	_set_snow_params(MATS["bark_rail"], 0.95, -1.0, 0.68, 0.95)
+	_set_snow_params(MATS["bark_post_snow"], 0.85, -1.0, 0.55, 0.92)
+	# entrance / exit / priority arch logs and sign posts: same
+	# summer look as bark_log / bark_post, own variants so winter
+	# caps just the crossbeam strip and post tops with snow
+	# (batch 51); the thicker arch log holds a wider strip than
+	# a fence rail, the distant wooden coaster stays summer
+	MATS["bark_log_snow"] = (MATS["bark_log"] as Material).duplicate()
+	MATS["bark_sign_post_snow"] = \
+		(MATS["bark_post"] as Material).duplicate()
+	_set_snow_params(MATS["bark_log_snow"], 0.95, -1.0, 0.55, 0.92)
+	_set_snow_params(MATS["bark_sign_post_snow"], 0.85, -1.0,
+		0.55, 0.92)
+	# distant wooden coaster logs take the aerial haze (batch
+	# 69); opted in after the bark_log_snow duplicate above so
+	# the near entrance-arch logs stay untouched
+	_haze_opt_in(MATS["bark_log"])
 	# foliage: real-leaf texture (hedges/bushes) + alpha cluster cards
 	# (tree canopies); procedural noise fallback if assets are missing
 	MATS["foliage1"] = _foliage_mat("hedge", Color(0.82, 0.92, 0.78), 0.95)
@@ -2739,8 +10046,10 @@ func _build_materials() -> void:
 		Vector2(0.37, 0.61))
 	MATS["foliage3"] = _foliage_mat("hedge", Color(0.66, 0.82, 0.68), 1.12,
 		Vector2(0.71, 0.23))
-	MATS["foliage_palm"] = _foliage_mat("hedge", Color(0.80, 0.95, 0.76), 0.85,
-		Vector2(0.13, 0.47), false, true)
+	MATS["foliage_palm"] = _palm_frond_mat(Color(0.66, 0.90, 0.62))
+	if MATS["foliage_palm"] == null:
+		MATS["foliage_palm"] = _foliage_mat("hedge",
+			Color(0.80, 0.95, 0.76), 0.85, Vector2(0.13, 0.47), false, true)
 	MATS["conifer"] = _foliage_mat("hedge", Color(0.55, 0.78, 0.64), 0.72,
 		Vector2(0.53, 0.89), false, true)
 	MATS["tree_leaf"] = _foliage_mat("leafcard", Color(0.86, 0.94, 0.82), 1.0,
@@ -2761,10 +10070,20 @@ func _build_materials() -> void:
 			MATS[fk] = _tmat(_noise_tex(fol_fallback[fk][0], 0.16, 0.16, 1.05),
 				fol_fallback[fk][1], 1.0, 0.0, Vector3(3, 3, 1))
 	MATS["roof"] = _tmat(_roof_tex(), Color(1, 1, 1), 0.62, 0.15, Vector3(10, 4, 1))
-	MATS["roof_under"] = _pmat(Color(0.82, 0.83, 0.80), 0.9)
-	MATS["steel"] = _pmat(Color(0.55, 0.58, 0.62), 0.38, 0.85)
-	MATS["steel_dark"] = _pmat(Color(0.28, 0.30, 0.33), 0.5, 0.7)
-	MATS["rail"] = _pmat(Color(0.72, 0.74, 0.76), 0.22, 0.95)
+	# station roof underside: dark plank ceiling (Planks 016)
+	MATS["roof_under"] = _wood_mat("deck", Color(0.72, 0.64, 0.56), 1.8,
+		Vector2(0.41, 0.73), 1.0)
+	if MATS["roof_under"] == null:
+		MATS["roof_under"] = _pmat(Color(0.42, 0.34, 0.26), 0.92)
+	MATS["steel"] = _metal_mat("rail", Color(1.28, 1.30, 1.34), 0.9, 1.05, 0.85)
+	if MATS["steel"] == null:
+		MATS["steel"] = _pmat(Color(0.55, 0.58, 0.62), 0.38, 0.85)
+	MATS["steel_dark"] = _metal_mat("iron", Color(1.15, 1.05, 0.95), 1.1, 1.0)
+	if MATS["steel_dark"] == null:
+		MATS["steel_dark"] = _pmat(Color(0.28, 0.30, 0.33), 0.5, 0.7)
+	MATS["rail"] = _metal_mat("rail", Color(1.38, 1.38, 1.42), 0.4, 0.95, 0.8, 1.0)
+	if MATS["rail"] == null:
+		MATS["rail"] = _pmat(Color(0.72, 0.74, 0.76), 0.22, 0.95)
 	MATS["support"] = _wood_mat("wood", Color(1.45, 1.18, 0.95), 0.8,
 		Vector2(0.63, 0.19))
 	MATS["support_dark"] = _wood_mat("wood", Color(0.98, 0.82, 0.68), 0.8,
@@ -2772,20 +10091,207 @@ func _build_materials() -> void:
 	for sk in ["support", "support_dark"]:
 		if MATS[sk] == null:
 			MATS[sk] = _tmat(_wood_tex(), Color(0.62, 0.50, 0.38), 0.92)
-	MATS["white_paint"] = _pmat(Color(0.93, 0.93, 0.90), 0.6, 0.05)
-	MATS["cream"] = _pmat(Color(0.94, 0.89, 0.76), 0.42, 0.08)
-	MATS["red_paint"] = _pmat(Color(0.72, 0.16, 0.14), 0.30, 0.12)
+	# winch-bicycle pedal tops: same summer look as support, own
+	# left/right variants so winter lays thin local-space snow
+	# on just those boards (batch 61); distinct seeds keep the
+	# two pedals from wearing identical frost
+	MATS["wood_pedal_l"] = _wood_mat("wood",
+		Color(1.45, 1.18, 0.95), 0.8, Vector2(0.63, 0.19))
+	MATS["wood_pedal_r"] = _wood_mat("wood",
+		Color(1.45, 1.18, 0.95), 0.8, Vector2(0.63, 0.19))
+	for pk in ["wood_pedal_l", "wood_pedal_r"]:
+		if MATS[pk] == null:
+			MATS[pk] = _tmat(_wood_tex(),
+				Color(0.62, 0.50, 0.38), 0.92)
+	_set_snow_params(MATS["wood_pedal_l"], 0.82, 2.0,
+		0.50, 0.88, 1.0, Vector2(14.6, 5.2))
+	_set_snow_params(MATS["wood_pedal_r"], 0.82, 2.0,
+		0.50, 0.88, 1.0, Vector2(6.8, 15.9))
+	# winch drum barrel: same summer look as support, own
+	# variant so winter lays local-space snow on just the
+	# exposed wood strips beside the rope wraps (batch 62);
+	# cylinder -Z is world-up until merging bakes the drum
+	# into drum space (then Y-up)
+	MATS["wood_drum"] = _wood_mat("wood",
+			Color(1.45, 1.18, 0.95), 0.8, Vector2(0.63, 0.19))
+	if MATS["wood_drum"] == null:
+		MATS["wood_drum"] = _tmat(_wood_tex(),
+				Color(0.62, 0.50, 0.38), 0.92)
+	_set_snow_params(MATS["wood_drum"], 0.90, 3.0,
+			0.45, 0.85,
+			1.0 if geometry_merge_enabled else 2.0,
+			Vector2(18.3, 7.9))
+	# winch-drum flanges: same summer look as steel_dark, own
+	# variants so winter lays local-space snow on just the two
+	# rusted-iron discs' top edges (batch 63); cylinder -Z is
+	# world-up until merging bakes the drum into drum space
+	# (then Y-up). Distinct seeds keep the pair from matching
+	MATS["iron_flange_a"] = _metal_mat("iron",
+			Color(1.15, 1.05, 0.95), 1.1, 1.0)
+	MATS["iron_flange_b"] = _metal_mat("iron",
+			Color(1.15, 1.05, 0.95), 1.1, 1.0)
+	for fk2 in ["iron_flange_a", "iron_flange_b"]:
+		if MATS[fk2] == null:
+			MATS[fk2] = MATS["steel_dark"]
+		elif MATS[fk2] is ShaderMaterial:
+			var fsm := MATS[fk2] as ShaderMaterial
+			fsm.set_shader_parameter("snow_mode", 3.0)
+			fsm.set_shader_parameter("snow_strength", 0.90)
+			fsm.set_shader_parameter("snow_plane",
+					1.0 if geometry_merge_enabled else 0.0)
+			fsm.set_shader_parameter("snow_seed",
+					Vector2(13.7, 4.3) if fk2 == "iron_flange_a"
+					else Vector2(6.1, 16.8))
+			fsm.set_shader_parameter("snow_amount",
+					1.0 if _season() == "winter" else 0.0)
+			_slope_snow_mats.append(fsm)
+	# platform-corner pulley + lift-base sprocket rims: same
+	# summer look as steel_dark, own variants so winter lays
+	# local-space snow on just the two torus rims' top arcs
+	# (batch 64); torus-local -Z is world-up until merging
+	# bakes the wheels into the XY plane around their centres
+	# (then Y-up). Distinct seeds keep the pair from matching
+	MATS["iron_pulley"] = _metal_mat("iron",
+			Color(1.15, 1.05, 0.95), 1.1, 1.0)
+	MATS["iron_sprocket"] = _metal_mat("iron",
+			Color(1.15, 1.05, 0.95), 1.1, 1.0)
+	for pk3 in ["iron_pulley", "iron_sprocket"]:
+		if MATS[pk3] == null:
+			MATS[pk3] = MATS["steel_dark"]
+		elif MATS[pk3] is ShaderMaterial:
+			var psm3 := MATS[pk3] as ShaderMaterial
+			psm3.set_shader_parameter("snow_mode", 4.0)
+			psm3.set_shader_parameter("snow_strength", 0.90)
+			psm3.set_shader_parameter("snow_plane",
+					1.0 if geometry_merge_enabled else 0.0)
+			psm3.set_shader_parameter("snow_seed",
+					Vector2(9.4, 17.2) if pk3 == "iron_pulley"
+					else Vector2(15.8, 3.6))
+			psm3.set_shader_parameter("snow_center",
+					Vector3(11.85, PLATFORM_Y + 1.10, 1.95)
+					if pk3 == "iron_pulley"
+					else Vector3(18.2, 1.35, -1.8))
+			psm3.set_shader_parameter("snow_amount",
+					1.0 if _season() == "winter" else 0.0)
+			_slope_snow_mats.append(psm3)
+	# guide board / photo flash / shoe & badge whites: gentle paint
+	MATS["white_paint"] = _paint_gentle_mat(Color(0.94, 0.94, 0.91), 0.38, 0.71)
+	# ferris wheel painted metal: white rim/roofs, light-grey frame
+	# and spokes; local-space projection so paint rotates with wheel.
+	# Rim and gondola roofs carry a winter snow cap (batch 55),
+	# glued in local space so it turns with the wheel
+	# distant attraction: whole wheel takes the aerial haze (68)
+	MATS["ferris_rim"] = _haze_opt_in(
+			_ferris_snow_mat(Color(1.02, 1.0, 0.96), 2.0, 0.95))
+	MATS["ferris_roof"] = _haze_opt_in(
+			_ferris_snow_mat(Color(1.02, 1.0, 0.96), 1.0, 0.95))
+	MATS["ferris_frame"] = _haze_opt_in(
+			_paint_mat(Color(0.72, 0.76, 0.80)))
+	MATS["ferris_support"] = _haze_opt_in(
+			_paint_mat(Color(0.78, 0.82, 0.86), false))
+	MATS["ferris_glass"] = _haze_opt_in(_metal_mat("paint",
+			Color(0.30, 0.44, 0.56), 2.0, 0.35, 0.7, 0.0,
+			"paint", true))
+	if MATS["ferris_glass"] == null:
+		MATS["ferris_glass"] = _pmat(Color(0.35, 0.48, 0.58), 0.12, 0.6)
+	MATS["cream"] = _paint_gentle_mat(Color(0.94, 0.89, 0.76), 0.42, 0.13)
+	MATS["red_paint"] = _paint_gentle_mat(Color(0.72, 0.16, 0.14), 0.30, 0.29)
 	MATS["leather"] = _tmat(_noise_tex(71, 0.20, 0.10, 0.7), Color(0.24, 0.36, 0.56), 0.95)
-	MATS["black"] = _pmat(Color(0.13, 0.13, 0.14), 0.7, 0.2)
-	MATS["tire"] = _pmat(Color(0.10, 0.10, 0.11), 0.95)
-	MATS["glass"] = _pmat(Color(0.35, 0.48, 0.58), 0.12, 0.6)
-	MATS["yellow"] = _pmat(Color(0.88, 0.70, 0.18), 0.8)
-	MATS["orange"] = _pmat(Color(0.85, 0.50, 0.16), 0.55, 0.2)
-	MATS["teal_paint"] = _pmat(Color(0.16, 0.42, 0.45), 0.45, 0.3)
-	MATS["facade1"] = _tmat(_facade_tex(Color(0.60, 0.53, 0.43), Color(0.16, 0.26, 0.36), 8, 10, 1001), Color(1, 1, 1), 0.85)
-	MATS["facade2"] = _tmat(_facade_tex(Color(0.48, 0.54, 0.60), Color(0.12, 0.22, 0.34), 10, 12, 1002), Color(1, 1, 1), 0.6, 0.2)
-	MATS["facade3"] = _tmat(_facade_tex(Color(0.66, 0.61, 0.52), Color(0.18, 0.30, 0.40), 7, 9, 1003), Color(1, 1, 1), 0.88)
-	MATS["brick"] = _tmat(_brick_tex(), Color(1, 1, 1), 0.92, 0.0, Vector3(4, 4, 1))
+	MATS["black"] = _rubber_mat(0.0, Color(1.22, 1.22, 1.26))
+	if MATS["black"] == null:
+		MATS["black"] = _pmat(Color(0.13, 0.13, 0.14), 0.7, 0.2)
+	MATS["tire"] = _rubber_mat(1.0, Color(0.98, 0.98, 1.02))
+	if MATS["tire"] == null:
+		MATS["tire"] = _pmat(Color(0.10, 0.10, 0.11), 0.95)
+	MATS["glass"] = _plastic_glass_mat(1.0, Color(0.30, 0.42, 0.52), 0.37)
+	# dispatch-panel trim yellow: vivid gentle paint, visibility kept
+	MATS["yellow"] = _paint_gentle_mat(Color(0.92, 0.72, 0.16), 0.34, 0.83)
+	# platform safety lines: worn line paint over concrete
+	MATS["white_line"] = _line_mat(Color(0.93, 0.93, 0.90), 0.0)
+	MATS["yellow_line"] = _line_mat(Color(0.92, 0.72, 0.16), 0.47)
+	MATS["orange"] = _paint_gentle_mat(Color(0.88, 0.50, 0.15), 0.36, 0.97)
+	MATS["teal_paint"] = _paint_gentle_mat(Color(0.16, 0.42, 0.45), 0.40, 0.53)
+	# facade PBR (Plaster 001 / Concrete 034 / Concrete 048) with
+	# shader window grid; procedural grid remains as fallback
+	MATS["facade1"] = _facade_mat("facade1", Color(0.98, 0.86, 0.70),
+		Color(0.16, 0.26, 0.36), Vector2(2.2, 2.2), 11.0)
+	if MATS["facade1"] == null:
+		MATS["facade1"] = _tmat(_facade_tex(Color(0.60, 0.53, 0.43), Color(0.16, 0.26, 0.36), 8, 10, 1001), Color(1, 1, 1), 0.85)
+	MATS["facade2"] = _facade_mat("facade2", Color(0.82, 0.94, 1.05),
+		Color(0.12, 0.22, 0.34), Vector2(2.4, 1.2), 23.0)
+	if MATS["facade2"] == null:
+		MATS["facade2"] = _tmat(_facade_tex(Color(0.48, 0.54, 0.60), Color(0.12, 0.22, 0.34), 10, 12, 1002), Color(1, 1, 1), 0.6, 0.2)
+	MATS["facade3"] = _facade_mat("facade3", Color(1.38, 1.32, 1.22),
+		Color(0.18, 0.30, 0.40), Vector2(2.6, 2.6), 37.0)
+	if MATS["facade3"] == null:
+		MATS["facade3"] = _tmat(_facade_tex(Color(0.66, 0.61, 0.52), Color(0.18, 0.30, 0.40), 7, 9, 1003), Color(1, 1, 1), 0.88)
+	# brick PBR (Bricks 051) on the same window-grid shader, so brick
+	# buildings get recessed windows + evening lit windows too;
+	# procedural brick remains as fallback
+	MATS["brick"] = _facade_mat("brick", Color(1.14, 1.06, 1.00),
+		Color(0.15, 0.24, 0.34), Vector2(3.0, 3.0), 53.0)
+	if MATS["brick"] == null:
+		MATS["brick"] = _tmat(_brick_tex(), Color(1, 1, 1), 0.92, 0.0, Vector3(4, 4, 1))
+	# rooftop clutter (batch 36): the skyline roofs were one pale
+	# concrete slab with paler concrete boxes/tanks melting into it.
+	# Real roofs read as a dark asphalt membrane with seams, chipped
+	# painted-metal water tanks, rusted iron, and grey/beige HVAC
+	# boxes -- all reusing the CC0 sets already in the ledger
+	# (Asphalt 001 / PaintedMetal 011 / MetalPlates 012 / Concrete
+	# 048), so no new assets. Picks are hashed from position in
+	# _detail_building, never extra rng draws.
+	MATS["roof_membrane"] = _concrete_mat("concrete", "asphalt",
+		Color(0.98, 0.95, 0.90), Vector2(3.0, 2.16), 0.85, 0.35, 0.31)
+	if MATS["roof_membrane"] is ShaderMaterial:
+		# skyline roof slab takes the aerial haze with its facade
+		(MATS["roof_membrane"] as ShaderMaterial) \
+				.set_shader_parameter("haze_strength", 1.0)
+	if MATS["roof_membrane"] == null:
+		MATS["roof_membrane"] = MATS["concrete_dark"]
+	# tanks / HVAC melt with their facades (batch 68); the
+	# antenna gets its own iron variant so the shared near
+	# steel_dark hardware stays untouched
+	MATS["roof_tank1"] = _haze_opt_in(
+			_paint_mat(Color(0.60, 0.67, 0.65), false))
+	MATS["roof_tank2"] = _haze_opt_in(
+			_paint_mat(Color(0.78, 0.75, 0.68), false))
+	MATS["roof_tank3"] = _haze_opt_in(
+			_metal_mat("iron", Color(1.32, 1.06, 0.84), 1.4))
+	if MATS["roof_tank3"] == null:
+		MATS["roof_tank3"] = MATS["steel_dark"]
+	MATS["roof_hvac1"] = _haze_opt_in(
+			_paint_gentle_mat(Color(0.56, 0.60, 0.64), 0.52, 0.41))
+	MATS["roof_hvac2"] = _haze_opt_in(
+			_paint_gentle_mat(Color(0.69, 0.63, 0.51), 0.56, 0.59))
+	MATS["roof_antenna"] = _haze_opt_in(
+			_metal_mat("iron", Color(1.15, 1.05, 0.95), 1.1, 1.0))
+	if MATS["roof_antenna"] == null:
+		MATS["roof_antenna"] = MATS["steel_dark"]
+	MATS["roof_box"] = _concrete_mat("facade", "facade3",
+			Color(1.02, 1.00, 0.97), Vector2(2.6, 2.6), 0.8,
+			0.55, 0.41)
+	if MATS["roof_box"] is ShaderMaterial:
+		(MATS["roof_box"] as ShaderMaterial) \
+				.set_shader_parameter("haze_strength", 1.0)
+	if MATS["roof_box"] == null:
+		MATS["roof_box"] = MATS["concrete_dark"]
+	MATS["roof_penthouse"] = _concrete_mat("facade", "facade3",
+		Color(1.00, 0.91, 0.78), Vector2(2.2, 2.2), 0.0, 0.6, 0.73)
+	if MATS["roof_penthouse"] is ShaderMaterial:
+		(MATS["roof_penthouse"] as ShaderMaterial) \
+				.set_shader_parameter("haze_strength", 1.0)
+	if MATS["roof_penthouse"] == null:
+		MATS["roof_penthouse"] = MATS["concrete"]
+	# red aviation beacon on the roof antennas: dim by day, bright
+	# from evening (energy driven in _update_daylight like the
+	# car running lights)
+	var beacon := StandardMaterial3D.new()
+	beacon.albedo_color = Color(0.45, 0.06, 0.05)
+	beacon.roughness = 0.35
+	beacon.emission_enabled = true
+	beacon.emission = Color(1.0, 0.10, 0.07)
+	beacon.emission_energy_multiplier = 0.25
+	MATS["roof_beacon"] = beacon
 	var cl := _tmat(_chainlink_tex(), Color(1, 1, 1), 0.45, 0.7, Vector3(24, 1.4, 1))
 	cl.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 	cl.alpha_scissor_threshold = 0.45
@@ -2801,6 +10307,32 @@ func _build_materials() -> void:
 		MATS["stone"] = _tmat(_noise_tex(81, 0.07, 0.20, 0.8), Color(0.72, 0.66, 0.55), 0.97, 0.0, Vector3(3, 3, 1), conc_n)
 	if MATS["stone_dark"] == null:
 		MATS["stone_dark"] = _tmat(_noise_tex(82, 0.08, 0.16, 0.85), Color(0.55, 0.50, 0.42), 0.98, 0.0, Vector3(3, 3, 1), conc_n)
+	# stone lantern roofs: same summer look as stone, own
+	# variant so winter caps just those roofs with snow while
+	# the pyramid / statues / pillars stay bare (batch 50)
+	MATS["stone_cap"] = _stone_mat("block", Color(1.38, 1.24, 1.02),
+		2.4, 0.55)
+	if MATS["stone_cap"] == null:
+		MATS["stone_cap"] = MATS["stone"]
+	elif MATS["stone_cap"] is ShaderMaterial:
+		(MATS["stone_cap"] as ShaderMaterial).set_shader_parameter(
+				"snow_strength", 1.0)
+	# promenade / path curbs (batch 71): same photographed stone
+	# at a tighter tile so the grain reads on a 24 cm block, a
+	# touch greyer than the ruins masonry, winter snow cap on
+	# the top face like the lantern roofs
+	MATS["curb_stone"] = _stone_mat("block", Color(1.95, 1.86, 1.64),
+			2.4, 0.25)
+	if MATS["curb_stone"] == null:
+		MATS["curb_stone"] = MATS["stone_dark"]
+	elif MATS["curb_stone"] is ShaderMaterial:
+		(MATS["curb_stone"] as ShaderMaterial).set_shader_parameter(
+				"snow_strength", 0.9)
+	# natural boulders (Rock 051 + Moss 002 mats on top), split from
+	# the carved masonry so scattered rocks read as weathered rock
+	MATS["rock"] = _rock_mat()
+	if MATS["rock"] == null:
+		MATS["rock"] = _tmat(_noise_tex(87, 0.10, 0.18, 0.9), Color(0.52, 0.50, 0.44), 0.98, 0.0, Vector3(3, 3, 1), conc_n)
 	# promenade / paths: mossy medieval cobbles (real tile 1.25 x 2.5 m)
 	MATS["sandstone"] = _ground_mat("cobble", 2.5, Color(0.72, 0.70, 0.66), 1.0, 0.5)
 	if MATS["sandstone"] == null:
@@ -2808,13 +10340,176 @@ func _build_materials() -> void:
 	MATS["dirt"] = _ground_mat("dirt", 3.2, Color(0.86, 0.82, 0.76), 0.95)
 	if MATS["dirt"] == null:
 		MATS["dirt"] = _tmat(_noise_tex(83, 0.10, 0.16, 0.9), Color(0.62, 0.52, 0.38), 1.0, 0.0, Vector3(24, 18, 1), conc_n)
-	MATS["canvas"] = _tmat(_noise_tex(84, 0.16, 0.10, 0.6), Color(0.78, 0.70, 0.54), 0.95)
-	MATS["thatch"] = _tmat(_noise_tex(85, 0.22, 0.14, 1.0), Color(0.66, 0.55, 0.34), 1.0, 0.0, Vector3(8, 3, 1))
-	MATS["bamboo"] = _pmat(Color(0.72, 0.62, 0.38), 0.85)
-	MATS["gold"] = _pmat(Color(0.85, 0.64, 0.22), 0.35, 0.75)
-	MATS["moss"] = _tmat(_noise_tex(86, 0.18, 0.14, 1.0), Color(0.32, 0.52, 0.26), 1.0, 0.0, Vector3(2, 2, 1))
-	MATS["leather"] = _tmat(_noise_tex(87, 0.18, 0.08, 0.6), Color(0.48, 0.32, 0.20), 0.82)
-	MATS["rope"] = _pmat(Color(0.70, 0.60, 0.42), 0.95)
+	# canvas PBR (Fabric 061): alighting canopy + shop awning
+	MATS["canvas"] = _canvas_mat()
+	if MATS["canvas"] == null:
+		MATS["canvas"] = _tmat(_noise_tex(84, 0.16, 0.10, 0.6), Color(0.78, 0.70, 0.54), 0.95)
+	# washi/frosted-glass lampshades (Paper 001): lantern posts,
+	# stone lanterns and the canopy hanging lanterns share one
+	# material whose lit uniform follows the daylight cycle
+	MATS["lampshade"] = _lampshade_mat()
+	if MATS["lampshade"] == null:
+		var fb := _pmat(Color(1.0, 0.82, 0.52), 0.4)
+		fb.emission_enabled = true
+		fb.emission = Color(1.0, 0.76, 0.42)
+		fb.emission_energy_multiplier = 1.2
+		MATS["lampshade"] = fb
+	# station hanging lamps: photographed gold metal (Metal 048 A)
+	# tinted down to aged brass for the shades, frosted-glass bulbs
+	# (Paper 001 reuse) whose lit uniform follows the daylight cycle
+	# the scan is pale mirror gold (roughness ~0.09): deepen the tint
+	# and roughen it so the shades read as aged brass, not silver
+	MATS["lamp_brass"] = _metal_mat("brass", Color(0.80, 0.50, 0.19),
+			0.35, 5.0, 0.78)
+	if MATS["lamp_brass"] == null:
+		MATS["lamp_brass"] = _pmat(Color(0.72, 0.55, 0.26), 0.32, 0.85)
+	MATS["lamp_bulb"] = _bulb_mat()
+	if MATS["lamp_bulb"] == null:
+		var bb := _pmat(Color(1.0, 0.93, 0.74), 0.35)
+		bb.emission_enabled = true
+		bb.emission = Color(1.0, 0.90, 0.68)
+		bb.emission_energy_multiplier = 1.1
+		MATS["lamp_bulb"] = bb
+	# animated water + torch flame (procedural shaders, no assets):
+	# basin/pond/pool surface, fountain variant with rim foam,
+	# falling jets/spray, flame. Daylight cycle drives sky tint,
+	# rain rings, winter ice and flame glow in _update_daylight
+	MATS["water"] = _water_mat(false)
+	MATS["water_fountain"] = _water_mat(true)
+	MATS["water_fall"] = _water_fall_mat()
+	MATS["flame"] = _flame_mat()
+	# car headlight / taillight lenses: dirty-glass PBR (Plastic
+	# 018 B maps) tinted warm cream / red. Emission follows the
+	# daylight cycle in _update_daylight: dim running lights by
+	# day, bright from evening (coasters keep lights on for safety,
+	# so they never go fully dark like the lanterns)
+	MATS["headlight"] = _plastic_glass_mat(1.0,
+			Color(1.0, 0.93, 0.74), 0.61, 0.55)
+	MATS["taillight"] = _plastic_glass_mat(1.0,
+			Color(0.85, 0.16, 0.13), 0.83, 0.45)
+	# thatch PBR (ThatchedRoof 001A): station/shop roofs slope along
+	# Z, shrine roofs along X (course banding axis differs)
+	MATS["thatch"] = _roof_mat(0.0)
+	MATS["thatch_shrine"] = _roof_mat(1.0)
+	for tk in ["thatch", "thatch_shrine"]:
+		if MATS[tk] == null:
+			MATS[tk] = _tmat(_noise_tex(85, 0.22, 0.14, 1.0),
+				Color(0.66, 0.55, 0.34), 1.0, 0.0, Vector3(8, 3, 1))
+	# bamboo PBR (Bamboo 001 B): one photographed culm per pole
+	MATS["bamboo"] = _bamboo_rope_mat("bamboo", "bamboo",
+		Color(1.06, 1.0, 0.92), 0.0, 0.42)
+	if MATS["bamboo"] == null:
+		MATS["bamboo"] = _pmat(Color(0.72, 0.62, 0.38), 0.85)
+	# gold parts (finials, wheel hubs, emblems, badges) share the
+	# photographed Metal 048 A brass, tinted brighter than the lamp
+	# shades; local-space projection so moving hubs/badges carry
+	# their grain instead of swimming through a world texture.
+	# Metalness stays low and roughness high: at full metal the
+	# small parts only mirror sky/ground and read black or white
+	# outdoors, losing the gold entirely
+	MATS["gold"] = _metal_mat("brass", Color(1.10, 0.82, 0.34),
+			0.22, 5.5, 0.38, 0.0, "metal", true,
+			Color(0, 0, 0), 0.2)
+	if MATS["gold"] == null:
+		MATS["gold"] = _pmat(Color(0.85, 0.64, 0.22), 0.35, 0.75)
+	MATS["moss"] = _moss_mat()
+	if MATS["moss"] == null:
+		MATS["moss"] = _tmat(_noise_tex(86, 0.18, 0.14, 1.0), Color(0.32, 0.52, 0.26), 1.0, 0.0, Vector3(2, 2, 1))
+	# leather PBR (Leather 023): seats, lap-bar cushion, bike saddle
+	MATS["leather"] = _leather_mat(Color(1.14, 1.05, 0.95))
+	if MATS["leather"] == null:
+		MATS["leather"] = _tmat(_noise_tex(87, 0.18, 0.08, 0.6), Color(0.48, 0.32, 0.20), 0.82)
+	MATS["leather_dark"] = _leather_mat(Color(0.42, 0.40, 0.44))
+	if MATS["leather_dark"] == null:
+		MATS["leather_dark"] = _pmat(Color(0.13, 0.13, 0.14), 0.7, 0.2)
+	# trolley seat leather with local-space winter snow (batch
+	# 59): the bench top is brushed thin by riders (patchy frost
+	# in the seams), the backrest / headrest top edges hold a
+	# thicker cap, and the lap-bar cushion is handled thin like
+	# the seat. The cushion capsule's model-space up is +X until
+	# merging bakes it into pivot space (then +Y), hence the
+	# mode switch on geometry_merge_enabled.
+	MATS["leather_seat"] = _leather_mat(Color(1.14, 1.05, 0.95),
+			0.78, 0.28, 1.0, Vector2(3.1, 7.7))
+	if MATS["leather_seat"] == null:
+		MATS["leather_seat"] = MATS["leather"]
+	MATS["leather_seat_dark"] = _leather_mat(
+			Color(0.42, 0.40, 0.44), 0.78, 0.28, 1.0,
+			Vector2(5.3, 2.9))
+	if MATS["leather_seat_dark"] == null:
+		MATS["leather_seat_dark"] = MATS["leather_dark"]
+	MATS["leather_back"] = _leather_mat(Color(1.14, 1.05, 0.95),
+			0.95, 0.48, 1.0, Vector2(9.2, 4.4))
+	if MATS["leather_back"] == null:
+		MATS["leather_back"] = MATS["leather"]
+	MATS["leather_back_dark"] = _leather_mat(
+			Color(0.42, 0.40, 0.44), 0.95, 0.48, 1.0,
+			Vector2(1.8, 11.1))
+	if MATS["leather_back_dark"] == null:
+		MATS["leather_back_dark"] = MATS["leather_dark"]
+	MATS["leather_cushion"] = _leather_mat(Color(1.14, 1.05, 0.95),
+			0.68, 0.22, 1.0 if geometry_merge_enabled else 2.0,
+			Vector2(6.6, 8.8))
+	if MATS["leather_cushion"] == null:
+		MATS["leather_cushion"] = MATS["leather"]
+	# winch-bicycle saddle / grips with local-space winter snow
+	# (batch 60): the saddle is brushed thin where the operator
+	# sits, and the grips keep only a faint frosting because
+	# hands knock most snow off. Grip cylinders are rotated
+	# x=+90 degrees (world-up = model -Z, snow_local 3) until
+	# merging bakes them into scene space (then Y-up, mode 1).
+	MATS["leather_bike_saddle"] = _leather_mat(
+			Color(1.14, 1.05, 0.95), 0.95, 0.55, 1.0,
+			Vector2(12.4, 3.6))
+	if MATS["leather_bike_saddle"] == null:
+		MATS["leather_bike_saddle"] = MATS["leather"]
+	MATS["leather_bike_grip"] = _leather_mat(
+			Color(1.14, 1.05, 0.95), 0.68, 0.28,
+			1.0 if geometry_merge_enabled else 3.0,
+			Vector2(4.9, 13.7))
+	if MATS["leather_bike_grip"] == null:
+		MATS["leather_bike_grip"] = MATS["leather"]
+	# pedal straps (batch 61): shoes brush them every revolution,
+	# so only a thin local-space frosting lodges in the seams;
+	# left/right seeds keep the pair from matching exactly
+	MATS["leather_bike_strap_l"] = _leather_mat(
+			Color(1.14, 1.05, 0.95), 0.58, 0.12, 1.0,
+			Vector2(16.1, 8.4))
+	if MATS["leather_bike_strap_l"] == null:
+		MATS["leather_bike_strap_l"] = MATS["leather"]
+	MATS["leather_bike_strap_r"] = _leather_mat(
+			Color(1.14, 1.05, 0.95), 0.58, 0.12, 1.0,
+			Vector2(9.7, 17.3))
+	if MATS["leather_bike_strap_r"] == null:
+		MATS["leather_bike_strap_r"] = MATS["leather"]
+	# rope PBR (Rope 001): diagonal hemp strands as helical twist
+	MATS["rope"] = _bamboo_rope_mat("rope", "rope",
+		Color(1.32, 1.22, 1.04), 1.0, 0.75)
+	if MATS["rope"] == null:
+		MATS["rope"] = _pmat(Color(0.70, 0.60, 0.42), 0.95)
+	# winch-drum rope wraps: same summer look as rope, own
+	# variant so winter lays local-space snow between the
+	# strands (batch 62); torus -Z is world-up until merging
+	# bakes the wraps into drum space (then Y-up)
+	MATS["rope_drum"] = _bamboo_rope_mat("rope", "rope",
+		Color(1.32, 1.22, 1.04), 1.0, 0.75)
+	if MATS["rope_drum"] == null:
+		MATS["rope_drum"] = _pmat(Color(0.70, 0.60, 0.42), 0.95)
+	if MATS["rope_drum"] is ShaderMaterial:
+		var rope_targets: Array = [MATS["rope_drum"]]
+		if MATS["rope_drum"].has_meta("cyl_mat"):
+			rope_targets.append(
+					MATS["rope_drum"].get_meta("cyl_mat"))
+		for rt in rope_targets:
+			var rsm := rt as ShaderMaterial
+			rsm.set_shader_parameter("snow_strength", 0.90)
+			rsm.set_shader_parameter("snow_local",
+					1.0 if geometry_merge_enabled else 2.0)
+			rsm.set_shader_parameter("snow_seed",
+					Vector2(11.9, 19.4))
+			rsm.set_shader_parameter("snow_amount",
+					1.0 if _season() == "winter" else 0.0)
+			_slope_snow_mats.append(rsm)
 	# carved-sign palette: cracked/mossy stone slab, gilt lettering, dark bronze
 	# weathered rock slab (Rock 030): fine grain keeps the gilt
 	# carved lettering readable; only a whisper of moss
@@ -2825,13 +10520,37 @@ func _build_materials() -> void:
 		MATS["sign_stone"] = _tmat(_sign_stone_tex(), Color(0.92, 0.88, 0.82), 0.96, 0.0, Vector3.ONE, sign_n)
 	if MATS["sign_stone_dark"] == null:
 		MATS["sign_stone_dark"] = _tmat(_sign_stone_tex(), Color(0.62, 0.58, 0.52), 0.97, 0.0, Vector3.ONE, sign_n)
-	MATS["gold_letter"] = _pmat(Color(1.0, 0.78, 0.34), 0.28, 0.70)
-	MATS["gold_letter"].emission_enabled = true
-	MATS["gold_letter"].emission = Color(0.85, 0.58, 0.18)
-	MATS["gold_letter"].emission_energy_multiplier = 0.22
-	MATS["bronze_dark"] = _pmat(Color(0.30, 0.21, 0.11), 0.45, 0.75)
-	MATS["vermilion_letter"] = _pmat(Color(0.82, 0.30, 0.16), 0.38, 0.55)
-	MATS["brass_plate"] = _pmat(Color(0.72, 0.55, 0.26), 0.32, 0.85)
+	# sign slabs only ever form sign boards, so winter snow can
+	# rest on their top edge directly; the carved faces stay
+	# clear and the lettering readable (batch 50)
+	for sk in ["sign_stone", "sign_stone_dark"]:
+		if MATS[sk] is ShaderMaterial:
+			(MATS[sk] as ShaderMaterial).set_shader_parameter(
+				"snow_strength", 0.9)
+	# gilt lettering / dark bronze / brass plate: same Metal 048 A
+	# family at three tints, so every gold-coloured part in the
+	# park reads as one metal; lettering keeps its faint glow
+	MATS["gold_letter"] = _metal_mat("brass", Color(1.15, 0.88, 0.36),
+			0.18, 4.5, 0.35, 0.0, "metal", true,
+			Color(0.85, 0.58, 0.18) * 0.22, 0.2)
+	if MATS["gold_letter"] == null:
+		var gl := _pmat(Color(1.0, 0.78, 0.34), 0.28, 0.70)
+		gl.emission_enabled = true
+		gl.emission = Color(0.85, 0.58, 0.18)
+		gl.emission_energy_multiplier = 0.22
+		MATS["gold_letter"] = gl
+	MATS["bronze_dark"] = _metal_mat("brass", Color(0.38, 0.30, 0.20),
+			0.22, 6.0, 0.40, 0.0, "metal", true,
+			Color(0, 0, 0), 0.2)
+	if MATS["bronze_dark"] == null:
+		MATS["bronze_dark"] = _pmat(Color(0.30, 0.21, 0.11), 0.45, 0.75)
+	MATS["vermilion_letter"] = _paint_gentle_mat(
+			Color(0.82, 0.30, 0.16), 0.38, 0.61)
+	MATS["brass_plate"] = _metal_mat("brass", Color(0.95, 0.76, 0.38),
+			0.30, 5.5, 0.38, 0.0, "metal", true,
+			Color(0, 0, 0), 0.2)
+	if MATS["brass_plate"] == null:
+		MATS["brass_plate"] = _pmat(Color(0.72, 0.55, 0.26), 0.32, 0.85)
 	if quality_tier == "high" or quality_tier == "ultra":
 		# finer surface grain on desktop: repeat procedural textures a
 		# little more often (signs/facades keep their authored scale)
@@ -2843,8 +10562,33 @@ func _build_materials() -> void:
 			var mm := MATS[key] as StandardMaterial3D
 			if mm:  # ground PBR shader materials keep world scale
 				mm.uv1_scale = Vector3(mm.uv1_scale.x * 1.45, mm.uv1_scale.y * 1.45, 1.0)
+	# winter path snow (batch 46): thin cover over dirt / gravel /
+	# cobble / paving, snow held in the joints, frozen-damp stone
+	# where it wears through. [cover_scale, joint, uncovered tint,
+	# uncovered mix]; snow_amount itself follows the season
+	var path_snow := {
+		"dirt": [0.90, 0.20, 0.35, Color(0.72, 0.74, 0.82), 0.50],
+		"gravel": [0.75, 0.12, 0.55, Color(0.78, 0.80, 0.88), 0.45],
+		"sandstone": [0.45, 0.04, 0.85, Color(0.74, 0.76, 0.86), 0.42],
+		"sidewalk": [0.40, 0.02, 0.85, Color(0.80, 0.82, 0.90), 0.40],
+		"plaza": [0.40, 0.02, 0.85, Color(0.80, 0.82, 0.90), 0.40],
+		"platform_top": [0.30, 0.0, 0.70, Color(0.80, 0.82, 0.90), 0.35],
+	}
+	for pk in path_snow:
+		if MATS.get(pk) is ShaderMaterial:
+			var pm3 := MATS[pk] as ShaderMaterial
+			pm3.set_shader_parameter("snow_cover_scale",
+					path_snow[pk][0])
+			pm3.set_shader_parameter("snow_cover_bias",
+					path_snow[pk][1])
+			pm3.set_shader_parameter("snow_joint", path_snow[pk][2])
+			pm3.set_shader_parameter("snow_uncovered_tint",
+					path_snow[pk][3])
+			pm3.set_shader_parameter("snow_uncovered_mix",
+					path_snow[pk][4])
 	for live_key in ["foliage1", "foliage2", "foliage3", "foliage_palm",
-			"conifer", "tree_leaf", "tree_pine", "grass", "grass_park"]:
+			"conifer", "tree_leaf", "tree_pine", "grass", "grass_park",
+			"headlight", "taillight"]:
 		_mark_live(MATS[live_key])
 
 func boxm(parent: Node, pos: Vector3, size: Vector3, material: Material, rot := Vector3.ZERO) -> MeshInstance3D:
@@ -3282,24 +11026,80 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 		mmi.multimesh = mm
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		parent.add_child(mmi)
-	# sleepers (wood ties)
-	var sl_mesh := BoxMesh.new()
-	sl_mesh.size = Vector3(1.28, 0.07, 0.24) if steel else Vector3(1.5, 0.09, 0.27)
-	sl_mesh.material = MATS["steel_dark"] if steel else MATS["wood_dark"]
+	# sleepers (wood ties): metre-UV box so the weathered grain runs
+	# along the tie at real scale; per-instance colour so no two ties
+	# weather alike. Steel courses keep rusted-iron ties.
+	var sl_size := Vector3(1.28, 0.07, 0.24) if steel \
+		else Vector3(1.5, 0.09, 0.27)
+	var sl_mesh: Mesh
+	if steel:
+		var bm := BoxMesh.new()
+		bm.size = sl_size
+		bm.material = MATS["steel_dark"]
+		sl_mesh = bm
+	else:
+		var am := _wood_box_mesh(sl_size, Vector3(0.31, 0.17, 0.53))
+		am.surface_set_material(0, MATS["sleeper"])
+		sl_mesh = am
 	var sstep := 0.58
 	var scount := int(length / sstep)
 	var smm := MultiMesh.new()
 	smm.transform_format = MultiMesh.TRANSFORM_3D
+	smm.use_colors = true
 	smm.mesh = sl_mesh
 	smm.instance_count = scount
+	var tie_rng := RandomNumberGenerator.new()
+	tie_rng.seed = 4242 + slot * 131
 	for i in scount:
 		var s := float(i) * sstep
 		var fr := _frame_at(slot, s)
 		smm.set_instance_transform(i, Transform3D(fr["basis"], fr["pos"]))
+		var v := tie_rng.randf_range(0.78, 1.12)
+		smm.set_instance_color(i, Color(v, v * tie_rng.randf_range(0.94, 1.0),
+			v * tie_rng.randf_range(0.88, 0.98)))
 	var smmi := MultiMeshInstance3D.new()
 	smmi.multimesh = smm
 	smmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(smmi)
+	# tie plates + bolt heads under each rail (rusted iron hardware)
+	var plate_mesh := BoxMesh.new()
+	plate_mesh.size = Vector3(0.20, 0.018, 0.30)
+	plate_mesh.material = MATS["steel_dark"]
+	var pmm2 := MultiMesh.new()
+	pmm2.transform_format = MultiMesh.TRANSFORM_3D
+	pmm2.mesh = plate_mesh
+	pmm2.instance_count = scount * 2
+	var bolt_mesh := CylinderMesh.new()
+	bolt_mesh.top_radius = 0.021
+	bolt_mesh.bottom_radius = 0.021
+	bolt_mesh.height = 0.022
+	bolt_mesh.radial_segments = 6
+	bolt_mesh.material = MATS["steel_dark"]
+	var bmm := MultiMesh.new()
+	bmm.transform_format = MultiMesh.TRANSFORM_3D
+	bmm.mesh = bolt_mesh
+	bmm.instance_count = scount * 8
+	var top_y := sl_size.y * 0.5
+	for i in scount:
+		var s := float(i) * sstep
+		var fr := _frame_at(slot, s)
+		var basis: Basis = fr["basis"]
+		var p: Vector3 = fr["pos"]
+		for k in 2:
+			var sx := -0.45 if k == 0 else 0.45
+			pmm2.set_instance_transform(i * 2 + k, Transform3D(basis,
+				p + basis * Vector3(sx, top_y + 0.004, 0)))
+			for bx in [-0.065, 0.065]:
+				for bz in [-0.10, 0.10]:
+					var bi := (i * 2 + k) * 4 + (0 if bx < 0 else 2) \
+						+ (0 if bz < 0 else 1)
+					bmm.set_instance_transform(bi, Transform3D(basis,
+						p + basis * Vector3(sx + bx, top_y + 0.016, bz)))
+	for mmx in [pmm2, bmm]:
+		var mmi2 := MultiMeshInstance3D.new()
+		mmi2.multimesh = mmx
+		mmi2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		parent.add_child(mmi2)
 	# centre spine under the ties
 	var spine_mesh := BoxMesh.new()
 	spine_mesh.size = Vector3(0.30, 0.22, 0.40) if steel else Vector3(0.34, 0.16, 0.40)
@@ -3318,6 +11118,7 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 	pmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(pmmi)
 	# A-frame supports with cross bracing + concrete footings
+	var foot_spots: Array = []  # [foot pos, ring radius] (76)
 	var sup_mat: Material = MATS["steel_dark"] if steel else MATS["support"]
 	var sup_dark: Material = MATS["steel"] if steel else MATS["support_dark"]
 	var sup_r := 0.075 if steel else 0.11
@@ -3340,6 +11141,7 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 					var foot: Vector3 = Vector3(p.x, _terrain_height_at(p.x, p.z), p.z) + side * ps
 					beam(parent, foot + Vector3(0, 0.06, 0), p + side * ps + Vector3(0, -0.18, 0), 0.07, sup_mat)
 					boxm(parent, foot + Vector3(0, 0.07, 0), Vector3(0.5, 0.14, 0.5), MATS["stone"])
+					foot_spots.append([foot, 0.78])
 				beam(parent, p - side * 0.6 + Vector3(0, -0.20, 0), p + side * 0.6 + Vector3(0, -0.20, 0), 0.05, sup_dark)
 		if p.y > 1.7 and not inverted and not _path_blocked(p) \
 				and not (absf(p.z - offset.z) < 2.4 and absf(p.x - offset.x) < 26.0):
@@ -3360,6 +11162,8 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 			beam(parent, foot_r + Vector3(0, 0.2, 0), ml, 0.04, sup_dark)
 			boxm(parent, foot_l + Vector3(0, 0.14, 0), Vector3(0.8, 0.28, 0.8), MATS["stone"])
 			boxm(parent, foot_r + Vector3(0, 0.14, 0), Vector3(0.8, 0.28, 0.8), MATS["stone"])
+			foot_spots.append([foot_l, 1.12])
+			foot_spots.append([foot_r, 1.12])
 			beam(parent, top - side * 0.75, top + side * 0.75, 0.07, sup_dark)
 		s += 3.6
 	# chain lift: centre channel, chain strip, anti-rollback teeth, side catwalk
@@ -3404,13 +11208,365 @@ func _build_track_mesh_into(parent: Node, c: Curve3D, length: float,
 	for lx in [-0.5, 0.5]:
 		for lz in [-0.55, 0.55]:
 			beam(parent, motor + Vector3(lx, -0.4, lz), Vector3(motor.x + lx, 0.05, motor.z + lz), 0.06, MATS["support_dark"])
+			foot_spots.append([Vector3(motor.x + lx,
+					_terrain_height_at(motor.x + lx, motor.z + lz),
+					motor.z + lz), 0.55])
 	# station brake fins
 	for i in 7:
 		var bs := st_s - 7.5 + float(i) * 1.1
 		var bp := _sample_c(c, length, bs)
 		boxm(parent, bp + Vector3(0, 0.02, 0), Vector3(0.08, 0.30, 0.8), MATS["steel_dark"])
 	_build_gimmick_structures(parent, slot, offset)
+	# Batch 76: damp soil / moss / gravel ring (prop-base
+	# mode 3) around every support footing, so legs no longer
+	# stab straight into grass or dirt. One MultiMesh inside
+	# the track subtree: rebuilt with the course (level-up /
+	# editor preview), merged/Web safe (+1 visible per built
+	# coaster), seasonal leaf litter / snow / wet darkening
+	# ride the shared prop-base material drive.
+	var feet: Array = []
+	for fs in foot_spots:
+		if not _path_blocked(fs[0]):
+			feet.append(fs)
+	if not feet.is_empty():
+		var frng := RandomNumberGenerator.new()
+		frng.seed = 20261276 + slot * 131
+		var fmm := MultiMesh.new()
+		fmm.transform_format = MultiMesh.TRANSFORM_3D
+		fmm.use_colors = true
+		fmm.mesh = _tree_base_mesh()
+		fmm.instance_count = feet.size()
+		for i in feet.size():
+			var fp: Vector3 = feet[i][0]
+			var rad: float = feet[i][1]
+			# sit on the local ground layer (dirt yard /
+			# promenade paving / grass), following terrain
+			var lp: Vector3 = fp - offset
+			var gy := 0.010
+			if absf(lp.x) < 48.0 and lp.z > 19.5 and lp.z < 26.9:
+				gy = 0.064
+			elif absf(lp.x) < 20.0 and lp.z > -26.0 and lp.z < 19.5:
+				gy = 0.052
+			gy = maxf(gy, fp.y + 0.008)
+			var fbasis := Basis(Vector3.UP, frng.randf() * TAU) \
+					.scaled(Vector3(rad * frng.randf_range(0.92, 1.08),
+						0.30, rad * frng.randf_range(0.92, 1.08)))
+			fmm.set_instance_transform(i, Transform3D(fbasis,
+					Vector3(fp.x, gy, fp.z)))
+			var ftv := frng.randf_range(0.88, 1.10)
+			fmm.set_instance_color(i, Color(
+					ftv * frng.randf_range(0.95, 1.04), ftv,
+					ftv * frng.randf_range(0.92, 1.0),
+					3.0 + frng.randf() * 0.9))
+		var fnode := MultiMeshInstance3D.new()
+		fnode.name = "SupportBases"
+		fnode.multimesh = fmm
+		fnode.material_override = _prop_base_material()
+		fnode.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fnode.custom_aabb = AABB(Vector3(-60, -1, -50) + offset,
+				Vector3(120, 4, 90))
+		parent.add_child(fnode)
+		print("[support-bases] slot=", slot, " rings=", feet.size())
 
+
+# ---------- clouds (procedural, no texture assets) ----------
+# Each puff is still the same flattened sphere cluster as before, but
+# the flat unshaded white is replaced by a soft volumetric-look
+# shader: fresnel core falloff erodes the hard silhouette, 3D value
+# noise (seeded per puff, model-space so it rides with the drift)
+# breaks the surface into billows with shaded crevices, the underside
+# falls to a blue-grey shadow colour, and the sun-facing rim picks up
+# a warm silver lining. Top/bottom/rim colours and density are driven
+# by the daylight cycle + weather + season in _update_daylight.
+const CLOUD_SHADER := """
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_back, unshaded, fog_disabled;
+uniform vec4 top_color : source_color = vec4(0.97, 0.98, 1.0, 1.0);
+uniform vec4 bottom_color : source_color = vec4(0.60, 0.66, 0.78, 1.0);
+uniform vec4 rim_color : source_color = vec4(1.0, 0.90, 0.75, 1.0);
+uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
+uniform float density = 0.90;
+uniform float puff_seed = 0.0;
+uniform float puff_radius = 6.0;
+uniform float puff_alpha = 1.0;
+varying vec3 lpos;
+varying vec3 wnormal;
+float hash13(vec3 p) {
+	p = fract(p * 0.3183099 + vec3(0.1, 0.17, 0.13));
+	p *= 17.0;
+	return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float vnoise(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(
+		mix(mix(hash13(i), hash13(i + vec3(1, 0, 0)), f.x),
+			mix(hash13(i + vec3(0, 1, 0)), hash13(i + vec3(1, 1, 0)), f.x), f.y),
+		mix(mix(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), f.x),
+			mix(hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1, 1, 1)), f.x), f.y),
+		f.z);
+}
+float fbm(vec3 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 4; k++) {
+		v += a * vnoise(p);
+		p = p * 2.03 + vec3(11.3, 7.9, 5.1);
+		a *= 0.5;
+	}
+	return v;
+}
+void vertex() {
+	lpos = VERTEX;
+	wnormal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
+	vec3 np = lpos * 0.65 + vec3(puff_seed * 17.0, puff_seed * 9.0,
+			puff_seed * 23.0);
+	float billow = fbm(np) * 0.75 + fbm(np * 2.7 + 4.7) * 0.35;
+	float core = pow(ndv, 0.9);
+	float a = smoothstep(0.02, 0.78, core * (0.55 + 0.80 * billow));
+	float h = clamp(lpos.y / puff_radius * 0.5 + 0.5, 0.0, 1.0);
+	vec3 col = mix(bottom_color.rgb, top_color.rgb, pow(h, 1.25));
+	col *= 0.78 + 0.42 * billow;
+	float sun_face = clamp(dot(wnormal, normalize(sun_dir)) * 0.5 + 0.5,
+			0.0, 1.0);
+	col = mix(col, col * rim_color.rgb * 1.25, pow(sun_face, 2.0) * 0.35);
+	col += rim_color.rgb * pow(1.0 - ndv, 3.0) * pow(sun_face, 3.0) * 0.35;
+	ALBEDO = col;
+	ALPHA = clamp(a * density * puff_alpha, 0.0, 1.0);
+}
+"""
+
+func _cloud_puff_mat(seed_v: float, radius: float, alpha_v: float) -> ShaderMaterial:
+	if _cloud_shader == null:
+		_cloud_shader = Shader.new()
+		_cloud_shader.code = CLOUD_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _cloud_shader
+	m.set_shader_parameter("puff_seed", seed_v)
+	m.set_shader_parameter("puff_radius", radius)
+	m.set_shader_parameter("puff_alpha", alpha_v)
+	cloud_mats.append(m)
+	return m
+
+# ---------- sky (batch 65) ----------
+# Custom sky shader replacing ProceduralSkyMaterial: the old sky
+# washed noon out to near-white and painted the whole evening
+# horizon one uniform peach. Here the gradient keeps a real
+# zenith, the sunset colour gathers around the sun's azimuth
+# (the opposite horizon stays mauve), a haze band melts the
+# skyline into the fog colour, and the sun gets a small disc
+# plus tiered glare that overcast weather swallows. Driven
+# entirely from _update_daylight; one background pass, no
+# textures, so Web/Android cost is unchanged.
+const SKY_SHADER := """
+shader_type sky;
+render_mode use_half_res_pass;
+
+uniform vec3 top_color : source_color = vec3(0.18, 0.40, 0.68);
+uniform vec3 horizon_color : source_color = vec3(0.60, 0.73, 0.85);
+uniform vec3 ground_color : source_color = vec3(0.40, 0.44, 0.46);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.26);
+uniform vec3 sun_color : source_color = vec3(1.0, 0.95, 0.86);
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform float energy = 1.0;
+uniform float sunset_amount = 0.0;
+uniform float sun_visibility = 1.0;
+uniform float haze_amount = 0.55;
+
+void sky() {
+	vec3 dir = EYEDIR;
+	float h = dir.y;
+	// vertical gradient: horizon colour only hugs the skyline,
+	// the zenith keeps its blue even at noon
+	float grad = pow(clamp(h, 0.0, 1.0), 0.30);
+	vec3 col = mix(horizon_color, top_color, grad);
+	// below the horizon: ground haze darkening downward
+	col = mix(col, ground_color, smoothstep(0.0, -0.18, h));
+	// sunset gathering: warm band concentrated around the sun's
+	// azimuth, fading with height; opposite sky stays cool
+	vec2 flat_dir = dir.xz;
+	float flat_len = max(length(flat_dir), 0.0001);
+	vec2 sun_flat = normalize(sun_dir.xz + vec2(0.0001, 0.0));
+	float az = max(dot(flat_dir / flat_len, sun_flat), 0.0);
+	float band = exp(-max(h, 0.0) * 4.0);
+	col = mix(col, sunset_color,
+			clamp(pow(az, 2.2) * band * sunset_amount, 0.0, 0.95));
+	// horizon haze: the skyline melts into the fog colour
+	float haze = exp(-abs(h) * 8.0) * haze_amount;
+	col = mix(col, haze_color, clamp(haze, 0.0, 0.85));
+	// sun disc + tiered glare (HDR so medium+ glow can bloom it;
+	// the shader tiers still read on low/Web without post glow)
+	float cosang = max(dot(dir, normalize(sun_dir)), 0.0);
+	float disc = smoothstep(0.99925, 0.99972, cosang);
+	float glare = pow(cosang, 900.0) * 1.6
+			+ pow(cosang, 110.0) * 0.42
+			+ pow(cosang, 9.0) * 0.13;
+	col += sun_color * (disc * 3.2 + glare) * sun_visibility;
+	COLOR = col * energy;
+}
+"""
+
+# ---------- horizon ring + tree lines (batch 66) ----------
+# The ground plane ended in a hard straight line against the
+# tightened batch-65 sky (worst in merged evening). One mesh,
+# one unshaded shader (merged visible count +1): a far ground
+# disc whose field patches melt into the horizon haze by camera
+# distance, plus two cylindrical tree-line ribbons whose canopy
+# profile is carved by angular noise. UV.x encodes the part
+# (0 disc / 1 near tree line / 2 far tree line) because the
+# static merge overwrites vertex colours but keeps UVs.
+# Colours are driven from _update_daylight (day cycle, weather,
+# season: winter fields and tree lines go snow-pale).
+const HORIZON_SHADER := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, fog_disabled;
+
+uniform vec3 haze_color : source_color = vec3(0.66, 0.76, 0.84);
+uniform vec3 sunset_color : source_color = vec3(1.0, 0.50, 0.24);
+uniform vec3 ground_color : source_color = vec3(0.30, 0.48, 0.24);
+uniform vec3 tree_color : source_color = vec3(0.13, 0.29, 0.16);
+uniform vec3 sun_dir = vec3(0.0, 0.85, 0.45);
+uniform float sunset_amount = 0.0;
+uniform float energy = 1.0;
+uniform float haze_begin = 70.0;
+uniform float haze_end = 240.0;
+varying vec3 wpos;
+varying vec2 kind_uv;
+
+float hz_hash(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float hz_noise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hz_hash(i), hz_hash(i + vec2(1, 0)), f.x),
+			mix(hz_hash(i + vec2(0, 1)), hz_hash(i + vec2(1, 1)), f.x), f.y);
+}
+float hz_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.55;
+	for (int k = 0; k < 3; k++) {
+		v += a * hz_noise(p);
+		p = p * 2.13 + vec2(7.3, 3.1);
+		a *= 0.5;
+	}
+	return v;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	kind_uv = UV;
+}
+void fragment() {
+	float dist = length(wpos - CAMERA_POSITION_WORLD);
+	vec2 to_frag = wpos.xz - CAMERA_POSITION_WORLD.xz;
+	float az = max(dot(to_frag / max(length(to_frag), 0.001),
+			normalize(sun_dir.xz + vec2(0.0001, 0.0))), 0.0);
+	vec3 haze = mix(haze_color, sunset_color,
+			pow(az, 2.2) * sunset_amount * 0.55);
+	float haze_f = pow(smoothstep(haze_begin, haze_end, dist), 1.35);
+	vec3 col;
+	if (kind_uv.x < 0.5) {
+		// far fields: big soft patches (meadow / ploughed /
+		// woodland) that dissolve into haze before the rim
+		float patch = hz_fbm(wpos.xz * 0.011);
+		float patch2 = hz_fbm(wpos.xz * 0.045 + 19.0);
+		vec3 field = ground_color * (0.72 + patch * 0.62)
+				* (0.88 + patch2 * 0.24);
+		col = mix(field, haze, clamp(haze_f * 1.02, 0.0, 0.985));
+	} else {
+		// tree-line ribbon: canopy profile from layered
+		// angular noise (direction-vector domain, so the
+		// atan seam never shows), individual crown bumps
+		// from the high-frequency layer
+		bool far_ring = kind_uv.x > 1.5;
+		vec2 dir2 = normalize(wpos.xz + vec2(0.001, 0.0));
+		float seed = far_ring ? 47.0 : 13.0;
+		float profile = (far_ring ? 17.5 : 13.0)
+				+ (hz_fbm(dir2 * 6.0 + seed) - 0.5) * 7.0
+				+ (hz_fbm(dir2 * 21.0 + seed * 1.7) - 0.5) * 3.6
+				+ (hz_noise(dir2 * 85.0 + seed * 3.1) - 0.5) * 2.2;
+		if (wpos.y > profile) {
+			discard;
+		}
+		float mottle = hz_fbm(vec2(dir2.x * 46.0 + dir2.y * 38.0,
+				wpos.y * 0.45) + seed);
+		vec3 canopy = tree_color * (0.62 + mottle * 0.85);
+		// darker trunk shadow at the base, sun-warmed rim
+		// where the crowns catch the low sun
+		canopy *= mix(0.55, 1.0, smoothstep(0.0, 6.0, wpos.y));
+		float rim = smoothstep(profile - 2.6, profile, wpos.y);
+		canopy = mix(canopy, sunset_color * 0.85,
+				rim * pow(az, 2.0) * sunset_amount * 0.45);
+		float melt = far_ring ? 0.36 + haze_f * 0.48
+				: 0.16 + haze_f * 0.48;
+		col = mix(canopy, haze, clamp(melt, 0.0, 0.96));
+	}
+	ALBEDO = col * energy;
+}
+"""
+
+func _build_horizon() -> void:
+	# one ArrayMesh: far disc + two tree-line ribbons (batch 66)
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var normals := PackedVector3Array()
+	# far ground disc under the park slab, rim far past every
+	# camera far plane so only haze colour ever meets the sky
+	var seg := 128
+	var radius := 950.0
+	for i in seg:
+		var a0 := TAU * float(i) / float(seg)
+		var a1 := TAU * float(i + 1) / float(seg)
+		verts.append(Vector3(0, -0.25, 0))
+		verts.append(Vector3(cos(a0) * radius, -0.25, sin(a0) * radius))
+		verts.append(Vector3(cos(a1) * radius, -0.25, sin(a1) * radius))
+		for k in 3:
+			uvs.append(Vector2(0, 0))
+			normals.append(Vector3.UP)
+	# tree-line ribbons inside / just past the slab edge
+	for spec in [[185.0, 26.0, 1.0], [255.0, 36.0, 2.0]]:
+		var r: float = spec[0]
+		var h: float = spec[1]
+		var kind: float = spec[2]
+		var n := 360
+		for i in n:
+			var a0 := TAU * float(i) / float(n)
+			var a1 := TAU * float(i + 1) / float(n)
+			var p0 := Vector3(cos(a0) * r, -1.0, sin(a0) * r)
+			var p1 := Vector3(cos(a1) * r, -1.0, sin(a1) * r)
+			var p2 := Vector3(cos(a1) * r, h, sin(a1) * r)
+			var p3 := Vector3(cos(a0) * r, h, sin(a0) * r)
+			verts.append_array([p0, p1, p2, p0, p2, p3])
+			for uv in [Vector2(kind, 0), Vector2(kind, 0),
+					Vector2(kind, 1), Vector2(kind, 0),
+					Vector2(kind, 1), Vector2(kind, 1)]:
+				uvs.append(uv)
+				normals.append(Vector3(-cos(a0), 0, -sin(a0)))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var sh := Shader.new()
+	sh.code = HORIZON_SHADER
+	horizon_mat = ShaderMaterial.new()
+	horizon_mat.shader = sh
+	mesh.surface_set_material(0, horizon_mat)
+	var mi := MeshInstance3D.new()
+	mi.name = "Horizon"
+	mi.mesh = mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
 
 # ---------- environment / station ----------
 func _build_environment() -> void:
@@ -3436,9 +11592,6 @@ func _build_environment() -> void:
 	# soft cloud clusters drifting high above the park
 	cloud_root = Node3D.new()
 	add_child(cloud_root)
-	cloud_mat = _pmat(Color(0.97, 0.98, 1.0, 0.82), 1.0)
-	cloud_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	cloud_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	var cr := RandomNumberGenerator.new()
 	cr.seed = 20261215
 	for i in 14:
@@ -3446,24 +11599,28 @@ func _build_environment() -> void:
 		var cz := cr.randf_range(-150.0, 90.0)
 		var cy := cr.randf_range(52.0, 78.0)
 		for j in cr.randi_range(3, 6):
-			var puff := spherem(cloud_root,
-				Vector3(cx + cr.randf_range(-9.0, 9.0), cy + cr.randf_range(-1.2, 1.2),
-					cz + cr.randf_range(-4.0, 4.0)),
-				cr.randf_range(4.5, 9.0), cloud_mat, Vector3(1.7, 0.38, 1.0))
+			var puff_pos := Vector3(cx + cr.randf_range(-9.0, 9.0),
+				cy + cr.randf_range(-1.2, 1.2), cz + cr.randf_range(-4.0, 4.0))
+			var puff_r := cr.randf_range(4.5, 9.0)
+			# seed/alpha from indices only: no extra RNG draws, so the
+			# cluster placement and drift stay exactly as before
+			var puff := spherem(cloud_root, puff_pos, puff_r,
+				_cloud_puff_mat(float(i * 7 + j) * 0.618,
+					puff_r, 0.82 + 0.18 * fmod(float(i * 13 + j * 7) * 0.37, 1.0)),
+				Vector3(1.7, 0.38, 1.0))
 			puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
 	var sky := Sky.new()
-	var psm := ProceduralSkyMaterial.new()
+	# batch 65 custom sky (see SKY_SHADER); radiance kept small:
+	# ambient/reflection only need the broad gradient, and the
+	# day cycle re-renders it as the sun moves
+	sky.radiance_size = Sky.RADIANCE_SIZE_128
+	var psm := ShaderMaterial.new()
+	var sky_shader := Shader.new()
+	sky_shader.code = SKY_SHADER
+	psm.shader = sky_shader
 	sky_mat = psm
-	psm.sky_top_color = Color(0.20, 0.42, 0.66)
-	psm.sky_horizon_color = Color(0.62, 0.74, 0.84)
-	psm.sky_curve = 0.10
-	psm.ground_bottom_color = Color(0.29, 0.30, 0.28)
-	psm.ground_horizon_color = Color(0.55, 0.64, 0.68)
-	psm.energy_multiplier = 1.05
-	psm.sun_angle_max = 18.0
-	psm.sun_curve = 0.06
 	sky.sky_material = psm
 	env.sky = sky
 	env.background_mode = Environment.BG_SKY
@@ -3497,6 +11654,10 @@ func _build_environment() -> void:
 	env.fog_depth_begin = float(q["fog_begin"])
 	env.fog_depth_end = float(q["fog_end"])
 	env.fog_depth_curve = 1.15
+	# depth fog at sky depth would paint the whole sky the fog
+	# colour (the washed-out noon / uniform peach evening); the
+	# sky shader carries its own horizon haze instead (batch 65)
+	env.fog_sky_affect = 0.0
 	env.fog_height = 18.0
 	env.fog_height_density = 0.0012
 	if RenderingServer.get_current_rendering_method() == "forward_plus":
@@ -3534,6 +11695,7 @@ func _build_environment() -> void:
 	boxm(self, Vector3(56, 0.025, -4.5), Vector3(28, 0.05, 11), MATS["dirt"])
 	boxm(self, Vector3(66.5, 0.035, 11.0), Vector3(4.4, 0.05, 24.5), MATS["sandstone"])
 	boxm(self, Vector3(40.5, 0.035, 8.0), Vector3(3.6, 0.05, 30.0), MATS["sandstone"])
+	_build_horizon()  # far disc + tree lines hide the slab edge (66)
 	_build_park()
 	_build_ruins()
 	_build_ferris()
@@ -3544,8 +11706,994 @@ func _build_environment() -> void:
 	_build_rain()
 	_build_snow()
 	_build_kenney_nature()
+	_build_grass_blades()
+	_build_path_edges()
 	if not geometry_merge_enabled:
 		_build_pc_detail()
+	_build_tree_bases()  # after detail trees so their bases count too
+	_build_prop_bases()  # batch 73: hedge/bench/lantern ground rings
+
+func _grass_blade_mesh() -> ArrayMesh:
+	# one tuft: 9 tapered, bent blades fanning from a point.
+	# UV.y carries height fraction (wind sway + tip colour),
+	# vertex colour carries per-blade shade variation.
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	var r := RandomNumberGenerator.new()
+	r.seed = 70070
+	for b in 9:
+		var ang := TAU * float(b) / 9.0 + r.randf_range(-0.25, 0.25)
+		var dir := Vector3(cos(ang), 0, sin(ang))
+		var side := Vector3(-sin(ang), 0, cos(ang))
+		var h := r.randf_range(0.22, 0.38)
+		var lean := r.randf_range(0.06, 0.20)
+		var w0 := r.randf_range(0.011, 0.017)
+		var shade := r.randf_range(0.78, 1.12)
+		var base_i := verts.size()
+		# three rows: base, mid (bent), tip point
+		var rows := [
+			[dir * 0.015, w0, 0.0],
+			[dir * lean * 0.45 + Vector3(0, h * 0.55, 0), w0 * 0.62, 0.55],
+			[dir * lean + Vector3(0, h, 0), 0.0, 1.0],
+		]
+		for row in rows:
+			var c: Vector3 = row[0]
+			var w: float = row[1]
+			var vf: float = row[2]
+			if w > 0.0:
+				verts.append(c - side * w)
+				verts.append(c + side * w)
+				uvs.append(Vector2(0, vf))
+				uvs.append(Vector2(1, vf))
+				cols.append(Color(shade, shade, shade))
+				cols.append(Color(shade, shade, shade))
+				norms.append(Vector3.UP)
+				norms.append(Vector3.UP)
+			else:
+				verts.append(c)
+				uvs.append(Vector2(0.5, vf))
+				cols.append(Color(shade, shade, shade))
+				norms.append(Vector3.UP)
+		idx.append_array([base_i, base_i + 1, base_i + 2,
+			base_i + 1, base_i + 3, base_i + 2,
+			base_i + 2, base_i + 3, base_i + 4])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_COLOR] = cols
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+func _build_grass_blades() -> void:
+	# Batch 70: near-ground grass tufts as ONE MultiMesh (one
+	# visible GeometryInstance, merged/Web safe). Blades sway in
+	# the vertex shader, shrink away with distance (no far
+	# shimmer), recolour per season and bury under winter snow.
+	# Placement hugs path edges, flower beds and fence lines --
+	# never on walking surfaces (checked against _path_blocked
+	# with a margin, so audit_path cannot worsen).
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_schlick_ggx;
+uniform vec4 base_color : source_color = vec4(0.16, 0.34, 0.12, 1.0);
+uniform vec4 tip_color : source_color = vec4(0.42, 0.66, 0.26, 1.0);
+uniform float bury = 0.0;
+uniform float wind_strength = 0.55;
+uniform float backlight = 0.0;
+uniform float dim = 1.0;
+uniform float fade_begin = 26.0;
+uniform float fade_end = 44.0;
+varying float hgt;
+varying vec3 tint;
+void vertex() {
+	hgt = UV.y;
+	tint = COLOR.rgb;
+	float phase = COLOR.a * 6.28318;
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float dist = distance(wp, CAMERA_POSITION_WORLD);
+	float fade = 1.0 - smoothstep(fade_begin, fade_end, dist);
+	float grow = fade * (1.0 - bury * 0.90);
+	VERTEX.y *= grow;
+	VERTEX.xz *= mix(0.30, 1.0, fade) * (1.0 - bury * 0.88);
+	float sway = sin(TIME * 1.9 + phase + wp.x * 0.35 + wp.z * 0.27)
+			+ 0.55 * sin(TIME * 3.7 + phase * 1.7 + wp.x * 0.9);
+	float bend = sway * 0.035 * wind_strength * hgt * hgt * grow;
+	VERTEX.x += bend;
+	VERTEX.z += bend * 0.6;
+	NORMAL = vec3(0.0, 1.0, 0.0);
+}
+void fragment() {
+	vec3 col = mix(base_color.rgb, tip_color.rgb, pow(hgt, 1.35));
+	ALBEDO = col * tint * dim;
+	ROUGHNESS = 0.92;
+	SPECULAR = 0.22;
+	EMISSION = tip_color.rgb * backlight * hgt * hgt;
+}
+"""
+	grass_blade_mat = ShaderMaterial.new()
+	grass_blade_mat.shader = sh
+	var density := clampf(float(_quality_settings()["detail_density"]), 0.6, 1.35)
+	if geometry_merge_enabled:
+		density *= 0.55
+	var r := RandomNumberGenerator.new()
+	r.seed = 20261218
+	var spots: Array = []  # [pos, scale]
+	var clear := func(pos: Vector3) -> bool:
+		for off in [Vector3.ZERO, Vector3(0.45, 0, 0), Vector3(-0.45, 0, 0),
+				Vector3(0, 0, 0.45), Vector3(0, 0, -0.45)]:
+			if _path_blocked(pos + off):
+				return false
+		return true
+	# promenade lawn edges (north + south strips)
+	var gx := -46.0
+	while gx < 46.0:
+		for strip_z in [18.55, 28.55]:
+			if r.randf() < 0.82:
+				var pos := Vector3(gx + r.randf_range(-0.22, 0.22), 0,
+						strip_z + r.randf_range(-0.55, 0.55))
+				if clear.call(pos):
+					spots.append([pos, r.randf_range(0.6, 0.95)])
+		gx += 0.42 / maxf(density, 0.2)
+	# flower-bed soil tufts among the blooms
+	for fx in [-22.0, 24.0]:
+		for i in int(90.0 * density):
+			var pos2 := Vector3(fx + r.randf_range(-2.8, 2.8), 0.36,
+					20.6 + r.randf_range(-0.5, 0.5))
+			spots.append([pos2, r.randf_range(0.45, 0.7)])
+	# fence lines, just inside the ride area
+	var fence_segs := [
+		[Vector3(-26.4, 0, -24.9), Vector3(26.9, 0, -24.9)],
+		[Vector3(-26.4, 0, -24.9), Vector3(-26.4, 0, 0.8)],
+		[Vector3(26.9, 0, -24.9), Vector3(26.9, 0, 0.8)],
+		[Vector3(-26.4, 0, 0.8), Vector3(-17.4, 0, 0.8)],
+		[Vector3(13.2, 0, 0.8), Vector3(26.9, 0, 0.8)],
+	]
+	for seg in fence_segs:
+		var a: Vector3 = seg[0]
+		var b: Vector3 = seg[1]
+		var n := int(a.distance_to(b) / (0.8 / maxf(density, 0.2)))
+		for i in n:
+			if r.randf() < 0.35:
+				continue
+			var pos3 := a.lerp(b, float(i) / maxf(1.0, float(n))) \
+					+ Vector3(r.randf_range(-0.3, 0.3), 0,
+					r.randf_range(-0.3, 0.3))
+			if clear.call(pos3) and _detail_clear(pos3, 1.6, true):
+				spots.append([pos3, r.randf_range(0.7, 1.1)])
+	# general near lawn: south of promenade + around queue/entrance
+	var target := int(11500.0 * density)
+	var guard := 0
+	var placed := 0
+	while placed < target and guard < target * 4:
+		guard += 1
+		var pos4: Vector3
+		var roll := r.randf()
+		if roll < 0.55:
+			pos4 = Vector3(r.randf_range(-44, 44), 0, r.randf_range(28.2, 39.0))
+		elif roll < 0.8:
+			pos4 = Vector3(r.randf_range(-20, 22), 0, r.randf_range(12.8, 19.3))
+		else:
+			pos4 = Vector3(r.randf_range(-34, 34), 0, r.randf_range(-27, 2.0))
+		if not clear.call(pos4) or not _detail_clear(pos4, 1.9, true):
+			continue
+		spots.append([pos4, r.randf_range(0.5, 0.9)])
+		placed += 1
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = _grass_blade_mesh()
+	mm.instance_count = spots.size()
+	for i in spots.size():
+		var pos5: Vector3 = spots[i][0]
+		var sc: float = spots[i][1]
+		var basis := Basis(Vector3.UP, r.randf() * TAU).scaled(
+				Vector3(sc, sc * r.randf_range(0.8, 1.25), sc))
+		mm.set_instance_transform(i, Transform3D(basis, pos5))
+		var tv := r.randf_range(0.82, 1.14)
+		mm.set_instance_color(i, Color(tv * r.randf_range(0.92, 1.05),
+				tv, tv * r.randf_range(0.88, 1.0), r.randf()))
+	grass_blade_node = MultiMeshInstance3D.new()
+	grass_blade_node.name = "GrassBlades"
+	grass_blade_node.multimesh = mm
+	grass_blade_node.material_override = grass_blade_mat
+	grass_blade_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	grass_blade_node.custom_aabb = AABB(Vector3(-60, -1, -45),
+			Vector3(120, 4, 95))
+	add_child(grass_blade_node)
+	print("[grass-blades] tufts=", spots.size(), " density=", density)
+
+func _curb_mesh() -> ArrayMesh:
+	# unit curb block: length 1 along x, height 1, depth 1,
+	# base at y=0, top corners chamfered so the row catches a
+	# highlight instead of a hard box edge. Instance scale sets
+	# the real size (~0.93 x 0.13 x 0.24 m).
+	var prof := [Vector2(-0.5, 0.0), Vector2(0.5, 0.0),
+			Vector2(0.5, 0.70), Vector2(0.33, 1.0),
+			Vector2(-0.33, 1.0), Vector2(-0.5, 0.70)]
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	var quad := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
+		var n := (b - a).cross(c - a).normalized()
+		var base_i := verts.size()
+		for v in [a, b, c, d]:
+			verts.append(v)
+			norms.append(n)
+			cols.append(Color.WHITE)
+		uvs.append_array([Vector2(0, 0), Vector2(1, 0),
+				Vector2(1, 1), Vector2(0, 1)])
+		idx.append_array([base_i, base_i + 1, base_i + 2,
+				base_i, base_i + 2, base_i + 3])
+	for i in prof.size():
+		var p0: Vector2 = prof[i]
+		var p1: Vector2 = prof[(i + 1) % prof.size()]
+		quad.call(Vector3(-0.5, p0.y, p0.x), Vector3(0.5, p0.y, p0.x),
+				Vector3(0.5, p1.y, p1.x), Vector3(-0.5, p1.y, p1.x))
+	for sx in [-0.5, 0.5]:
+		var c0 := Vector3(sx, 0.45, 0.0)
+		for i in prof.size():
+			var p0: Vector2 = prof[i]
+			var p1: Vector2 = prof[(i + 1) % prof.size()]
+			var a := Vector3(sx, p0.y, p0.x)
+			var b := Vector3(sx, p1.y, p1.x)
+			if sx < 0.0:
+				quad.call(c0, b, a, a)
+			else:
+				quad.call(c0, a, b, b)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_COLOR] = cols
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+func _leaf_mesh() -> ArrayMesh:
+	# one fallen leaf: pointed oval along z, edges curled up a
+	# little, centre vein ridge. UV.x across, UV.y along.
+	var rows := [[-0.5, 0.0], [-0.28, 0.30], [0.0, 0.42],
+			[0.28, 0.30], [0.5, 0.0]]
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	for ri in rows.size():
+		var z: float = rows[ri][0]
+		var w: float = rows[ri][1]
+		var vf := float(ri) / float(rows.size() - 1)
+		if w <= 0.0:
+			verts.append(Vector3(0, 0.012, z))
+			norms.append(Vector3.UP)
+			uvs.append(Vector2(0.5, vf))
+			cols.append(Color.WHITE)
+		else:
+			for sx in [-1.0, 0.0, 1.0]:
+				var lift := 0.05 if sx != 0.0 else 0.0
+				verts.append(Vector3(sx * w, lift, z))
+				norms.append(Vector3(-sx * 0.35, 1.0, 0).normalized())
+				uvs.append(Vector2(0.5 + sx * 0.5, vf))
+				cols.append(Color.WHITE)
+	# row vertex offsets: 0 | 1 2 3 | 4 5 6 | 7 8 9 | 10
+	idx.append_array([0, 2, 1, 0, 3, 2,
+			1, 2, 5, 1, 5, 4, 2, 3, 6, 2, 6, 5,
+			4, 5, 8, 4, 8, 7, 5, 6, 9, 5, 9, 8,
+			7, 8, 10, 8, 9, 10])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_COLOR] = cols
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+func _build_path_edges() -> void:
+	# Batch 71: curb stones + fallen leaves along the path /
+	# lawn boundary. Both are single MultiMeshes (+2 visible
+	# instances, merged/Web safe). Curbs sit just outside the
+	# walking surface with gaps at the entrance spurs; leaves
+	# hug the curb line on the grass side with a few blown
+	# onto the path edge, never in the walking band, so
+	# audit_path cannot worsen.
+	var r := RandomNumberGenerator.new()
+	r.seed = 20261271
+	# ---- curb stones ----
+	var runs := [
+		# promenade north edge (gaps at the two entrance spurs)
+		[Vector3(-47.5, 0, 19.52), Vector3(-15.1, 0, 19.52)],
+		[Vector3(-10.5, 0, 19.52), Vector3(7.9, 0, 19.52)],
+		[Vector3(13.1, 0, 19.52), Vector3(47.5, 0, 19.52)],
+		# promenade south edge
+		[Vector3(-47.5, 0, 26.88), Vector3(47.5, 0, 26.88)],
+		# east entrance spur sides
+		[Vector3(8.18, 0, 18.75), Vector3(8.18, 0, 19.45)],
+		[Vector3(12.82, 0, 18.75), Vector3(12.82, 0, 19.45)],
+		# east paths (second-coaster side) both edges
+		[Vector3(38.62, 0, -6.8), Vector3(38.62, 0, 19.45)],
+		[Vector3(42.38, 0, -6.8), Vector3(42.38, 0, 19.45)],
+		[Vector3(64.22, 0, -1.1), Vector3(64.22, 0, 19.45)],
+		[Vector3(68.78, 0, -1.1), Vector3(68.78, 0, 19.45)],
+	]
+	var curbs: Array = []  # [pos, yaw, len, height]
+	for run in runs:
+		var a: Vector3 = run[0]
+		var b: Vector3 = run[1]
+		var dir := (b - a).normalized()
+		var side := Vector3(-dir.z, 0, dir.x)
+		var total := a.distance_to(b)
+		var s := 0.49
+		while s < total - 0.4:
+			if r.randf() > 0.015:  # rare missing / replaced stone
+				var pos := a + dir * s \
+						+ side * r.randf_range(-0.016, 0.016)
+				var h := r.randf_range(0.10, 0.135)
+				if r.randf() < 0.06:
+					h *= 0.62  # sunken stone
+				curbs.append([pos, atan2(-dir.z, dir.x)
+						+ r.randf_range(-0.012, 0.012),
+						r.randf_range(0.88, 0.95), h])
+			s += 0.985
+	var cmm := MultiMesh.new()
+	cmm.transform_format = MultiMesh.TRANSFORM_3D
+	cmm.use_colors = true
+	cmm.mesh = _curb_mesh()
+	cmm.instance_count = curbs.size()
+	for i in curbs.size():
+		var pos2: Vector3 = curbs[i][0]
+		var basis := Basis(Vector3.UP, float(curbs[i][1])).scaled(
+				Vector3(float(curbs[i][2]), float(curbs[i][3]), 0.24))
+		cmm.set_instance_transform(i, Transform3D(basis, pos2))
+		var tv := r.randf_range(0.95, 1.28)
+		cmm.set_instance_color(i, Color(tv * r.randf_range(0.94, 1.04),
+				tv, tv * r.randf_range(0.90, 1.0)))
+	var curb_node := MultiMeshInstance3D.new()
+	curb_node.name = "PathCurbs"
+	curb_node.multimesh = cmm
+	curb_node.material_override = MATS["curb_stone"]
+	curb_node.custom_aabb = AABB(Vector3(-55, -1, -12),
+			Vector3(130, 3, 45))
+	add_child(curb_node)
+	# ---- fallen leaves ----
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_schlick_ggx;
+uniform float amount = 0.2;
+uniform float vivid = 0.45;
+uniform float bury = 0.0;
+uniform float wet = 0.0;
+uniform float dim = 1.0;
+varying vec3 tint;
+varying vec2 luv;
+void vertex() {
+	tint = COLOR.rgb;
+	luv = UV;
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float dist = distance(wp, CAMERA_POSITION_WORLD);
+	float show = step(COLOR.a, amount)
+			* (1.0 - smoothstep(34.0, 50.0, dist));
+	VERTEX *= show;
+}
+void fragment() {
+	vec3 col = tint;
+	float lum = dot(col, vec3(0.299, 0.587, 0.114));
+	col = mix(vec3(lum) * vec3(0.92, 0.88, 0.72), col, vivid);
+	// centre vein + edge scorch + mottle
+	float vein = 1.0 - smoothstep(0.0, 0.07, abs(luv.x - 0.5));
+	float edge = smoothstep(0.32, 0.5, abs(luv.x - 0.5));
+	float mott = 0.88 + 0.24 * sin(luv.y * 23.0 + luv.x * 31.0)
+			* sin(luv.y * 7.0 - luv.x * 13.0);
+	col *= (1.0 - vein * 0.28) * (1.0 - edge * 0.30) * mott;
+	col *= 1.0 - wet * 0.38;
+	// winter: the few that show are dusted white
+	col = mix(col, vec3(0.80, 0.84, 0.90) * (0.45 + lum), bury * 0.75);
+	ALBEDO = col * dim;
+	ROUGHNESS = mix(0.94, 0.42, wet);
+	SPECULAR = mix(0.20, 0.55, wet);
+}
+"""
+	leaf_litter_mat = ShaderMaterial.new()
+	leaf_litter_mat.shader = sh
+	var density := clampf(float(_quality_settings()["detail_density"]),
+			0.6, 1.35)
+	if geometry_merge_enabled:
+		density *= 0.55
+	var palette := [Color(0.62, 0.30, 0.10), Color(0.74, 0.42, 0.12),
+			Color(0.80, 0.55, 0.16), Color(0.55, 0.22, 0.10),
+			Color(0.68, 0.48, 0.20), Color(0.48, 0.34, 0.14),
+			Color(0.76, 0.34, 0.14), Color(0.58, 0.40, 0.16)]
+	var leaves: Array = []  # [pos, yaw, scale, tilt]
+	# bands hugging each curb run: mostly grass side, a few
+	# blown onto the path edge. [a, b, grass_side_sign]
+	var bands := [
+		[Vector3(-46, 0, 19.52), Vector3(46, 0, 19.52), -1.0],
+		[Vector3(-46, 0, 26.88), Vector3(46, 0, 26.88), 1.0],
+		[Vector3(38.62, 0, -6), Vector3(38.62, 0, 19), -1.0],
+		[Vector3(42.38, 0, -6), Vector3(42.38, 0, 19), 1.0],
+		[Vector3(64.22, 0, -0.5), Vector3(64.22, 0, 19), -1.0],
+		[Vector3(68.78, 0, -0.5), Vector3(68.78, 0, 19), 1.0],
+	]
+	for band in bands:
+		var a2: Vector3 = band[0]
+		var b2: Vector3 = band[1]
+		var dir2 := (b2 - a2).normalized()
+		var side2 := Vector3(-dir2.z, 0, dir2.x) * float(band[2])
+		var n := int(a2.distance_to(b2) * 10.5 * density)
+		for i in n:
+			var t := r.randf()
+			var pos3 := a2.lerp(b2, t)
+			var on_path := r.randf() < 0.24
+			if on_path:
+				pos3 -= side2 * r.randf_range(0.16, 0.42)
+				pos3.y = 0.068
+			else:
+				# drift piles against the curb, thinning outward
+				var off := 0.16 + pow(r.randf(), 1.6) * 1.05
+				pos3 += side2 * off
+				pos3.y = 0.012
+			leaves.append([pos3, r.randf() * TAU,
+					r.randf_range(0.10, 0.175),
+					r.randf_range(-0.13, 0.13)])
+	# extra drift under the promenade palms / hedges
+	for i in int(620.0 * density):
+		var pos4 := Vector3(r.randf_range(-44, 44), 0.012,
+				r.randf_range(27.1, 30.5) if r.randf() < 0.6
+				else r.randf_range(17.6, 19.3))
+		leaves.append([pos4, r.randf() * TAU,
+				r.randf_range(0.10, 0.17), r.randf_range(-0.13, 0.13)])
+	var lmm := MultiMesh.new()
+	lmm.transform_format = MultiMesh.TRANSFORM_3D
+	lmm.use_colors = true
+	lmm.mesh = _leaf_mesh()
+	lmm.instance_count = leaves.size()
+	for i in leaves.size():
+		var pos5: Vector3 = leaves[i][0]
+		var sc: float = leaves[i][2]
+		var basis2 := Basis(Vector3.UP, float(leaves[i][1])) \
+				* Basis(Vector3.RIGHT, float(leaves[i][3]))
+		basis2 = basis2.scaled(Vector3(sc, sc, sc))
+		lmm.set_instance_transform(i, Transform3D(basis2, pos5))
+		var pc: Color = palette[r.randi_range(0, palette.size() - 1)]
+		var tv2 := r.randf_range(0.78, 1.15)
+		lmm.set_instance_color(i, Color(pc.r * tv2, pc.g * tv2,
+				pc.b * tv2, r.randf()))
+	var leaf_node := MultiMeshInstance3D.new()
+	leaf_node.name = "FallenLeaves"
+	leaf_node.multimesh = lmm
+	leaf_node.material_override = leaf_litter_mat
+	leaf_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	leaf_node.custom_aabb = AABB(Vector3(-55, -1, -12),
+			Vector3(130, 3, 45))
+	add_child(leaf_node)
+	print("[path-edges] curbs=", curbs.size(),
+			" leaves=", leaves.size(), " density=", density)
+
+func _tree_base_mesh() -> ArrayMesh:
+	# unit mulch mound: radius 1, low dome with root-flare ridges
+	# radiating from the trunk. UV.x = angle fraction, UV.y =
+	# radius fraction (shader paints soil/mulch/grass fringe).
+	var segs := 28
+	var rings := [0.0, 0.16, 0.34, 0.52, 0.70, 0.85, 0.95, 1.0]
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var idx := PackedInt32Array()
+	var height_at := func(rf: float, ang: float) -> float:
+		var dome := 0.16 * pow(maxf(0.0, 1.0 - rf * rf), 1.25)
+		var ridge := 0.055 * pow(maxf(0.0, cos(ang * 6.0)), 3.0) \
+			* (1.0 - rf) * smoothstep(0.0, 0.25, rf)
+		return dome + ridge - 0.025 * smoothstep(0.9, 1.0, rf)
+	for ri in rings.size():
+		var rf: float = rings[ri]
+		for si in segs + 1:
+			var ang := TAU * float(si) / float(segs)
+			var p := Vector3(cos(ang) * rf, height_at.call(rf, ang),
+				sin(ang) * rf)
+			verts.append(p)
+			uvs.append(Vector2(float(si) / float(segs), rf))
+			# finite-difference normal
+			var e := 0.04
+			var px := Vector3(cos(ang) * (rf + e),
+				height_at.call(rf + e, ang), sin(ang) * (rf + e))
+			var pa := Vector3(cos(ang + e) * maxf(rf, 0.05),
+				height_at.call(rf, ang + e), sin(ang + e) * maxf(rf, 0.05))
+			var n := (pa - p).cross(px - p)
+			norms.append(n.normalized() if n.length() > 0.0001
+				else Vector3.UP)
+	for ri in rings.size() - 1:
+		for si in segs:
+			var a := ri * (segs + 1) + si
+			var b := a + segs + 1
+			idx.append_array([a, b, a + 1, a + 1, b, b + 1])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+func _build_tree_bases() -> void:
+	# Batch 72: soil/mulch ring + worn-grass fringe + root flare
+	# at every tree/palm base, as ONE MultiMesh (+1 visible
+	# instance, merged/Web safe). Trees already keep clear of
+	# paths (_path_blocked/_planting_blocked), and the mound is
+	# only ~0.16m of soft ground cover, so audit_path cannot
+	# worsen. Shader recolours per season: autumn leaf litter,
+	# winter snow cap, wet darkening in rain.
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode diffuse_lambert_wrap, specular_schlick_ggx;
+uniform vec4 grass_color : source_color = vec4(0.30, 0.52, 0.20, 1.0);
+uniform float leaf_amt = 0.15;
+uniform float snow_amt = 0.0;
+uniform float wet = 0.0;
+uniform float dim = 1.0;
+varying vec2 buv;
+varying vec4 tint;
+varying vec3 wpos;
+float hash21(vec2 p) {
+	p = fract(p * vec2(234.34, 435.345));
+	p += dot(p, p + 34.23);
+	return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1, 0)), f.x),
+		mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), f.x), f.y);
+}
+void vertex() {
+	buv = UV;
+	tint = COLOR;
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	float rf = buv.y;
+	vec2 wp = wpos.xz;
+	// bark-chip mulch: elongated cells in two directions
+	float chip = vnoise(vec2(wp.x * 14.0, wp.y * 42.0)) * 0.55
+		+ vnoise(vec2(wp.x * 38.0, wp.y * 13.0)) * 0.45;
+	float grain = vnoise(wp * 55.0);
+	float patch = vnoise(wp * 3.1 + tint.a * 17.0);
+	vec3 mulch = mix(vec3(0.24, 0.16, 0.09), vec3(0.50, 0.36, 0.21),
+		chip);
+	mulch *= 0.82 + 0.36 * grain;
+	// dark damp soil showing between chips near the trunk
+	vec3 soil = vec3(0.20, 0.14, 0.085) * (0.8 + 0.45 * grain);
+	vec3 col = mix(soil, mulch, smoothstep(0.05, 0.42, rf)
+		* (0.55 + 0.45 * patch));
+	// root-flare grooves shade the ring
+	float groove = 0.5 + 0.5 * cos(buv.x * 6.28318 * 6.0);
+	col *= 1.0 - 0.20 * (1.0 - groove) * (1.0 - rf);
+	// worn grass fringe: green flecks take over toward the rim,
+	// patchy so the edge never reads as a drawn circle
+	float fleck = vnoise(wp * 26.0 + 4.7);
+	float grass_mix = smoothstep(0.62, 0.98, rf + (patch - 0.5) * 0.30)
+		* smoothstep(0.25, 0.75, fleck + rf * 0.35);
+	col = mix(col, grass_color.rgb * (0.62 + 0.42 * fleck), grass_mix);
+	// autumn: fallen-leaf speckle over the mulch
+	float leaf_n = hash21(floor(wp * 22.0));
+	float leaf = step(1.0 - leaf_amt * 0.55, leaf_n)
+		* (1.0 - smoothstep(0.75, 1.0, rf));
+	vec3 leaf_col = mix(vec3(0.55, 0.26, 0.08), vec3(0.72, 0.44, 0.14),
+		hash21(floor(wp * 22.0) + 9.1));
+	col = mix(col, leaf_col, leaf * 0.85);
+	// winter: snow settles on the mound, thinner at the rim
+	float snow = snow_amt * (0.45 + 0.55 * vnoise(wp * 5.0))
+		* (1.0 - smoothstep(0.8, 1.0, rf) * 0.6);
+	vec3 snow_col = vec3(0.80, 0.85, 0.92) * (0.82 + 0.30 * grain);
+	col = mix(col, snow_col, clamp(snow, 0.0, 1.0));
+	col *= 1.0 - wet * 0.34;
+	ALBEDO = col * tint.rgb * dim;
+	ROUGHNESS = mix(0.96, 0.48, wet);
+	SPECULAR = mix(0.18, 0.5, wet);
+}
+"""
+	tree_base_mat = ShaderMaterial.new()
+	tree_base_mat.shader = sh
+	var r := RandomNumberGenerator.new()
+	r.seed = 20261272
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = _tree_base_mesh()
+	mm.instance_count = tree_base_spots.size()
+	for i in tree_base_spots.size():
+		var pos: Vector3 = tree_base_spots[i][0]
+		var rad: float = tree_base_spots[i][1]
+		var hs := clampf(rad * 0.62, 0.55, 1.25)
+		var basis := Basis(Vector3.UP, r.randf() * TAU).scaled(
+			Vector3(rad * r.randf_range(0.92, 1.10), hs,
+				rad * r.randf_range(0.92, 1.10)))
+		mm.set_instance_transform(i,
+			Transform3D(basis, pos + Vector3(0, 0.005, 0)))
+		var tv := r.randf_range(0.85, 1.12)
+		mm.set_instance_color(i, Color(tv * r.randf_range(0.94, 1.05),
+			tv, tv * r.randf_range(0.90, 1.0), r.randf()))
+	var node := MultiMeshInstance3D.new()
+	node.name = "TreeBases"
+	node.multimesh = mm
+	node.material_override = tree_base_mat
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.custom_aabb = AABB(Vector3(-130, -1, -105),
+		Vector3(260, 4, 190))
+	add_child(node)
+	print("[tree-bases] rings=", tree_base_spots.size())
+
+func _build_prop_bases() -> void:
+	# Batch 73: ground junction for hedges (mulch band), benches
+	# (trampled dust/gravel) and lantern posts (compacted dirt
+	# ring), as ONE MultiMesh (+1 visible, merged/Web safe).
+	# Batch 74 adds mode 3: stone plinths (statues, columns,
+	# tablets, arch pillars, stone lanterns) get damp soil +
+	# moss creep + gravel chips in the same MultiMesh.
+	# Batch 75 stretches mode 3 into long bands along the
+	# pyramid foot and the crumbling perimeter walls.
+	# Mode rides in instance colour alpha (0/1/2 + seed). Flat
+	# soft discs (<=0.1m) never block a walking band, so
+	# audit_path cannot worsen. Seasonal leaf litter / snow and
+	# wet darkening follow the tree-base drive (batch 72).
+	# Batch 76 reuses mode 3 at coaster support feet, built
+	# inside the track subtree so rings follow rebuilds.
+	# Batch 77 adds small mode-3 rings at fence / queue-rail
+	# post feet (coaster 2 gets its own MultiMesh).
+	# Batch 80 registers mode 3 (crates) / mode 2 (barrels)
+	# rings for the PC-detail scatter props in this same
+	# MultiMesh; merged builds scatter none, so no orphans.
+	# Batch 81 registers the same rings for the fixed
+	# ground-level crates / barrels and the Kenney dressing
+	# barrels (+0 visible; platform crates excluded, their
+	# floor is the deck, not soil). Coaster 2's fixed crate /
+	# barrel join its own post-base MultiMesh.
+	# Batch 82 registers mode-3 rings under every natural
+	# rock (fixed _rock boulders, PC-detail scatter rocks,
+	# Kenney rock models), sized to each rock's footprint
+	# and rotation; coaster 2's arch rocks join its own
+	# MultiMesh. +0 visible.
+	# Batch 83 adds mode 5: soil/mulch ring under every
+	# bush (PC-detail _detail_bush scatter + fixed queue
+	# bushes, Kenney plant_bush models), sized to each
+	# bush; platform planter bushes excluded (deck floor).
+	# Kenney bushes exist in merged builds too and the ring
+	# rides this same MultiMesh, so +0 visible there.
+	# Batch 84 adds mode 6: soil/mulch/moss ring under the
+	# Kenney stump_round and fallen log scatter, elliptical
+	# along the log's long axis; +0 visible.
+	_prop_base_material()
+	_build_prop_bases_instances()
+
+func _prop_base_material() -> ShaderMaterial:
+	# shared by prop bases and coaster support feet (76);
+	# created lazily because the track builds first
+	if prop_base_mat:
+		return prop_base_mat
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode diffuse_lambert_wrap, specular_schlick_ggx;
+uniform vec4 grass_color : source_color = vec4(0.30, 0.52, 0.20, 1.0);
+uniform float leaf_amt = 0.15;
+uniform float snow_amt = 0.0;
+uniform float wet = 0.0;
+uniform float dim = 1.0;
+varying vec2 buv;
+varying vec4 tint;
+varying vec3 wpos;
+float hash21(vec2 p) {
+	p = fract(p * vec2(234.34, 435.345));
+	p += dot(p, p + 34.23);
+	return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1, 0)), f.x),
+		mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), f.x), f.y);
+}
+void vertex() {
+	buv = UV;
+	tint = COLOR;
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	float rf = buv.y;
+	float mode = floor(tint.a + 0.001);
+	float seed = fract(tint.a) * 23.0;
+	vec2 wp = wpos.xz;
+	float grain = vnoise(wp * 55.0 + seed);
+	float patch = vnoise(wp * 3.4 + seed);
+	float fleck = vnoise(wp * 26.0 + 4.7 + seed);
+	vec3 col;
+	if (mode < 0.5) {
+		// hedge: bark-chip mulch over damp soil, like tree bases
+		float chip = vnoise(vec2(wp.x * 14.0, wp.y * 42.0)) * 0.55
+			+ vnoise(vec2(wp.x * 38.0, wp.y * 13.0)) * 0.45;
+		vec3 mulch = mix(vec3(0.23, 0.15, 0.085),
+			vec3(0.48, 0.34, 0.20), chip) * (0.82 + 0.36 * grain);
+		vec3 soil = vec3(0.19, 0.13, 0.08) * (0.8 + 0.45 * grain);
+		col = mix(soil, mulch, smoothstep(0.05, 0.45, rf)
+			* (0.55 + 0.45 * patch));
+	} else if (mode < 1.5) {
+		// bench: trampled pale gravel/dust, scuffed darker where
+		// feet shuffle in front of the seat, worn light centre
+		float stones = hash21(floor(wp * 34.0 + seed));
+		vec3 gravel = mix(vec3(0.42, 0.36, 0.27),
+			vec3(0.60, 0.53, 0.42), stones)
+			* (0.85 + 0.30 * grain);
+		float scuff = vnoise(vec2(wp.x * 6.0, wp.y * 30.0) + seed);
+		col = gravel * (0.88 + 0.24 * patch);
+		col *= 1.0 - 0.22 * smoothstep(0.55, 0.9, scuff)
+			* (1.0 - rf);
+		col = mix(col, vec3(0.52, 0.44, 0.33),
+			(1.0 - smoothstep(0.0, 0.55, rf)) * 0.35);
+	} else if (mode < 2.5) {
+		// lantern: compacted dirt ring with gravel speckle
+		float stones = hash21(floor(wp * 40.0 + seed));
+		vec3 dirt = mix(vec3(0.30, 0.22, 0.14),
+			vec3(0.46, 0.36, 0.24), patch)
+			* (0.82 + 0.36 * grain);
+		dirt = mix(dirt, vec3(0.58, 0.52, 0.44),
+			step(0.82, stones) * 0.55);
+		col = dirt * (0.9 + 0.2 * fleck);
+		col *= 1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.4, rf));
+	} else if (mode > 5.5) {
+		// deadwood (batch 84): damp dark soil against the
+		// stump / log, bark-chip mulch, moss creeping out
+		// from the shaded foot, pale wood chips and twig
+		// litter shed by the rotting wood
+		float chip = vnoise(vec2(wp.x * 14.0, wp.y * 42.0)) * 0.55
+			+ vnoise(vec2(wp.x * 38.0, wp.y * 13.0)) * 0.45;
+		vec3 mulch = mix(vec3(0.20, 0.13, 0.075),
+			vec3(0.42, 0.30, 0.18), chip) * (0.82 + 0.36 * grain);
+		vec3 soil = vec3(0.14, 0.095, 0.055) * (0.8 + 0.45 * grain);
+		col = mix(soil, mulch, smoothstep(0.12, 0.52, rf)
+			* (0.55 + 0.45 * patch));
+		float moss_n = vnoise(wp * 9.0 + seed * 1.7);
+		float moss = smoothstep(0.40, 0.78,
+				moss_n + (1.0 - rf) * 0.42)
+			* (1.0 - smoothstep(0.55, 0.95, rf));
+		vec3 moss_col = mix(vec3(0.09, 0.155, 0.07),
+			vec3(0.19, 0.26, 0.125), fleck);
+		col = mix(col, moss_col, moss * 0.62);
+		float wchip = hash21(floor(wp * 30.0 + seed * 5.3));
+		col = mix(col, vec3(0.62, 0.50, 0.34),
+			step(0.88, wchip) * (1.0 - smoothstep(0.7, 1.0, rf)) * 0.65);
+		float twig = vnoise(vec2(wp.x * 8.0, wp.y * 60.0) + seed);
+		col *= 1.0 - 0.28 * smoothstep(0.72, 0.92, twig)
+			* (1.0 - smoothstep(0.7, 1.0, rf));
+	} else if (mode > 4.5) {
+		// bush (batch 83): bark-chip mulch ring like the
+		// hedge band, but the centre stays dark damp soil
+		// under the canopy and shed leaves / twig litter
+		// speckle the whole ring all year
+		float chip = vnoise(vec2(wp.x * 14.0, wp.y * 42.0)) * 0.55
+			+ vnoise(vec2(wp.x * 38.0, wp.y * 13.0)) * 0.45;
+		vec3 mulch = mix(vec3(0.23, 0.15, 0.085),
+			vec3(0.48, 0.34, 0.20), chip) * (0.82 + 0.36 * grain);
+		vec3 soil = vec3(0.17, 0.115, 0.07) * (0.8 + 0.45 * grain);
+		col = mix(soil, mulch, smoothstep(0.18, 0.58, rf)
+			* (0.55 + 0.45 * patch));
+		float twig = vnoise(vec2(wp.x * 8.0, wp.y * 60.0) + seed);
+		col *= 1.0 - 0.28 * smoothstep(0.72, 0.92, twig)
+			* (1.0 - smoothstep(0.7, 1.0, rf));
+		float shed = hash21(floor(wp * 26.0 + seed * 3.1));
+		col = mix(col, vec3(0.42, 0.28, 0.12),
+			step(0.90, shed) * (1.0 - smoothstep(0.75, 1.0, rf)) * 0.7);
+	} else {
+		// stone plinth (batch 74): damp dark soil against the
+		// stone, moss creeping out from the foot, pale gravel
+		// and stone chips scattered through the outer ring.
+		// Mode 4 (batch 77 fence / queue post feet) is the
+		// same ring with the moss thinned right down: posts
+		// stand in trodden dirt, not in a moss bed.
+		float stones = hash21(floor(wp * 36.0 + seed));
+		vec3 soil = mix(vec3(0.17, 0.12, 0.075),
+			vec3(0.34, 0.26, 0.16), patch)
+			* (0.80 + 0.40 * grain);
+		float moss_n = vnoise(wp * 9.0 + seed * 1.7);
+		float moss = smoothstep(0.42, 0.78,
+				moss_n + (1.0 - rf) * 0.38)
+			* (1.0 - smoothstep(0.55, 0.95, rf));
+		vec3 moss_col = mix(vec3(0.09, 0.155, 0.07),
+			vec3(0.19, 0.26, 0.125), fleck);
+		col = mix(soil, moss_col,
+			moss * (mode > 3.5 ? 0.30 : 0.78));
+		col = mix(col, vec3(0.56, 0.52, 0.45),
+			step(0.86, stones) * smoothstep(0.25, 0.6, rf) * 0.6);
+		col *= 1.0 - 0.30 * (1.0 - smoothstep(0.0, 0.38, rf));
+	}
+	// worn grass fringe toward the rim, patchy so the edge
+	// never reads as a drawn ellipse (less on bench dust)
+	float fringe_amt = mode > 0.5 && mode < 1.5 ? 0.45
+		: (mode > 3.5 && mode < 4.5 ? 0.40 : 1.0);
+	float grass_mix = smoothstep(0.60, 0.98,
+		rf + (patch - 0.5) * 0.30)
+		* smoothstep(0.25, 0.75, fleck + rf * 0.35) * fringe_amt;
+	col = mix(col, grass_color.rgb * (0.62 + 0.42 * fleck),
+		grass_mix);
+	// autumn: fallen-leaf speckle, heaviest under bushes
+	float leaf_n = hash21(floor(wp * 22.0 + seed));
+	float leaf = step(1.0 - leaf_amt * (mode > 4.5 ? 0.85 : (mode < 0.5 ? 0.65 : (mode > 2.5 ? 0.45 : 0.4))),
+			leaf_n) * (1.0 - smoothstep(0.75, 1.0, rf));
+	vec3 leaf_col = mix(vec3(0.55, 0.26, 0.08),
+		vec3(0.72, 0.44, 0.14),
+		hash21(floor(wp * 22.0 + seed) + 9.1));
+	col = mix(col, leaf_col, leaf * 0.85);
+	// winter: snow settles, thinner at the rim and where feet
+	// keep bench patches trodden
+	float trodden = mode > 0.5 && mode < 1.5 ? 0.55
+		: (mode > 2.5 && mode < 4.5 ? 0.6 : 1.0);
+	float snow = snow_amt * trodden
+		* (0.45 + 0.55 * vnoise(wp * 5.0 + seed))
+		* (1.0 - smoothstep(0.8, 1.0, rf) * 0.6);
+	vec3 snow_col = vec3(0.80, 0.85, 0.92) * (0.82 + 0.30 * grain);
+	col = mix(col, snow_col, clamp(snow, 0.0, 1.0));
+	col *= 1.0 - wet * 0.34;
+	ALBEDO = col * tint.rgb * dim;
+	// stippled rim so the patch melts into grass or paving
+	ALPHA = 1.0 - smoothstep(0.80, 1.0,
+		rf + (fleck - 0.5) * 0.22);
+	ALPHA_SCISSOR_THRESHOLD = 0.5;
+	ROUGHNESS = mix(0.96, 0.48, wet);
+	SPECULAR = mix(0.18, 0.5, wet);
+}
+"""
+	prop_base_mat = ShaderMaterial.new()
+	prop_base_mat.shader = sh
+	return prop_base_mat
+
+func _build_prop_bases_instances() -> void:
+	var r := RandomNumberGenerator.new()
+	r.seed = 20261273
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = _tree_base_mesh()
+	mm.instance_count = prop_base_spots.size()
+	for i in prop_base_spots.size():
+		var pos: Vector3 = prop_base_spots[i][0]
+		var sc: Vector3 = prop_base_spots[i][1]
+		var mode: int = prop_base_spots[i][3]
+		# sit on the local ground layer: promenade paving, dirt
+		# yards, or plain grass (hedges always on grass)
+		var gy := 0.010
+		if mode != 0:
+			if absf(pos.x) < 48.0 and pos.z > 19.5 and pos.z < 26.9:
+				gy = 0.064
+			elif absf(pos.x) < 20.0 and pos.z > -26.0 and pos.z < 19.5:
+				gy = 0.052
+		var basis := Basis(Vector3.UP, float(prop_base_spots[i][2])) \
+				.scaled(sc)
+		mm.set_instance_transform(i, Transform3D(basis,
+				Vector3(pos.x, gy, pos.z)))
+		var tv := r.randf_range(0.88, 1.10)
+		mm.set_instance_color(i, Color(tv * r.randf_range(0.95, 1.04),
+				tv, tv * r.randf_range(0.92, 1.0),
+				float(mode) + r.randf() * 0.9))
+	var node := MultiMeshInstance3D.new()
+	node.name = "PropBases"
+	node.multimesh = mm
+	node.material_override = prop_base_mat
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.custom_aabb = AABB(Vector3(-60, -1, -35),
+			Vector3(140, 4, 75))
+	add_child(node)
+	print("[prop-bases] rings=", prop_base_spots.size())
+
+func _add_rock_base(pos: Vector3, ring_scale: Vector3,
+		rot_y: float, to_c2 := false) -> void:
+	# batch 82: mode-3 damp soil / moss / gravel ring under a
+	# natural rock, elliptical to match its footprint. Flat
+	# disc (<=0.1m at the rim), so audit_path cannot worsen.
+	# Deduped by position: arch rocks share their centre with
+	# the log post foot, and the wider rock ring replaces it
+	# (the later _add_post_base call then finds this spot).
+	var spots: Array = c2_post_base_spots if to_c2 else prop_base_spots
+	for s in spots:
+		if (s[0] as Vector3).distance_squared_to(pos) < 0.0025:
+			return
+	spots.append([pos, ring_scale, rot_y, 3])
+
+func _add_bush_base(pos: Vector3, ring_scale: Vector3,
+		rot_y: float) -> void:
+	# batch 83: mode-5 soil/mulch ring under a bush, sized
+	# to its canopy. Flat disc (<=0.1m at the rim), so
+	# audit_path cannot worsen. Deduped by position like
+	# the rock rings.
+	for s in prop_base_spots:
+		if (s[0] as Vector3).distance_squared_to(pos) < 0.0025:
+			return
+	prop_base_spots.append([pos, ring_scale, rot_y, 5])
+
+func _add_deadwood_base(pos: Vector3, ring_scale: Vector3,
+		rot_y: float) -> void:
+	# batch 84: mode-6 soil/mulch/moss ring under a Kenney
+	# stump or fallen log, elliptical along the log axis.
+	# Flat disc (<=0.1m at the rim), so audit_path cannot
+	# worsen. Deduped by position like the rock rings.
+	for s in prop_base_spots:
+		if (s[0] as Vector3).distance_squared_to(pos) < 0.0025:
+			return
+	prop_base_spots.append([pos, ring_scale, rot_y, 6])
+
+func _add_post_base(pp: Vector3, to_c2: bool,
+		rad := 0.34) -> void:
+	# batch 77: small mode-4 soil/moss/gravel ring at fence
+	# and queue-rail post feet, into the shared prop-base
+	# MultiMesh (main) or the coaster-2 list (rebuilt with
+	# it). Corner/junction posts are shared by two runs, so
+	# dedupe by position. Flat disc, never blocks walking.
+	# Batch 78 registers the same ring (wider rad for log
+	# pillars) at sign posts, arch / priority-entrance logs.
+	var spots: Array = c2_post_base_spots if to_c2 else prop_base_spots
+	for s in spots:
+		if (s[0] as Vector3).distance_squared_to(pp) < 0.0025:
+			return
+	var rot := fmod(pp.x * 12.9898 + pp.z * 78.233, TAU)
+	spots.append([pp, Vector3(rad, 0.22, rad), rot, 4])
+
+func _build_c2_post_bases() -> void:
+	# batch 77: coaster-2 queue/fastpass post rings as one
+	# MultiMesh inside c2_root (+1 visible, merged/Web
+	# safe), same shared prop-base material drive.
+	if c2_post_base_spots.is_empty():
+		return
+	var r := RandomNumberGenerator.new()
+	r.seed = 20261277
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = _tree_base_mesh()
+	mm.instance_count = c2_post_base_spots.size()
+	for i in c2_post_base_spots.size():
+		var pos: Vector3 = c2_post_base_spots[i][0]
+		var lp: Vector3 = pos - C2_OFFSET
+		var gy := 0.010
+		if absf(lp.x) < 48.0 and lp.z > 19.5 and lp.z < 26.9:
+			gy = 0.064
+		elif absf(lp.x) < 20.0 and lp.z > -26.0 and lp.z < 19.5:
+			gy = 0.052
+		var basis := Basis(Vector3.UP,
+				float(c2_post_base_spots[i][2])) \
+				.scaled(c2_post_base_spots[i][1])
+		mm.set_instance_transform(i, Transform3D(basis,
+				Vector3(pos.x, gy, pos.z)))
+		var tv := r.randf_range(0.88, 1.10)
+		mm.set_instance_color(i, Color(tv * r.randf_range(0.95, 1.04),
+				tv, tv * r.randf_range(0.92, 1.0),
+				float(c2_post_base_spots[i][3]) + r.randf() * 0.9))
+	var node := MultiMeshInstance3D.new()
+	node.name = "C2PostBases"
+	node.multimesh = mm
+	node.material_override = _prop_base_material()
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.custom_aabb = AABB(Vector3(-20, -1, -5) + C2_OFFSET,
+			Vector3(45, 4, 35))
+	c2_root.add_child(node)
+	print("[c2-post-bases] rings=", c2_post_base_spots.size())
+
 func _build_kenney_nature() -> void:
 	# Kenney CC0 nature/props (see THIRD_PARTY.md). PC: full density,
 	# Android/Web: reduced + static-merged by _merge_scene_static.
@@ -3581,8 +12729,62 @@ func _build_kenney_nature() -> void:
 		if is_tree:
 			_oss_tree(pos, r.randf_range(0.7, 1.15), r)
 		else:
-			_kenney_instance("res://assets/kenney/" + pick + ".glb", root, pos,
-					r.randf_range(1.4, 2.6), r.randf() * TAU, true)
+			var kscl := r.randf_range(1.4, 2.6)
+			var krot := r.randf() * TAU
+			var kinst := _kenney_instance("res://assets/kenney/" + pick + ".glb", root, pos,
+					kscl, krot, true)
+			if pick.contains("flower"):
+				_kenney_flower_apply(kinst)
+			elif pick.contains("bush"):
+				if kinst != null:
+					# batch 83: mode-5 mulch ring sized from
+					# the model's own footprint (half
+					# extents, m); merged builds keep the
+					# bushes, and the ring rides the shared
+					# prop-base MultiMesh (+0 visible)
+					var bhalf := Vector2(0.198, 0.198)
+					if pick.contains("bushDetailed"):
+						bhalf = Vector2(0.301, 0.301)
+					elif pick.contains("bushLarge"):
+						bhalf = Vector2(0.187, 0.168)
+					_add_bush_base(pos, Vector3(
+							bhalf.x * kscl * 1.15 + 0.26, 0.28,
+							bhalf.y * kscl * 1.15 + 0.26), krot)
+			elif pick.contains("mushroom"):
+				_kenney_mushroom_apply(kinst)
+			elif pick.contains("rock"):
+				_kenney_rock_apply(kinst)
+				if kinst != null:
+					# batch 82: mode-3 foot ring sized from the
+					# model's own footprint (half extents, m)
+					var half := Vector2(0.40, 0.45)
+					if pick.contains("rock_large"):
+						half = Vector2(0.393, 0.508)
+					elif pick.contains("rock_small"):
+						half = Vector2(0.181, 0.181)
+					elif pick.contains("rock-large"):
+						half = Vector2(0.835, 0.775)
+					elif pick.contains("rock-a"):
+						half = Vector2(0.278, 0.311)
+					elif pick.contains("rocks-large"):
+						half = Vector2(0.601, 0.674)
+					_add_rock_base(pos, Vector3(
+							half.x * kscl * 1.15 + 0.30, 0.28,
+							half.y * kscl * 1.15 + 0.30), krot)
+			elif pick.contains("stump") or pick.ends_with("/log"):
+				_kenney_deadwood_apply(kinst,
+						1 if pick.ends_with("/log") else 0)
+				if kinst != null:
+					# batch 84: mode-6 foot ring sized from the
+					# model's own footprint (half extents, m);
+					# the log's long axis is local z, so the
+					# ellipse follows its yaw
+					var dhalf := Vector2(0.161, 0.186)
+					if pick.ends_with("/log"):
+						dhalf = Vector2(0.117, 0.355)
+					_add_deadwood_base(pos, Vector3(
+							dhalf.x * kscl * 1.15 + 0.28, 0.28,
+							dhalf.y * kscl * 1.15 + 0.28), krot)
 		placed += 1
 	# station dressing: benches, barrels, lanterns, stone pillars (clear of paths)
 	var dress := [
@@ -3601,32 +12803,58 @@ func _build_kenney_nature() -> void:
 		["survival-kit/signpost", Vector3(17.8, 0, 12.5), 1.8, -0.5],
 	]
 	for d in dress:
-		_kenney_instance("res://assets/kenney/" + d[0] + ".glb", root, d[1], d[2], d[3])
+		var dress_inst := _kenney_instance(
+			"res://assets/kenney/" + d[0] + ".glb", root, d[1], d[2], d[3])
+		if String(d[0]).contains("banner"):
+			_banner_cloth_apply(dress_inst)
+		elif String(d[0]).contains("barrel"):
+			_kenney_drum_apply(dress_inst)
+		if String(d[0]).contains("bench"):
+			prop_base_spots.append([d[1], Vector3(1.45, 0.28, 0.68),
+					float(d[3]), 1])
+		elif String(d[0]).contains("pillar"):
+			prop_base_spots.append([d[1], Vector3(1.10, 0.30, 1.10),
+					float(d[3]), 3])
+		elif String(d[0]).contains("barrel"):
+			# compacted dirt ring (mode 2, batch 81); the
+			# survival barrel is r=0.21m at dress scale 1.8
+			prop_base_spots.append([d[1], Vector3(0.46, 0.30, 0.46),
+					0.0, 2])
 	print("[kenney] nature placed=", placed, " density=", density)
 
 func _building(pos: Vector3, w: float, h: float, d: float) -> void:
 	var keys := ["facade1", "facade2", "facade3", "brick"]
-	var base: StandardMaterial3D = MATS[keys[rng.randi_range(0, 3)]]
-	var m := base.duplicate() as StandardMaterial3D
-	if keys.has("brick") and base == MATS["brick"]:
-		m.uv1_scale = Vector3(maxf(1.0, w / 3.5), maxf(1.0, h / 3.5), 1)
-	else:
-		m.uv1_scale = Vector3(maxf(1.0, w / 17.0), maxf(1.0, h / 17.0), 1)
+	var base: Material = MATS[keys[rng.randi_range(0, 3)]]
+	# facade shader materials are shared as-is (world-metre window
+	# grid); only the procedural/brick materials need a scaled copy
+	var m: Material = base
+	if base is StandardMaterial3D:
+		var sm := base.duplicate() as StandardMaterial3D
+		if base == MATS["brick"]:
+			sm.uv1_scale = Vector3(maxf(1.0, w / 3.5), maxf(1.0, h / 3.5), 1)
+		else:
+			sm.uv1_scale = Vector3(maxf(1.0, w / 17.0), maxf(1.0, h / 17.0), 1)
+		m = sm
+	# background skyline: no shadow casting (commit 507f872) --
+	# the towers sit outside the playable shadow range anyway
 	boxm(self, pos + Vector3(0, h * 0.5, 0), Vector3(w, h, d), m).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	boxm(self, pos + Vector3(0, h + 0.25, 0), Vector3(w + 0.5, 0.5, d + 0.5), MATS["concrete_dark"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	boxm(self, pos + Vector3(0, h + 0.25, 0), Vector3(w + 0.5, 0.5, d + 0.5), MATS["roof_membrane"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if rng.randf() < 0.45:
 		boxm(self, pos + Vector3(rng.randf_range(-w * 0.25, w * 0.25), h + 1.1, rng.randf_range(-d * 0.25, d * 0.25)),
-			Vector3(2.2, 1.4, 2.2), MATS["concrete"])
+			Vector3(2.2, 1.4, 2.2), MATS["roof_penthouse"])
 	if rng.randf() < 0.3:
-		cylm(self, pos + Vector3(rng.randf_range(-w * 0.3, w * 0.3), h + 2.4, 0), 0.05, 0.09, 4.0, MATS["steel_dark"])
+		var ax := rng.randf_range(-w * 0.3, w * 0.3)
+		cylm(self, pos + Vector3(ax, h + 2.4, 0), 0.05, 0.09, 4.0, MATS["roof_antenna"])
+		spherem(self, pos + Vector3(ax, h + 4.45, 0), 0.15, MATS["roof_beacon"])
 
 func _build_ferris() -> void:
 	var base := Vector3(-58, 0, -64)
 	var hub := base + Vector3(0, 17, 0)
-	beam(self, base + Vector3(-6, 0, 0), hub, 0.35, MATS["steel"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	beam(self, base + Vector3(6, 0, 0), hub, 0.35, MATS["steel"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	beam(self, base + Vector3(0, 0, -5), hub, 0.28, MATS["steel_dark"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	beam(self, base + Vector3(0, 0, 5), hub, 0.28, MATS["steel_dark"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# support legs cast no shadow (commit 507f872)
+	beam(self, base + Vector3(-6, 0, 0), hub, 0.35, MATS["ferris_support"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam(self, base + Vector3(6, 0, 0), hub, 0.35, MATS["ferris_support"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam(self, base + Vector3(0, 0, -5), hub, 0.28, MATS["ferris_support"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam(self, base + Vector3(0, 0, 5), hub, 0.28, MATS["ferris_support"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	ferris_wheel = Node3D.new()
 	ferris_wheel.position = hub
 	add_child(ferris_wheel)
@@ -3636,7 +12864,7 @@ func _build_ferris() -> void:
 	tm.outer_radius = 14.95
 	tm.rings = 48
 	tm.ring_segments = 10
-	tm.material = MATS["white_paint"]
+	tm.material = MATS["ferris_rim"]
 	rim.mesh = tm
 	rim.rotation.x = PI / 2
 	ferris_wheel.add_child(rim)
@@ -3650,29 +12878,31 @@ func _build_ferris() -> void:
 	for i in 12:
 		var a := TAU * float(i) / 12.0
 		var p := Vector3(cos(a) * 14.75, sin(a) * 14.75, 0)
-		beam(ferris_wheel, Vector3(0, 0, -1.4), p + Vector3(0, 0, -1.4), 0.07, MATS["steel"])
-		beam(ferris_wheel, Vector3(0, 0, 1.4), p + Vector3(0, 0, 1.4), 0.07, MATS["steel"])
+		beam(ferris_wheel, Vector3(0, 0, -1.4), p + Vector3(0, 0, -1.4), 0.07, MATS["ferris_frame"])
+		beam(ferris_wheel, Vector3(0, 0, 1.4), p + Vector3(0, 0, 1.4), 0.07, MATS["ferris_frame"])
 		var cab := Node3D.new()
 		cab.position = p + Vector3(0, -1.5, 0)
 		ferris_wheel.add_child(cab)
-		boxm(cab, Vector3(0, 0.55, 0), Vector3(0.12, 1.1, 0.12), MATS["steel_dark"])
-		boxm(cab, Vector3(0, -0.35, 0), Vector3(1.9, 1.5, 1.7), _pmat(cabin_cols[i % 4], 0.45, 0.15))
-		boxm(cab, Vector3(0, 0.05, 0), Vector3(1.94, 0.55, 1.74), MATS["glass"])
-		boxm(cab, Vector3(0, 0.48, 0), Vector3(2.1, 0.14, 1.9), MATS["white_paint"])
+		boxm(cab, Vector3(0, 0.55, 0), Vector3(0.12, 1.1, 0.12), MATS["ferris_frame"])
+		boxm(cab, Vector3(0, -0.35, 0), Vector3(1.9, 1.5, 1.7),
+				_haze_opt_in(_paint_mat(cabin_cols[i % 4] * 1.25)))
+		boxm(cab, Vector3(0, 0.05, 0), Vector3(1.94, 0.55, 1.74), MATS["ferris_glass"])
+		boxm(cab, Vector3(0, 0.48, 0), Vector3(2.1, 0.14, 1.9), MATS["ferris_roof"])
 
 	_merge_subtree(ferris_wheel)
 
 func _fence_run(p1: Vector3, p2: Vector3) -> void:
-	# park-style timber fence: posts + two rails (thin parts cast no
-	# shadow: they only cost shadow-map draws)
+	# park-style timber fence: posts + two rails; the thin rails
+	# and posts cast no shadow (commit 507f872)
 	beam(self, p1 + Vector3(0, 1.05, 0), p2 + Vector3(0, 1.05, 0), 0.05, MATS["bark_rail"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	beam(self, p1 + Vector3(0, 0.55, 0), p2 + Vector3(0, 0.55, 0), 0.04, MATS["bark_rail"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var len := p1.distance_to(p2)
 	var n := int(len / 2.6)
 	for i in n + 1:
 		var pp := p1.lerp(p2, float(i) / maxf(1.0, float(n)))
-		cylm(self, pp + Vector3(0, 0.58, 0), 0.06, 0.07, 1.16, MATS["bark_post"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		spherem(self, pp + Vector3(0, 1.18, 0), 0.075, MATS["bark_post"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		cylm(self, pp + Vector3(0, 0.58, 0), 0.06, 0.07, 1.16, MATS["bark_post_snow"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		spherem(self, pp + Vector3(0, 1.18, 0), 0.075, MATS["bark_post_snow"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_add_post_base(pp, false)
 
 func _build_fence() -> void:
 	# fence encloses the level station throats (east x=24, west x=-23.5)
@@ -3748,6 +12978,7 @@ func _oss_tree(pos: Vector3, scale_v: float, r: RandomNumberGenerator) -> void:
 	inst.rotation.y = r.randf() * TAU
 	add_child(inst)
 	_override_tree_foliage(inst)
+	tree_base_spots.append([pos, 0.45 + 0.75 * scale_v])
 
 func _override_tree_foliage(n: Node) -> void:
 	# Quaternius canopies ship flat single-colour leaf cards; swap them
@@ -3837,6 +13068,8 @@ func _detail_mesh(kind: String) -> Mesh:
 			cm.height = 1.0
 			cm.radial_segments = 12
 			mesh = cm
+		"frond":
+			mesh = _palm_frond_mesh()
 		"cone":
 			var km := CylinderMesh.new()
 			km.top_radius = 0.03
@@ -3885,28 +13118,44 @@ func _detail_tree(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
 
 func _detail_palm(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
 	_contact_shadow(pos, 1.25 * sc)
+	tree_base_spots.append([pos, 0.55 + 0.45 * sc])
 	var top := pos + Vector3(r.randf_range(-0.45, 0.45) * sc, 4.35 * sc,
 		r.randf_range(-0.35, 0.35) * sc)
 	var dir := top - pos
 	var trunk := _detail_part("cyl", (pos + top) * 0.5,
 		Vector3(0.30 * sc, dir.length(), 0.30 * sc), MATS["bark"])
 	trunk.basis = Basis(Quaternion(Vector3.UP, dir.normalized())) * Basis.from_scale(trunk.scale)
+	# feather fronds: drooping lower tier (rng jitter as before, so
+	# later placement is unchanged) + deterministic upright tier
 	for i in 9:
 		var a := TAU * float(i) / 9.0 + r.randf_range(-0.16, 0.16)
-		var mid := top + Vector3(cos(a) * 1.25 * sc, 0.58 * sc, sin(a) * 1.25 * sc)
-		var tip := top + Vector3(cos(a) * 2.45 * sc, -0.62 * sc, sin(a) * 2.45 * sc)
-		_detail_part("sphere", mid.lerp(tip, 0.42),
-			Vector3(2.15 * sc, 0.20 * sc, 0.58 * sc), MATS["foliage_palm"],
-			Vector3(0.16, -a, 0.10))
-		_detail_part("sphere", mid.lerp(tip, 0.84),
-			Vector3(1.55 * sc, 0.16 * sc, 0.46 * sc), MATS["foliage_palm"],
-			Vector3(0.34, -a, 0.16))
+		var fl := 2.85 * sc * (0.92 + 0.08 * sin(float(i) * 3.7))
+		_detail_part("frond", top, Vector3(fl, fl, 1.35 * sc),
+			MATS["foliage_palm"],
+			Vector3(0.18 * sin(float(i) * 1.9), -a,
+				0.10 + 0.08 * sin(float(i) * 2.3)))
+	for i in 6:
+		var a2 := TAU * (float(i) + 0.5) / 6.0 + 0.21
+		var fl2 := 2.20 * sc * (0.94 + 0.06 * sin(float(i) * 2.9))
+		_detail_part("frond", top + Vector3(0, 0.14 * sc, 0),
+			Vector3(fl2, fl2, 1.08 * sc), MATS["foliage_palm"],
+			Vector3(0.15 * sin(float(i) * 2.1), -a2,
+				0.52 + 0.08 * sin(float(i) * 1.7)))
 	for i in 3:
 		_detail_part("sphere", top + Vector3(r.randf_range(-0.24, 0.24), -0.24,
 			r.randf_range(-0.24, 0.24)), Vector3.ONE * 0.30 * sc, MATS["wood_dark"])
 
 func _detail_bush(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
 	_contact_shadow(pos, 0.85 * sc)
+	if pos.y < 0.5:
+		# batch 83: mode-5 mulch ring matched to the canopy
+		# (PC detail only, so merged builds get no orphan
+		# ring; platform planter bushes sit on the deck and
+		# are excluded). Yaw hashes from position: no extra
+		# rng draws, so the scatter sequence never shifts.
+		_add_bush_base(pos, Vector3(1.02 * sc + 0.22, 0.30,
+				0.95 * sc + 0.22),
+			fmod(pos.x * 12.9898 + pos.z * 78.233, TAU))
 	var keys := ["foliage1", "foliage2", "foliage3", "foliage3"]
 	for i in r.randi_range(3, 5):
 		var rad := r.randf_range(0.42, 0.78) * sc
@@ -3918,11 +13167,19 @@ func _detail_bush(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
 
 func _detail_rock(r: RandomNumberGenerator, pos: Vector3, sc: float) -> void:
 	_contact_shadow(pos, 0.8 * sc)
+	# draws captured in the original order, so the scatter
+	# sequence (and every later placement) is unchanged
+	var size := Vector3(sc * r.randf_range(1.7, 2.5),
+			sc * r.randf_range(0.9, 1.3),
+			sc * r.randf_range(1.5, 2.2))
+	var rot := Vector3(r.randf_range(-0.12, 0.12), r.randf() * TAU,
+			r.randf_range(-0.12, 0.12))
+	# batch 82: mode-3 foot ring matched to footprint + yaw
+	# (PC detail only, so merged builds get no orphan ring)
+	_add_rock_base(pos, Vector3(size.x * 0.59 + 0.30, 0.28,
+			size.z * 0.59 + 0.30), rot.y)
 	_detail_part("sphere", pos + Vector3(0, sc * 0.34, 0),
-		Vector3(sc * r.randf_range(1.7, 2.5), sc * r.randf_range(0.9, 1.3),
-			sc * r.randf_range(1.5, 2.2)), MATS["stone_dark"],
-		Vector3(r.randf_range(-0.12, 0.12), r.randf() * TAU, r.randf_range(-0.12, 0.12)),
-		true, 120.0)
+		size, MATS["rock"], rot, true, 120.0)
 	_detail_part("sphere", pos + Vector3(sc * 0.32, sc * 0.72, sc * 0.18),
 		Vector3(sc * 1.05, sc * 0.42, sc * 0.9), MATS["moss"],
 		Vector3.ZERO, false, 90.0)
@@ -3940,13 +13197,26 @@ func _detail_flower(r: RandomNumberGenerator, pos: Vector3) -> void:
 	var cols := [Color(0.72, 0.34, 0.32), Color(0.84, 0.66, 0.30),
 		Color(0.84, 0.80, 0.72), Color(0.66, 0.42, 0.58), Color(0.78, 0.48, 0.28)]
 	var h := r.randf_range(0.30, 0.52)
+	# deterministic per-flower variation (no extra rng draws, so the
+	# shared scatter sequence never shifts)
+	var hash_v := absi(int(pos.x * 73.0 + pos.z * 149.0))
 	_detail_part("box", pos + Vector3(0, h * 0.5, 0), Vector3(0.035, h, 0.035),
 		MATS["foliage3"], Vector3.ZERO, false, 52.0)
+	var leaf_a := float(hash_v % 628) / 100.0
+	_detail_part("sphere", pos + Vector3(cos(leaf_a) * 0.09, h * 0.45,
+		sin(leaf_a) * 0.09), Vector3(0.20, 0.045, 0.10),
+		MATS["foliage2"], Vector3(0.35, -leaf_a, 0.0), false, 52.0)
+	var head := 0.19 + float(hash_v % 5) * 0.012
 	_detail_part("sphere", pos + Vector3(0, h + 0.06, 0),
-		Vector3(0.20, 0.15, 0.20), _pmat(cols[r.randi_range(0, 4)], 0.9),
-		Vector3.ZERO, false, 52.0)
+		Vector3(head, head * 0.62, head),
+		_flower_mat(cols[r.randi_range(0, 4)], hash_v % 3),
+		Vector3(0, leaf_a, 0), false, 52.0)
 
 func _detail_hedge(r: RandomNumberGenerator, pos: Vector3, length: float, rot_y: float) -> void:
+	# mulch band under the hedge box (batch 73; PC detail only,
+	# matching the hedge itself, so merged builds get no orphan band)
+	prop_base_spots.append([pos, Vector3(length * 0.5 + 0.28, 0.55, 0.94),
+			rot_y, 0])
 	var root := Node3D.new()
 	root.position = pos
 	root.rotation.y = rot_y
@@ -3970,29 +13240,47 @@ func _detail_building(r: RandomNumberGenerator, pos: Vector3, w: float,
 		h: float, d: float, rot_y: float) -> void:
 	_contact_shadow(pos, maxf(w, d) * 0.62, 0.85)
 	var keys := ["facade1", "facade2", "facade3", "brick"]
-	var base: StandardMaterial3D = MATS[keys[r.randi_range(0, 3)]]
-	var m := base.duplicate() as StandardMaterial3D
-	m.uv1_scale = Vector3(maxf(1.4, w / 6.5), maxf(1.4, h / 6.5), 1)
-	m.albedo_color = Color(0.82, 0.82, 0.80)
+	var base: Material = MATS[keys[r.randi_range(0, 3)]]
+	# facade shader materials are shared as-is (world-metre window
+	# grid); only the procedural/brick materials need a scaled copy
+	var m: Material = base
+	if base is StandardMaterial3D:
+		var sm := base.duplicate() as StandardMaterial3D
+		sm.uv1_scale = Vector3(maxf(1.4, w / 6.5), maxf(1.4, h / 6.5), 1)
+		sm.albedo_color = Color(0.82, 0.82, 0.80)
+		m = sm
 	_detail_part("box", pos + Vector3(0, h * 0.5, 0), Vector3(w, h, d), m,
 		Vector3(0, rot_y, 0))
 	_detail_part("box", pos + Vector3(0, h + 0.28, 0),
-		Vector3(w + 0.55, 0.55, d + 0.55), MATS["concrete_dark"], Vector3(0, rot_y, 0))
-	# roof clutter: the small boxes/tanks that sell a skyline from above
+		Vector3(w + 0.55, 0.55, d + 0.55), MATS["roof_membrane"], Vector3(0, rot_y, 0))
+	# roof clutter: the small boxes/tanks that sell a skyline from
+	# above. Material picks hash from position (no extra rng draws,
+	# so every later placement stays put): chipped painted-metal /
+	# rusted tanks, grey-beige HVAC boxes and concrete penthouses
+	# on the dark membrane roof.
+	var tank_mats: Array = [MATS["roof_tank1"], MATS["roof_tank2"],
+		MATS["roof_tank3"], MATS["roof_tank1"]]
+	var box_mats: Array = [MATS["roof_hvac1"], MATS["roof_hvac2"],
+		MATS["roof_penthouse"], MATS["roof_box"], MATS["roof_hvac1"]]
 	for i in r.randi_range(2, 5):
 		var off := Vector3(r.randf_range(-w * 0.32, w * 0.32), 0,
 			r.randf_range(-d * 0.32, d * 0.32)).rotated(Vector3.UP, rot_y)
+		var hv := absi(int((pos.x + off.x) * 37.0
+			+ (pos.z + off.z) * 91.0 + float(i) * 17.0))
 		if r.randf() < 0.35:
 			_detail_part("cyl", pos + off + Vector3(0, h + 1.05, 0),
-				Vector3(1.5, 1.5, 1.5), MATS["concrete"], Vector3.ZERO, true, 190.0)
+				Vector3(1.5, 1.5, 1.5), tank_mats[hv % tank_mats.size()],
+				Vector3.ZERO, true, 190.0)
 		else:
 			_detail_part("box", pos + off + Vector3(0, h + 0.95, 0),
 				Vector3(r.randf_range(1.2, 2.6), r.randf_range(0.8, 1.7),
-					r.randf_range(1.2, 2.4)), MATS["concrete"],
+					r.randf_range(1.2, 2.4)), box_mats[hv % box_mats.size()],
 				Vector3(0, rot_y, 0), true, 190.0)
 	if r.randf() < 0.55:
 		_detail_part("cyl", pos + Vector3(0, h + 2.6, 0), Vector3(0.12, 4.4, 0.12),
-			MATS["steel_dark"], Vector3.ZERO, false, 210.0)
+			MATS["roof_antenna"], Vector3.ZERO, false, 210.0)
+		_detail_part("sphere", pos + Vector3(0, h + 4.85, 0),
+			Vector3.ONE * 0.30, MATS["roof_beacon"], Vector3.ZERO, false, 230.0)
 
 func _detail_clear(pos: Vector3, track_margin := 3.4, allow_c2_interior := false) -> bool:
 	# keep planting/props out of operations: station, queue, shop, exit
@@ -4187,16 +13475,28 @@ func _build_pc_detail() -> void:
 		_contact_shadow(pos, 0.75)
 		if r.randf() < 0.5:
 			var sc := r.randf_range(0.5, 0.8)
+			var rot_y := r.randf() * TAU
+			# batch 80: damp soil / moss / gravel ring (mode 3)
+			# under the crate, like the fixed plinths (74), in
+			# the shared prop-base MultiMesh (+0 visible; PC
+			# detail only, so merged builds get no orphan ring)
+			prop_base_spots.append([pos,
+					Vector3(sc * 0.5 + 0.30, 0.26, sc * 0.5 + 0.30),
+					rot_y, 3])
 			_detail_part("box", pos + Vector3(0, sc * 0.5, 0),
-				Vector3.ONE * sc, MATS["wood"],
-				Vector3(0, r.randf() * TAU, 0), true, 100.0)
+				Vector3.ONE * sc, _prop_mat(0),
+				Vector3(0, rot_y, 0), true, 100.0)
 			if r.randf() < 0.45:
 				_detail_part("box", pos + Vector3(0.08, sc + sc * 0.36, -0.05),
-					Vector3.ONE * sc * 0.72, MATS["wood_dark"],
+					Vector3.ONE * sc * 0.72, _prop_mat(0),
 					Vector3(0, r.randf() * TAU, 0), true, 100.0)
 		else:
+			# batch 80: compacted dirt ring (mode 2) under the
+			# barrel, like the lantern-post feet (73)
+			prop_base_spots.append([pos,
+					Vector3(0.58, 0.30, 0.58), 0.0, 2])
 			_detail_part("cyl", pos + Vector3(0, 0.42, 0),
-				Vector3(0.66, 0.84, 0.66), MATS["wood"], Vector3.ZERO, true, 100.0)
+				Vector3(0.66, 0.84, 0.66), _prop_mat(1), Vector3.ZERO, true, 100.0)
 			_detail_part("cyl", pos + Vector3(0, 0.68, 0),
 				Vector3(0.69, 0.06, 0.69), MATS["steel_dark"], Vector3.ZERO, false, 100.0)
 
@@ -4228,16 +13528,16 @@ func _fence_segment(x1: float, x2: float, z: float = GATE_Z, parent: Node = null
 	# fixed platform fence between air gates: rails + vertical bars + end posts
 	var w := x2 - x1
 	var cx := (x1 + x2) * 0.5
-	boxm(par, Vector3(cx, PLATFORM_Y + 1.08, z), Vector3(w, 0.09, 0.08), MATS["wood_dark"])
-	boxm(par, Vector3(cx, PLATFORM_Y + 0.14, z), Vector3(w, 0.07, 0.06), MATS["wood_dark"])
+	boxm(par, Vector3(cx, PLATFORM_Y + 1.08, z), Vector3(w, 0.09, 0.08), MATS["wood_rail"])
+	boxm(par, Vector3(cx, PLATFORM_Y + 0.14, z), Vector3(w, 0.07, 0.06), MATS["wood_rail"])
 	boxm(par, Vector3(cx, PLATFORM_Y + 0.61, z), Vector3(w, 0.05, 0.05), MATS["bamboo"])
 	var n := int(w / 0.24)
 	for i in n + 1:
 		var bx := x1 + 0.06 + (w - 0.12) * float(i) / maxf(1.0, float(n))
 		cylm(par, Vector3(bx, PLATFORM_Y + 0.61, z), 0.028, 0.028, 0.94, MATS["bamboo"], Vector3.ZERO, 8)
 	for px in [x1 + 0.05, x2 - 0.05]:
-		cylm(par, Vector3(px, PLATFORM_Y + 0.58, z), 0.06, 0.07, 1.16, MATS["bark_post"])
-		spherem(par, Vector3(px, PLATFORM_Y + 1.18, z), 0.07, MATS["bark_post"])
+		cylm(par, Vector3(px, PLATFORM_Y + 0.58, z), 0.06, 0.07, 1.16, MATS["bark_post_snow"])
+		spherem(par, Vector3(px, PLATFORM_Y + 1.18, z), 0.07, MATS["bark_post_snow"])
 
 func _gate_leaf(hinge_x: float, dir_sign: float, z: float = GATE_Z, side: float = 1.0, parent: Node = null) -> void:
 	# one swinging air-gate leaf; dir_sign +1 extends toward +x from the hinge
@@ -4247,8 +13547,8 @@ func _gate_leaf(hinge_x: float, dir_sign: float, z: float = GATE_Z, side: float 
 	var lw := GATE_HALF - 0.03
 	var mid := dir_sign * lw * 0.5
 	# frame: orange top rail, steel bottom/mid rails, outer stile
-	boxm(pivot, Vector3(mid, 1.08, 0), Vector3(lw, 0.10, 0.08), MATS["wood"])
-	boxm(pivot, Vector3(mid, 0.14, 0), Vector3(lw, 0.07, 0.06), MATS["wood_dark"])
+	boxm(pivot, Vector3(mid, 1.08, 0), Vector3(lw, 0.10, 0.08), MATS["wood_bench"])
+	boxm(pivot, Vector3(mid, 0.14, 0), Vector3(lw, 0.07, 0.06), MATS["wood_rail"])
 	boxm(pivot, Vector3(mid, 0.61, 0), Vector3(lw, 0.05, 0.045), MATS["bamboo"])
 	boxm(pivot, Vector3(dir_sign * (lw - 0.03), 0.61, 0), Vector3(0.06, 1.0, 0.06), MATS["wood_dark"])
 	boxm(pivot, Vector3(dir_sign * 0.04, 0.61, 0), Vector3(0.06, 1.0, 0.06), MATS["wood_dark"])
@@ -4287,8 +13587,8 @@ func _build_air_gates(side: float = 1.0) -> void:
 		for ci in car_ids:
 			var cx: float = CAR_OFFSETS[ci]
 			for px in [cx - GATE_HALF, cx + GATE_HALF]:
-				cylm(root, Vector3(px, PLATFORM_Y + 0.62, z), 0.07, 0.08, 1.24, MATS["bark_post"])
-				spherem(root, Vector3(px, PLATFORM_Y + 1.27, z), 0.08, MATS["bark_post"])
+				cylm(root, Vector3(px, PLATFORM_Y + 0.62, z), 0.07, 0.08, 1.24, MATS["bark_post_snow"])
+				spherem(root, Vector3(px, PLATFORM_Y + 1.27, z), 0.08, MATS["bark_post_snow"])
 				cylm(root, Vector3(px, PLATFORM_Y + 0.03, z), 0.17, 0.19, 0.06, MATS["stone_dark"])
 			_gate_leaf(cx - GATE_HALF, 1.0, z, side, root)
 			_gate_leaf(cx + GATE_HALF, -1.0, z, side, root)
@@ -4308,33 +13608,51 @@ func _build_air_gates(side: float = 1.0) -> void:
 
 # ---------- themed set dressing ----------
 func _crate(pos: Vector3, sc := 0.62, rot_y := 0.0) -> void:
+	# damp soil / moss / gravel ring at the foot (batch 81);
+	# ground-level fixed crates only -- stacked and platform
+	# crates sit on wood/deck, not soil
+	if absf(pos.y) < 0.01:
+		prop_base_spots.append([pos,
+				Vector3(sc * 0.5 + 0.30, 0.26, sc * 0.5 + 0.30),
+				rot_y, 3])
 	var root := Node3D.new()
 	root.position = pos
 	root.rotation.y = rot_y
 	add_child(root)
-	boxm(root, Vector3(0, sc * 0.5, 0), Vector3(sc, sc, sc), MATS["wood"])
+	boxm(root, Vector3(0, sc * 0.5, 0), Vector3(sc, sc, sc), _prop_mat(0))
 	for e in [-0.5, 0.5]:
-		boxm(root, Vector3(e * sc, sc * 0.5, sc * 0.51), Vector3(0.09, sc, 0.03), MATS["wood_dark"])
-		boxm(root, Vector3(0, sc * 0.5 + e * sc * 0.92, sc * 0.51), Vector3(sc, 0.09, 0.03), MATS["wood_dark"])
-		boxm(root, Vector3(e * sc, sc * 0.5, -sc * 0.51), Vector3(0.09, sc, 0.03), MATS["wood_dark"])
+		boxm(root, Vector3(e * sc, sc * 0.5, sc * 0.51), Vector3(0.09, sc, 0.03), MATS["wood_bench"])
+		boxm(root, Vector3(0, sc * 0.5 + e * sc * 0.92, sc * 0.51), Vector3(sc, 0.09, 0.03), MATS["wood_bench"])
+		boxm(root, Vector3(e * sc, sc * 0.5, -sc * 0.51), Vector3(0.09, sc, 0.03), MATS["wood_bench"])
 
 func _barrel(pos: Vector3) -> void:
-	cylm(self, pos + Vector3(0, 0.42, 0), 0.30, 0.34, 0.84, MATS["wood"], Vector3.ZERO, 16)
+	# compacted dirt ring at the foot (batch 81);
+	# ground-level fixed barrels only, like _crate
+	if absf(pos.y) < 0.01:
+		prop_base_spots.append([pos, Vector3(0.58, 0.30, 0.58), 0.0, 2])
+	cylm(self, pos + Vector3(0, 0.42, 0), 0.30, 0.34, 0.84, _prop_mat(1), Vector3.ZERO, 16)
 	for hy in [0.16, 0.68]:
 		cylm(self, pos + Vector3(0, hy, 0), 0.345, 0.345, 0.06, MATS["steel_dark"], Vector3.ZERO, 16)
 
 func _lantern_post(pos: Vector3, h := 2.5, parent: Node = null) -> void:
+	# compacted dirt ring at the post foot (batch 73); fixed
+	# ground-level posts only -- platform and decor/c2-rebuilt
+	# posts (parent set) are excluded
+	if parent == null and absf(pos.y) < 0.01:
+		prop_base_spots.append([pos, Vector3(0.50, 0.40, 0.50), 0.0, 2])
 	var par: Node = parent if parent else self
+	# wood_cap caps: winter snow rests on the lantern roof
+	# (batch 50), summer look unchanged
+	var cap_mat: Material = MATS.get("wood_cap", MATS["wood_dark"])
 	cylm(par, pos + Vector3(0, h * 0.5, 0), 0.05, 0.07, h, MATS["bark_post"])
-	boxm(par, pos + Vector3(0, h + 0.16, 0), Vector3(0.34, 0.07, 0.34), MATS["wood_dark"])
-	var glow := _pmat(Color(1.0, 0.82, 0.52), 0.4)
-	glow.emission_enabled = true
-	glow.emission = Color(1.0, 0.76, 0.42)
-	glow.emission_energy_multiplier = 1.2
-	boxm(par, pos + Vector3(0, h - 0.05, 0), Vector3(0.24, 0.34, 0.24), glow)
-	boxm(par, pos + Vector3(0, h - 0.25, 0), Vector3(0.30, 0.05, 0.30), MATS["wood_dark"])
+	boxm(par, pos + Vector3(0, h + 0.16, 0), Vector3(0.34, 0.07, 0.34), cap_mat)
+	boxm(par, pos + Vector3(0, h - 0.05, 0), Vector3(0.24, 0.34, 0.24),
+		MATS["lampshade"])
+	boxm(par, pos + Vector3(0, h - 0.25, 0), Vector3(0.30, 0.05, 0.30), cap_mat)
 
 func _stone_tablet(pos: Vector3, rot_y := 0.0) -> void:
+	# damp soil / moss ring at the foot (batch 74)
+	prop_base_spots.append([pos, Vector3(0.85, 0.26, 0.55), rot_y, 3])
 	var root := Node3D.new()
 	root.position = pos
 	root.rotation.y = rot_y
@@ -4347,6 +13665,11 @@ func _stone_tablet(pos: Vector3, rot_y := 0.0) -> void:
 	spherem(root, Vector3(0.30, 1.02, 0.08), 0.16, MATS["moss"], Vector3(1.1, 0.55, 0.7))
 
 func _statue(pos: Vector3, rot_y: float, sc := 1.0, parent: Node = null) -> void:
+	# damp soil / moss ring around the plinth (batch 74); fixed
+	# statues only, not player decor or the stage-3 rebuild
+	if parent == null and absf(pos.y) < 0.01:
+		prop_base_spots.append([pos,
+				Vector3(1.20 * sc, 0.32, 1.20 * sc), rot_y, 3])
 	var root := Node3D.new()
 	root.position = pos
 	root.rotation.y = rot_y
@@ -4364,6 +13687,7 @@ func _statue(pos: Vector3, rot_y: float, sc := 1.0, parent: Node = null) -> void
 	spherem(root, Vector3(0.42 * sc, 2.28 * sc, 0.18 * sc), 0.26 * sc, MATS["moss"], Vector3(1.1, 0.5, 0.9))
 
 func _column(pos: Vector3, h: float, broken := false) -> void:
+	prop_base_spots.append([pos, Vector3(1.06, 0.32, 1.06), 0.0, 3])
 	boxm(self, pos + Vector3(0, 0.22, 0), Vector3(1.05, 0.44, 1.05), MATS["stone_dark"])
 	cylm(self, pos + Vector3(0, 0.44 + h * 0.5, 0), 0.40, 0.46, h, MATS["stone"], Vector3.ZERO, 16)
 	if broken:
@@ -4374,8 +13698,17 @@ func _column(pos: Vector3, h: float, broken := false) -> void:
 		boxm(self, pos + Vector3(0, 0.62 + h, 0), Vector3(1.05, 0.36, 1.05), MATS["stone_dark"])
 
 func _rock(pos: Vector3, sc: float) -> void:
-	spherem(self, pos + Vector3(0, sc * 0.38, 0), sc, MATS["stone_dark"],
-		Vector3(rng.randf_range(0.9, 1.35), rng.randf_range(0.55, 0.8), rng.randf_range(0.9, 1.2)))
+	# draws captured in the original order (placement-safe)
+	var squash := Vector3(rng.randf_range(0.9, 1.35),
+			rng.randf_range(0.55, 0.8), rng.randf_range(0.9, 1.2))
+	# batch 82: mode-3 foot ring matched to the ellipsoid
+	# footprint; ground-level fixed boulders only (shot-only
+	# samples sit on the promenade and draw their own ring)
+	if absf(pos.y) < 0.01:
+		_add_rock_base(pos, Vector3(sc * squash.x * 1.18 + 0.34,
+				0.28, sc * squash.z * 1.18 + 0.34), 0.0)
+	spherem(self, pos + Vector3(0, sc * 0.38, 0), sc, MATS["rock"],
+		squash)
 	spherem(self, pos + Vector3(sc * 0.35, sc * 0.72, sc * 0.2), sc * 0.45, MATS["moss"],
 		Vector3(1.15, 0.5, 1.0))
 
@@ -4389,32 +13722,40 @@ func _palm(pos: Vector3, sc: float) -> void:
 		if Vector2(pos.x - tp.x, pos.z - tp.z).length() < 3.5:
 			return
 	tree_positions.append(pos)
+	tree_base_spots.append([pos, 0.55 + 0.45 * sc])
 	var lean := rng.randf_range(-0.10, 0.10)
 	var top := pos + Vector3(lean * 4.2 * sc, 4.2 * sc, rng.randf_range(-0.4, 0.4))
 	beam(self, pos + Vector3(0, 0.1, 0), top, 0.15 * sc, MATS["bark"], 10)
+	# feather fronds: drooping lower tier (rng jitter as before, so
+	# later placement is unchanged) + deterministic upright tier;
+	# 13 parts replace the old 28 discs/beams (merged Web headroom)
 	for i in 7:
 		var a := TAU * float(i) / 7.0 + rng.randf_range(-0.2, 0.2)
-		var mid := top + Vector3(cos(a) * 1.15 * sc, 0.55 * sc, sin(a) * 1.15 * sc)
-		var tip := top + Vector3(cos(a) * 2.25 * sc, -0.55 * sc, sin(a) * 2.25 * sc)
-		beam(self, top, mid, 0.05 * sc, MATS["foliage_palm"], 6)
-		beam(self, mid, tip, 0.035 * sc, MATS["foliage_palm"], 6)
-		var frond := spherem(self, mid.lerp(tip, 0.45), 0.50 * sc, MATS["foliage_palm"], Vector3(1.85, 0.20, 0.52))
-		frond.rotation.y = -a
-		var frond2 := spherem(self, mid.lerp(tip, 0.82), 0.38 * sc, MATS["foliage_palm"], Vector3(1.6, 0.18, 0.45))
-		frond2.rotation.y = -a
+		_palm_frond(self, top, a,
+			2.75 * sc * (0.92 + 0.08 * sin(float(i) * 3.7)), 1.30 * sc,
+			0.10 + 0.08 * sin(float(i) * 2.3), 0.18 * sin(float(i) * 1.9))
+	for i in 6:
+		var a2 := TAU * (float(i) + 0.5) / 6.0 + 0.21
+		_palm_frond(self, top + Vector3(0, 0.12 * sc, 0), a2,
+			2.15 * sc * (0.94 + 0.06 * sin(float(i) * 2.9)), 1.05 * sc,
+			0.52 + 0.08 * sin(float(i) * 1.7), 0.15 * sin(float(i) * 2.1))
 	for i in 3:
 		spherem(self, top + Vector3(rng.randf_range(-0.25, 0.25), -0.22, rng.randf_range(-0.25, 0.25)),
 			0.15 * sc, MATS["wood_dark"])
 
 func _bench(pos: Vector3, rot_y: float, parent: Node = null) -> void:
+	# trampled dust/gravel patch under the legs (batch 73);
+	# fixed benches only, not player decor (parent set, at origin)
+	if parent == null and absf(pos.y) < 0.01:
+		prop_base_spots.append([pos, Vector3(1.62, 0.28, 0.70), rot_y, 1])
 	var root := Node3D.new()
 	root.position = pos
 	root.rotation.y = rot_y
 	(parent if parent else self).add_child(root)
 	for slat in 3:
-		boxm(root, Vector3(0, 0.46, -0.19 + slat * 0.19), Vector3(2.4, 0.05, 0.15), MATS["wood"])
+		boxm(root, Vector3(0, 0.46, -0.19 + slat * 0.19), Vector3(2.4, 0.05, 0.15), MATS["wood_bench"])
 	for slat in 2:
-		var back := boxm(root, Vector3(0, 0.78 + slat * 0.24, 0.30 + slat * 0.05), Vector3(2.4, 0.16, 0.05), MATS["wood"])
+		var back := boxm(root, Vector3(0, 0.78 + slat * 0.24, 0.30 + slat * 0.05), Vector3(2.4, 0.16, 0.05), MATS["wood_bench"])
 		back.rotation.x = -0.18
 	for lx in [-1.0, 1.0]:
 		boxm(root, Vector3(lx, 0.23, 0.0), Vector3(0.08, 0.46, 0.55), MATS["steel_dark"])
@@ -4427,21 +13768,39 @@ func _build_park() -> void:
 		_bench(Vector3(bx, 0, 25.6), PI)
 	for fx in [-22.0, 24.0]:
 		boxm(self, Vector3(fx, 0.16, 20.6), Vector3(6.0, 0.32, 1.4), MATS["stone_dark"])
-		boxm(self, Vector3(fx, 0.34, 20.6), Vector3(5.8, 0.08, 1.2), _pmat(Color(0.30, 0.22, 0.16), 1.0))
+		boxm(self, Vector3(fx, 0.34, 20.6), Vector3(5.8, 0.08, 1.2), MATS["dirt"])
+		# leafy clumps along the bed (one stretched ellipsoid smeared
+		# the leaf texture into ribbons and swallowed the blooms)
+		for ci in 7:
+			var cx: float = fx - 2.55 + float(ci) * 0.85
+			var crad: float = 0.46 + float((ci * 37) % 3) * 0.05
+			spherem(self, Vector3(cx, 0.40, 20.6 + (0.10 if ci % 2 == 0 else -0.10)),
+				crad, MATS["foliage2"] if ci % 2 == 0 else MATS["foliage1"],
+				Vector3(1.15, 0.62, 0.95))
 		for i in 30:
 			var fc: Color = [Color(0.78, 0.36, 0.34), Color(0.90, 0.72, 0.30),
 				Color(0.88, 0.86, 0.80), Color(0.72, 0.44, 0.62)][i % 4]
-			spherem(self, Vector3(fx + rng.randf_range(-2.7, 2.7), 0.48, 20.6 + rng.randf_range(-0.42, 0.42)),
-				0.11, _pmat(fc, 0.9), Vector3(1, 0.8, 1))
-		spherem(self, Vector3(fx, 0.42, 20.6), 0.55, MATS["foliage2"], Vector3(4.8, 0.55, 1.1))
+			var fy := 0.60 + 0.17 * fmod(float(i) * 0.618, 1.0)
+			var frad := 0.095 + 0.024 * fmod(float(i) * 0.37, 1.0)
+			spherem(self, Vector3(fx + rng.randf_range(-2.7, 2.7), fy, 20.6 + rng.randf_range(-0.42, 0.42)),
+				frad, _flower_mat(fc, i % 3), Vector3(1, 0.62, 1))
 	# carousel pavilion to the east
 	var cc := Vector3(-40, 0, 34)
 	cylm(self, cc + Vector3(0, 0.18, 0), 6.8, 7.0, 0.36, MATS["sandstone"], Vector3.ZERO, 28)
 	cylm(self, cc + Vector3(0, 2.1, 0), 1.5, 1.7, 4.2, MATS["cream"], Vector3.ZERO, 20)
-	cylm(self, cc + Vector3(0, 5.6, 0), 0.35, 7.4, 2.6, _pmat(Color(0.66, 0.24, 0.20), 0.7), Vector3.ZERO, 28)
+	cylm(self, cc + Vector3(0, 5.6, 0), 0.35, 7.4, 2.6,
+		_carousel_canopy_mat(Vector2(cc.x, cc.z)), Vector3.ZERO, 28)
 	cylm(self, cc + Vector3(0, 4.35, 0), 7.15, 7.15, 0.35, MATS["cream"], Vector3.ZERO, 28)
 	spherem(self, cc + Vector3(0, 7.15, 0), 0.42, MATS["gold"])
 	var horse_cols := [Color(0.90, 0.88, 0.84), Color(0.45, 0.30, 0.20), Color(0.30, 0.30, 0.34), Color(0.72, 0.55, 0.36)]
+	var horse_mats: Array = []
+	for hi in horse_cols.size():
+		horse_mats.append(_painted_wood_mat(horse_cols[hi],
+			0.17 + hi * 0.23))
+	var saddle_mat: Material = _haze_opt_in(
+			_leather_mat(Color(1.9, 0.62, 0.58), 0.95, 0.86))
+	if saddle_mat == null:
+		saddle_mat = MATS["red_paint"]
 	for i in 10:
 		var a := TAU * float(i) / 10.0
 		var hp := cc + Vector3(cos(a) * 4.6, 0, sin(a) * 4.6)
@@ -4450,13 +13809,13 @@ func _build_park() -> void:
 		horse.position = hp + Vector3(0, 1.15 + (0.35 if i % 2 == 0 else 0.0), 0)
 		horse.rotation.y = -a
 		add_child(horse)
-		var hm := _pmat(horse_cols[i % 4], 0.5, 0.1)
+		var hm: Material = horse_mats[i % 4]
 		boxm(horse, Vector3(0, 0, 0), Vector3(1.25, 0.55, 0.42), hm)
 		boxm(horse, Vector3(0.72, 0.38, 0), Vector3(0.55, 0.34, 0.30), hm).rotation.z = -0.5
 		for lx in [-0.45, 0.45]:
 			for lz in [-0.14, 0.14]:
 				boxm(horse, Vector3(lx, -0.48, lz), Vector3(0.11, 0.55, 0.11), hm)
-		boxm(horse, Vector3(-0.05, 0.36, 0), Vector3(0.55, 0.16, 0.48), _pmat(Color(0.62, 0.20, 0.22), 0.7))
+		boxm(horse, Vector3(-0.05, 0.36, 0), Vector3(0.55, 0.16, 0.48), saddle_mat)
 	# distant wooden coaster silhouette to the west
 	var hill_pts := [Vector3(-66, 2, -30), Vector3(-58, 13, -36), Vector3(-49, 4, -40),
 		Vector3(-41, 10, -42), Vector3(-34, 3, -40)]
@@ -4466,31 +13825,55 @@ func _build_park() -> void:
 	for hp2 in hill_pts:
 		for off in [Vector3(-1.6, 0, 0), Vector3(1.6, 0, 0)]:
 			beam(self, Vector3(hp2.x + off.x, 0, hp2.z), hp2, 0.30, MATS["bark_log"], 8)
-	# drop tower to the north-east
+	# drop tower to the north-east: blue top box and red gondola
+	# ring in gentle-wear paint (PaintedMetal 011) carrying a
+	# winter snow cap on their top faces (batch 56), mustard
+	# leather seats (Leather 023) with a winter snow cap on
+	# their top faces too (batch 57) -- flat inline colours before
 	var tc := Vector3(88, 0, -48)
+	# distant attraction: legs / top box / ring take the aerial
+	# haze (batch 68); legs get their own iron variant so the
+	# shared near steel_dark stays untouched
+	var tower_steel: Material = _haze_opt_in(
+			_metal_mat("iron", Color(1.15, 1.05, 0.95), 1.1, 1.0))
+	if tower_steel == null:
+		tower_steel = MATS["steel_dark"]
 	for ox in [-2.2, 2.2]:
 		for oz in [-2.2, 2.2]:
-			beam(self, tc + Vector3(ox, 0, oz), tc + Vector3(ox * 0.45, 30, oz * 0.45), 0.34, MATS["steel_dark"], 10)
-	boxm(self, tc + Vector3(0, 30.8, 0), Vector3(4.6, 1.8, 4.6), _pmat(Color(0.20, 0.42, 0.58), 0.5, 0.3))
-	cylm(self, tc + Vector3(0, 21, 0), 3.1, 3.1, 0.5, _pmat(Color(0.78, 0.34, 0.24), 0.5, 0.2), Vector3.ZERO, 24)
+			beam(self, tc + Vector3(ox, 0, oz), tc + Vector3(ox * 0.45, 30, oz * 0.45), 0.34, tower_steel, 10)
+	boxm(self, tc + Vector3(0, 30.8, 0), Vector3(4.6, 1.8, 4.6),
+			_haze_opt_in(_paint_gentle_mat(Color(0.16, 0.38, 0.56),
+					0.38, 0.43, false, 0.0, 0.0, 1.1, 0.95)))
+	cylm(self, tc + Vector3(0, 21, 0), 3.1, 3.1, 0.5,
+			_haze_opt_in(_paint_gentle_mat(Color(0.60, 0.15, 0.11),
+					0.36, 0.67, false, 0.0, 0.0, 1.1, 0.95)),
+		Vector3.ZERO, 24)
+	var tower_seat_mat: Material = _haze_opt_in(
+			_leather_mat(Color(1.90, 1.55, 0.42), 0.95))
+	if tower_seat_mat == null:
+		tower_seat_mat = MATS["yellow"]
 	for i in 8:
 		var a2 := TAU * float(i) / 8.0
 		boxm(self, tc + Vector3(cos(a2) * 3.0, 20.2, sin(a2) * 3.0), Vector3(0.7, 1.1, 0.7),
-			_pmat(Color(0.90, 0.72, 0.30), 0.6))
+			tower_seat_mat)
 	# food stall east of the queue
 	var fs := Vector3(17.5, 0, 15.5)
 	boxm(self, fs + Vector3(0, 1.1, 0), Vector3(4.6, 2.2, 2.6), MATS["wood"])
-	boxm(self, fs + Vector3(0, 1.05, 1.35), Vector3(4.2, 0.12, 0.7), MATS["wood_dark"])
-	var awn := boxm(self, fs + Vector3(0, 2.75, 0.7), Vector3(5.2, 0.09, 3.4), _pmat(Color(0.66, 0.26, 0.22), 0.85))
+	boxm(self, fs + Vector3(0, 1.05, 1.35), Vector3(4.2, 0.12, 0.7), MATS["wood_counter"])
+	var awn := boxm(self, fs + Vector3(0, 2.75, 0.7), Vector3(5.2, 0.09, 3.4),
+		_awning_canvas_mat(Color(1.42, 0.45, 0.41), Color(0.66, 0.26, 0.22),
+			0.0, 1.05, 15.14, 0.31))
 	awn.rotation.x = 0.22
 	for i in 5:
-		boxm(self, fs + Vector3(-2.1 + i * 1.05, 2.79, 0.7), Vector3(0.52, 0.10, 3.4), MATS["cream"]).rotation.x = 0.22
+		boxm(self, fs + Vector3(-2.1 + i * 1.05, 2.79, 0.7), Vector3(0.52, 0.10, 3.4),
+			_awning_canvas_mat(Color(1.18, 1.08, 0.90), Color(0.94, 0.89, 0.76),
+				0.0, 1.05, 15.14, 0.57)).rotation.x = 0.22
 	_sign_board(self, fs + Vector3(0, 3.30, 1.55), 1.7, 0.66)
 	_sign_text(self, fs + Vector3(0, 3.30, 1.64), "軽食", "SNACKS", 0.48, 0.0, null, "", 1.45, 0.52)
 	_sign_chains(self, 3.86, fs + Vector3(0, 3.66, 1.55), 0.62)
 	for i in 6:
 		cylm(self, fs + Vector3(-1.8 + i * 0.72, 1.32, 1.35), 0.13, 0.13, 0.42,
-			_pmat([Color(0.80, 0.40, 0.24), Color(0.40, 0.62, 0.34), Color(0.88, 0.72, 0.30)][i % 3], 0.5),
+			_can_mat([Color(0.80, 0.40, 0.24), Color(0.40, 0.62, 0.34), Color(0.88, 0.72, 0.30)][i % 3]),
 			Vector3.ZERO, 12)
 
 func _build_ruins() -> void:
@@ -4506,9 +13889,43 @@ func _build_ruins() -> void:
 	_carved_text(self, pc + Vector3(0, 5.05, 0.82), "◆", 0.52)
 	for i in 5:
 		boxm(self, pc + Vector3(0, 0.22 + i * 0.72, 3.55 - i * 0.62), Vector3(1.7, 0.44, 0.85), MATS["stone_dark"])
-	for i in 7:
-		spherem(self, pc + Vector3(rng.randf_range(-4.2, 4.2), rng.randf_range(0.8, 3.4),
-			rng.randf_range(-3.2, 3.4)), rng.randf_range(0.4, 0.8), MATS["moss"], Vector3(1.2, 0.45, 1.0))
+	# moss cushions creeping over the step treads and shrine roof:
+	# irregular clumps seated on each tread (never floating discs
+	# overhanging the edge), denser on the shaded north side.
+	# Dedicated rng so the clumps never shift the shared scatter
+	# sequence (trees / props placed later in the build).
+	var mrng := RandomNumberGenerator.new()
+	mrng.seed = 20261217
+	for i in 28:
+		rng.randf()  # keep the old moss discs' rng consumption
+	for i in 4:
+		var tw := 9.6 - i * 1.7
+		var tread_y := 0.9 + i * 0.9
+		var half_d := tw * 0.39
+		var count := 3 if i < 2 else 2
+		for k in count:
+			var side := mrng.randf()
+			var mx := mrng.randf_range(-tw * 0.36, tw * 0.36)
+			var mz := -half_d + mrng.randf_range(0.35, 0.8) \
+				if side < 0.55 else half_d - mrng.randf_range(0.35, 0.8)
+			if side >= 0.8:
+				mx = (tw * 0.5 - mrng.randf_range(0.4, 0.85)) \
+					* (1.0 if mrng.randf() < 0.5 else -1.0)
+				mz = mrng.randf_range(-half_d * 0.6, half_d * 0.6)
+			_moss_clump(self, pc + Vector3(mx, tread_y, mz),
+				mrng.randf_range(0.7, 1.15), mrng)
+	_moss_clump(self, pc + Vector3(-1.15, 5.53, -1.05), 0.6, mrng)
+	_moss_clump(self, pc + Vector3(1.25, 5.53, 0.35), 0.5, mrng)
+	# batch 75: damp soil / moss / gravel band (prop-base mode 3,
+	# batch 74) stretched along the pyramid foot on all four
+	# sides, so the stonework sits in the dirt yard instead of
+	# ending in a hard straight edge. Same MultiMesh, flat
+	# strips clear of every walking band.
+	for sd in [-1.0, 1.0]:
+		prop_base_spots.append([pc + Vector3(0, 0, sd * 3.744),
+				Vector3(5.45, 0.30, 0.95), 0.0, 3])
+		prop_base_spots.append([pc + Vector3(sd * 4.8, 0, 0),
+				Vector3(0.95, 0.30, 4.35), 0.0, 3])
 	# columns and statues around the course
 	_column(Vector3(-7.5, 0, -9.5), 3.4)
 	_column(Vector3(-7.5, 0, -15.5), 1.7, true)
@@ -4522,9 +13939,11 @@ func _build_ruins() -> void:
 	_statue(Vector3(-12.8, 0, -15.5), 0.8, 1.2)
 	# broken stone arch over the drop
 	for az in [-19.0, -24.0]:
+		prop_base_spots.append([Vector3(9.0, 0, az),
+				Vector3(1.30, 0.34, 1.30), 0.0, 3])
 		boxm(self, Vector3(9.0, 2.6, az), Vector3(1.35, 5.2, 1.35), MATS["stone"])
 		boxm(self, Vector3(9.0, 5.35, az), Vector3(1.7, 0.5, 1.7), MATS["stone_dark"])
-		spherem(self, Vector3(9.45, 4.6, az + 0.4), 0.55, MATS["moss"], Vector3(0.8, 1.1, 0.8))
+		_moss_clump(self, Vector3(9.1, 5.6, az + 0.35), 0.55, mrng)
 	var lintel := boxm(self, Vector3(9.0, 5.95, -21.5), Vector3(1.5, 0.85, 6.6), MATS["stone"])
 	lintel.rotation.x = 0.035
 	_carved_text(self, Vector3(9.78, 5.95, -21.5), "▲◆▲", 0.40, PI / 2)
@@ -4542,6 +13961,13 @@ func _build_ruins() -> void:
 		if rng.randf() > 0.25:
 			boxm(self, Vector3(-17.6, wh2 * 0.5, wz), Vector3(0.8, wh2, 2.9), MATS["stone_dark"])
 		wz += 3.0
+	# batch 75: the same mode-3 soil/moss/gravel band along both
+	# crumbling perimeter walls; it runs through the gaps as the
+	# buried foundation line of the collapsed stretches
+	prop_base_spots.append([Vector3(0, 0, -24.3),
+			Vector3(16.9, 0.30, 0.95), 0.0, 3])
+	prop_base_spots.append([Vector3(-17.6, 0, -15.0),
+			Vector3(0.95, 0.30, 8.0), 0.0, 3])
 	# rocks and rubble, clear of the track
 	var placed := 0
 	var guard := 0
@@ -4558,13 +13984,14 @@ func _build_ruins() -> void:
 		placed += 1
 	# stone lanterns flanking the station approach
 	for lx in [-13.5, 13.5]:
+		prop_base_spots.append([Vector3(lx, 0, -4.8),
+				Vector3(0.58, 0.26, 0.58), 0.0, 3])
 		boxm(self, Vector3(lx, 0.55, -4.8), Vector3(0.42, 1.1, 0.42), MATS["stone_dark"])
-		var glow := _pmat(Color(1.0, 0.82, 0.52), 0.4)
-		glow.emission_enabled = true
-		glow.emission = Color(1.0, 0.76, 0.42)
-		glow.emission_energy_multiplier = 1.1
-		boxm(self, Vector3(lx, 1.32, -4.8), Vector3(0.52, 0.44, 0.52), glow)
-		boxm(self, Vector3(lx, 1.66, -4.8), Vector3(0.78, 0.20, 0.78), MATS["stone"])
+		boxm(self, Vector3(lx, 1.32, -4.8), Vector3(0.52, 0.44, 0.52),
+			MATS["lampshade"])
+		# stone_cap: winter snow cap on the lantern roof (batch 50)
+		boxm(self, Vector3(lx, 1.66, -4.8), Vector3(0.78, 0.20, 0.78),
+			MATS.get("stone_cap", MATS["stone"]))
 
 func _queue_rail(p1: Vector3, p2: Vector3, parent: Node = null) -> void:
 	var par: Node = parent if parent else self
@@ -4573,14 +14000,22 @@ func _queue_rail(p1: Vector3, p2: Vector3, parent: Node = null) -> void:
 	var n := int(p1.distance_to(p2) / 2.3)
 	for i in n + 1:
 		var pp := p1.lerp(p2, float(i) / maxf(1.0, float(n)))
-		cylm(par, pp + Vector3(0, 0.46, 0), 0.055, 0.065, 0.92, MATS["bark_post"])
-		spherem(par, pp + Vector3(0, 0.95, 0), 0.07, MATS["bark_post"])
+		cylm(par, pp + Vector3(0, 0.46, 0), 0.055, 0.065, 0.92, MATS["bark_post_snow"])
+		spherem(par, pp + Vector3(0, 0.95, 0), 0.07, MATS["bark_post_snow"])
+		# batch 77: ground-level posts only (platform rail
+		# posts stand on the slab, no soil ring there)
+		if pp.y < 0.1:
+			_add_post_base(pp, par != self)
 
 func _rock_at(parent: Node, pos: Vector3, r: float) -> void:
 	if parent == self:
 		_rock(pos, r)
 	else:
-		spherem(parent, pos + Vector3(0, r * 0.35, 0), r, MATS["stone_dark"],
+		# batch 82: mode-3 foot ring in the c2 post-base
+		# MultiMesh, matched to the ellipsoid footprint
+		_add_rock_base(pos, Vector3(r * 1.18 + 0.34, 0.28,
+				r * 0.9 * 1.18 + 0.34), 0.0, true)
+		spherem(parent, pos + Vector3(0, r * 0.35, 0), r, MATS["rock"],
 			Vector3(1.0, 0.65, 0.9))
 
 func _stairs(parent: Node, low: Vector3, high: Vector3, width: float) -> void:
@@ -4610,17 +14045,18 @@ func _stairs(parent: Node, low: Vector3, high: Vector3, width: float) -> void:
 	# stringers + handrails
 	for sd in [-1.0, 1.0]:
 		beam(parent, low + side * sd * width * 0.5 + Vector3(0, 0.85, 0),
-			high + side * sd * width * 0.5 + Vector3(0, 0.85, 0), 0.04, MATS["wood_dark"])
+			high + side * sd * width * 0.5 + Vector3(0, 0.85, 0), 0.04, MATS["wood_rail"])
 		for i in 5:
 			var t2 := float(i) / 4.0
 			var bp: Vector3 = low.lerp(high, t2) + side * sd * width * 0.5
 			bp.y = PLATFORM_Y * t2
-			cylm(parent, bp + Vector3(0, 0.42, 0), 0.035, 0.04, 0.85, MATS["wood_dark"])
+			cylm(parent, bp + Vector3(0, 0.42, 0), 0.035, 0.04, 0.85, MATS["wood_rail"])
 
 func _build_fastpass_lane(parent: Node, off: Vector3) -> void:
 	# paved lane with a gold carpet, rope rails both sides, carved
 	# stone signs at the entrance and at the merge point
-	var gold := _pmat(Color(0.72, 0.55, 0.22), 0.9)
+	var gold := _flag_cloth_mat(Color(1.02, 0.60, 0.23),
+		Color(0.72, 0.55, 0.22), 0.71)
 	boxm(parent, Vector3(12.6, 0.03, 16.2) + off, Vector3(1.7, 0.06, 11.4), MATS["sandstone"])
 	boxm(parent, Vector3(12.6, 0.065, 16.2) + off, Vector3(0.85, 0.02, 11.4), gold)
 	# merge paving west into the normal queue lane
@@ -4631,9 +14067,11 @@ func _build_fastpass_lane(parent: Node, off: Vector3) -> void:
 	_queue_rail(Vector3(8.9, 0, 10.75) + off, Vector3(13.45, 0, 10.75) + off, parent)
 	# entrance posts + carved sign
 	for ax in [11.75, 13.45]:
-		cylm(parent, Vector3(ax, 1.55, 21.3) + off, 0.11, 0.14, 3.1, MATS["bark_log"])
+		cylm(parent, Vector3(ax, 1.55, 21.3) + off, 0.11, 0.14, 3.1, MATS["bark_log_snow"])
 		_rock_at(parent, Vector3(ax, 0, 21.3) + off, 0.45)
-	cylm(parent, Vector3(12.6, 3.55, 21.3) + off, 0.10, 0.10, 2.6, MATS["bark_log"],
+		_add_post_base(Vector3(ax, 0, 21.3) + off,
+				parent != self, 0.55)  # batch 78 log foot
+	cylm(parent, Vector3(12.6, 3.55, 21.3) + off, 0.10, 0.10, 2.6, MATS["bark_log_snow"],
 		Vector3(0, 0, PI / 2), 12)
 	_sign_board(parent, Vector3(12.6, 2.78, 21.3) + off, 2.35, 0.78)
 	_sign_text(parent, Vector3(12.6, 2.78, 21.40) + off, "優先パス入口", "PRIORITY ENTRANCE", 0.46, 0.0, null, "", 2.1, 0.62)
@@ -4642,7 +14080,9 @@ func _build_fastpass_lane(parent: Node, off: Vector3) -> void:
 	_lantern_post(Vector3(13.7, 0, 18.0) + off, 2.5, parent)
 	_lantern_post(Vector3(13.7, 0, 12.5) + off, 2.5, parent)
 	# merge sign where the priority lane joins the normal queue
-	cylm(parent, Vector3(10.7, 0.85, 12.55) + off, 0.05, 0.06, 1.7, MATS["bark_post"])
+	cylm(parent, Vector3(10.7, 0.85, 12.55) + off, 0.05, 0.06, 1.7, MATS["bark_sign_post_snow"])
+	_add_post_base(Vector3(10.7, 0, 12.55) + off,
+			parent != self)  # batch 78 sign-post foot
 	_sign_board(parent, Vector3(10.7, 2.0, 12.55) + off, 1.9, 0.62, 0.0, true)
 	_sign_text(parent, Vector3(10.7, 2.0, 12.65) + off, "優先パス合流", "PRIORITY MERGE", 0.38, 0.0, null, "", 1.65, 0.48)
 
@@ -4658,13 +14098,15 @@ func _build_queue() -> void:
 	_queue_rail(Vector3(9.7, 0, 10.65), Vector3(9.7, 0, 14.45))
 	# entrance arch + attraction sign + wait-time board
 	for ax in [9.2, 11.8]:
-		cylm(self, Vector3(ax, 1.9, 18.8), 0.14, 0.18, 3.8, MATS["bark_log"])
+		cylm(self, Vector3(ax, 1.9, 18.8), 0.14, 0.18, 3.8, MATS["bark_log_snow"])
 		_rock(Vector3(ax, 0, 18.8), 0.55)
+		_add_post_base(Vector3(ax, 0, 18.8), false,
+				0.62)  # batch 78 log foot
 	# grand hanging sign: log crossbeam, chains, carved stone slab
-	var arch_beam := cylm(self, Vector3(10.5, 4.92, 18.8), 0.13, 0.13, 4.6, MATS["bark_log"],
+	var arch_beam := cylm(self, Vector3(10.5, 4.92, 18.8), 0.13, 0.13, 4.6, MATS["bark_log_snow"],
 		Vector3(0, 0, PI / 2), 12)
 	for ax2 in [9.2, 11.8]:
-		cylm(self, Vector3(ax2, 4.35, 18.8), 0.11, 0.14, 1.15, MATS["bark_log"])
+		cylm(self, Vector3(ax2, 4.35, 18.8), 0.11, 0.14, 1.15, MATS["bark_log_snow"])
 		spherem(self, Vector3(ax2, 5.02, 18.8), 0.15, MATS["gold"])
 	_sign_board(self, Vector3(10.5, 4.02, 18.8), 4.7, 1.12)
 	_register_name_sign(0, self, Vector3(10.5, 4.02, 18.90), 0.58, 0.0, 4.25, 0.92)
@@ -4676,14 +14118,16 @@ func _build_queue() -> void:
 	_lantern_post(Vector3(8.9, 0, 18.8), 2.7)
 	_lantern_post(Vector3(12.1, 0, 18.8), 2.7)
 	var wb := Vector3(14.6, 0, 19.6)
-	cylm(self, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["bark_post"])
+	cylm(self, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["bark_sign_post_snow"])
+	_add_post_base(wb, false)  # batch 78 sign-post foot
 	_sign_board(self, wb + Vector3(0, 2.02, 0), 1.45, 1.12)
 	_sign_text(self, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30, 0.0, null, "", 1.2, 0.42)
 	wait_sign_root = _carved_text(self, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"], 1.20, 0.44)
 	_lantern_post(wb + Vector3(1.05, 0, 0.55), 2.3)
 	# second wait-time board halfway through the switchbacks
 	var wb2 := Vector3(-12.9, 0, 13.5)
-	cylm(self, wb2 + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["bark_post"])
+	cylm(self, wb2 + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["bark_sign_post_snow"])
+	_add_post_base(wb2, false)  # batch 78 sign-post foot
 	_sign_board(self, wb2 + Vector3(0, 2.02, 0), 1.45, 1.12, PI / 2)
 	_sign_text(self, wb2 + Vector3(0.10, 2.30, 0), "待ち時間", "WAIT TIME", 0.30, PI / 2, null, "", 1.2, 0.42)
 	wait_sign_mid_root = _carved_text(self, wb2 + Vector3(0.10, 1.78, 0), "約0分", 0.40, PI / 2, MATS["vermilion_letter"], 1.20, 0.44)
@@ -4744,18 +14188,20 @@ func _build_shop_exit() -> void:
 	var sp := Vector3(-17.2, 0, 15.8)
 	boxm(self, sp + Vector3(0, 1.6, 0), Vector3(6.4, 3.2, 5.2), MATS["wood"])
 	boxm(self, sp + Vector3(3.22, 1.35, 0), Vector3(0.10, 2.3, 4.4), MATS["black"])
-	boxm(self, sp + Vector3(3.45, 0.95, 0), Vector3(0.65, 0.12, 4.6), MATS["wood_dark"])
+	boxm(self, sp + Vector3(3.45, 0.95, 0), Vector3(0.65, 0.12, 4.6), MATS["wood_counter"])
 	for i in 3:
-		boxm(self, sp + Vector3(3.30, 1.55 + i * 0.55, 0), Vector3(0.30, 0.07, 4.2), MATS["wood_dark"])
+		boxm(self, sp + Vector3(3.30, 1.55 + i * 0.55, 0), Vector3(0.30, 0.07, 4.2), MATS["wood_counter"])
 		for j in 7:
 			cylm(self, sp + Vector3(3.30, 1.78 + i * 0.55, -1.8 + j * 0.6), 0.13, 0.13, 0.40,
-				_pmat([Color(0.72, 0.44, 0.24), Color(0.38, 0.56, 0.42), Color(0.85, 0.68, 0.30),
-					Color(0.60, 0.34, 0.48)][(i + j) % 4], 0.5), Vector3.ZERO, 12)
-	var roof_l := boxm(self, sp + Vector3(-1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch"])
+				_can_mat([Color(0.72, 0.44, 0.24), Color(0.38, 0.56, 0.42), Color(0.85, 0.68, 0.30),
+					Color(0.60, 0.34, 0.48)][(i + j) % 4]), Vector3.ZERO, 12)
+	var roof_l := boxm(self, sp + Vector3(-1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch_shrine"])
 	roof_l.rotation.z = 0.42
-	var roof_r := boxm(self, sp + Vector3(1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch"])
+	var roof_r := boxm(self, sp + Vector3(1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch_shrine"])
 	roof_r.rotation.z = -0.42
-	var awn := boxm(self, sp + Vector3(3.95, 2.85, 0), Vector3(1.9, 0.09, 5.2), MATS["canvas"])
+	var awn := boxm(self, sp + Vector3(3.95, 2.85, 0), Vector3(1.9, 0.09, 5.2),
+		_awning_canvas_mat(Color(1.22, 1.10, 0.90), Color(0.88, 0.80, 0.66),
+			1.0, 1.3, 13.2, 0.83))
 	awn.rotation.z = -0.28
 	_sign_board(self, sp + Vector3(3.42, 3.32, 0), 4.3, 0.92, PI / 2)
 	_sign_text(self, sp + Vector3(3.53, 3.32, 0), "探検用品店", "EXPEDITION SHOP", 0.66, PI / 2, null, "", 3.95, 0.74)
@@ -4766,11 +14212,13 @@ func _build_shop_exit() -> void:
 	_lantern_post(Vector3(-13.1, 0, 15.8), 2.6)
 	# exit arch back to the promenade
 	for ax in [-14.1, -11.5]:
-		cylm(self, Vector3(ax, 1.7, 18.4), 0.13, 0.17, 3.4, MATS["bark_log"])
-	cylm(self, Vector3(-12.8, 4.42, 18.4), 0.12, 0.12, 3.9, MATS["bark_log"],
+		cylm(self, Vector3(ax, 1.7, 18.4), 0.13, 0.17, 3.4, MATS["bark_log_snow"])
+		_add_post_base(Vector3(ax, 0, 18.4), false,
+				0.58)  # batch 78 log foot
+	cylm(self, Vector3(-12.8, 4.42, 18.4), 0.12, 0.12, 3.9, MATS["bark_log_snow"],
 		Vector3(0, 0, PI / 2), 12)
 	for ax3 in [-14.1, -11.5]:
-		cylm(self, Vector3(ax3, 3.95, 18.4), 0.10, 0.13, 1.0, MATS["bark_log"])
+		cylm(self, Vector3(ax3, 3.95, 18.4), 0.10, 0.13, 1.0, MATS["bark_log_snow"])
 	_sign_board(self, Vector3(-12.8, 3.58, 18.4), 2.5, 0.92)
 	_sign_text(self, Vector3(-12.8, 3.58, 18.50), "出口", "EXIT", 0.58, 0.0, null, "", 2.2, 0.74)
 	_sign_chains(self, 4.36, Vector3(-12.8, 4.10, 18.4), 0.95)
@@ -4782,8 +14230,8 @@ func _build_alight_platform() -> void:
 	# unload platform across the track from the boarding platform
 	_platform_slab(self, Vector3(0, 0, -2.78), Vector3(25.6, 0, 3.65))
 	boxm(self, Vector3(0, PLATFORM_Y + 0.015, -2.78), Vector3(25.6, 0.03, 3.65), MATS["wood_deck"])
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.15), Vector3(25.6, 0.012, 0.16), MATS["white_paint"])
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.50), Vector3(25.6, 0.012, 0.42), MATS["yellow"])
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.15), Vector3(25.6, 0.012, 0.16), MATS["white_line"])
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.50), Vector3(25.6, 0.012, 0.42), MATS["yellow_line"])
 	_build_air_gates(-1.0)
 	# back fence + canvas canopy on timber posts
 	_fence_segment(-12.8, 12.8, -4.6)
@@ -4798,11 +14246,8 @@ func _build_alight_platform() -> void:
 	_sign_text(self, Vector3(0, PLATFORM_Y + 2.62, -4.32), "降り場", "ALIGHTING", 0.72, 0.0, null, "", 2.8, 0.82)
 	for lx in [-8.0, 0.0, 8.0]:
 		cylm(self, Vector3(lx, PLATFORM_Y + 3.55, -3.1), 0.02, 0.02, 0.45, MATS["steel_dark"])
-		var glow := _pmat(Color(1.0, 0.82, 0.52), 0.4)
-		glow.emission_enabled = true
-		glow.emission = Color(1.0, 0.76, 0.42)
-		glow.emission_energy_multiplier = 1.1
-		boxm(self, Vector3(lx, PLATFORM_Y + 3.22, -3.1), Vector3(0.26, 0.36, 0.26), glow)
+		boxm(self, Vector3(lx, PLATFORM_Y + 3.22, -3.1),
+			Vector3(0.26, 0.36, 0.26), MATS["lampshade"])
 	# exit ramp down at the west end toward the shop path
 	_stairs(self, Vector3(19.9, 0, -3.4), Vector3(12.7, PLATFORM_Y, -3.4), 1.3)
 	_sign_board(self, Vector3(11.9, PLATFORM_Y + 1.95, -4.42), 1.8, 0.62, 0.0, true)
@@ -4823,16 +14268,15 @@ func _build_station() -> void:
 	# platform body + paved top + safety lines
 	_platform_slab(self, Vector3(0, 0, 5.08), Vector3(24, 0, 8.25))
 	boxm(self, Vector3(0, PLATFORM_Y + 0.015, 5.08), Vector3(24, 0.03, 8.25), MATS["sandstone"])
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.15), Vector3(24, 0.012, 0.16), MATS["white_paint"])
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.50), Vector3(24, 0.012, 0.42), MATS["yellow"])
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.15), Vector3(24, 0.012, 0.16), MATS["white_line"])
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.50), Vector3(24, 0.012, 0.42), MATS["yellow_line"])
 	# access ramp + steps at both ends
 	for sx in [-1.0, 1.0]:
 		_stairs(self, Vector3(sx * 19.3, 0, 7.6), Vector3(sx * 12.0, PLATFORM_Y, 7.6), 1.3)
 	# roof: sloped metal panels, fascia, beams, columns
 	var roof := boxm(self, Vector3(0, PLATFORM_Y + 4.42, 5.1), Vector3(25.6, 0.18, 9.2), MATS["thatch"])
 	roof.rotation.x = 0.045
-	var under := boxm(self, Vector3(0, PLATFORM_Y + 4.22, 5.1), Vector3(25.2, 0.06, 8.8), MATS["wood_dark"])
-	under.rotation.x = 0.045
+	_station_roof_underside(self, Vector3.ZERO)
 	boxm(self, Vector3(0, PLATFORM_Y + 4.08, 0.78), Vector3(25.6, 0.62, 0.14), MATS["wood_dark"])
 	for px in [-12.35, -6.0, 0.0, 6.0, 12.35]:
 		# slim columns at the platform edge: the old x=-11 column stood
@@ -4851,22 +14295,19 @@ func _build_station() -> void:
 	# benches (wood slats, steel legs)
 	for bx in [-8.5, 8.5]:
 		for slat in 3:
-			boxm(self, Vector3(bx, PLATFORM_Y + 0.46, 8.02 + slat * 0.19), Vector3(2.6, 0.05, 0.15), MATS["wood"])
+			boxm(self, Vector3(bx, PLATFORM_Y + 0.46, 8.02 + slat * 0.19), Vector3(2.6, 0.05, 0.15), MATS["wood_bench"])
 		for slat in 2:
 			var back := boxm(self, Vector3(bx, PLATFORM_Y + 0.78 + slat * 0.24, 8.52 + slat * 0.05),
-				Vector3(2.6, 0.16, 0.05), MATS["wood"])
+				Vector3(2.6, 0.16, 0.05), MATS["wood_bench"])
 			back.rotation.x = -0.18
 		for lx in [-1.1, 1.1]:
 			boxm(self, Vector3(bx + lx, PLATFORM_Y + 0.23, 8.2), Vector3(0.08, 0.46, 0.55), MATS["steel_dark"])
-	# hanging lamps under the roof
+	# hanging lamps under the roof: aged-brass shades (Metal 048 A
+	# PBR) over frosted-glass bulbs that light at dawn/evening
 	for lx in [-8.0, -2.7, 2.7, 8.0]:
 		cylm(self, Vector3(lx, PLATFORM_Y + 4.05, 5.2), 0.02, 0.02, 0.5, MATS["steel_dark"])
-		cylm(self, Vector3(lx, PLATFORM_Y + 3.78, 5.2), 0.07, 0.24, 0.18, MATS["gold"], Vector3.ZERO, 16)
-		var bulb := _pmat(Color(1.0, 0.93, 0.74), 0.35)
-		bulb.emission_enabled = true
-		bulb.emission = Color(1.0, 0.90, 0.68)
-		bulb.emission_energy_multiplier = 1.1
-		spherem(self, Vector3(lx, PLATFORM_Y + 3.66, 5.2), 0.085, bulb)
+		cylm(self, Vector3(lx, PLATFORM_Y + 3.78, 5.2), 0.07, 0.24, 0.18, MATS["lamp_brass"], Vector3.ZERO, 16)
+		spherem(self, Vector3(lx, PLATFORM_Y + 3.66, 5.2), 0.085, MATS["lamp_bulb"])
 	# gate lanes: ONE short single-file lane right in front of each
 	# running car's air gate, rails running from the gate (z=1.05)
 	# back to z=3.65 only -- no long lanes across the platform, and
@@ -4877,10 +14318,10 @@ func _build_station() -> void:
 		var lane := Node3D.new()
 		add_child(lane)
 		for lx in [cx - 0.58, cx + 0.58]:
-			beam(lane, Vector3(lx, PLATFORM_Y + 0.88, 1.30), Vector3(lx, PLATFORM_Y + 0.88, 3.65), 0.04, MATS["wood_dark"])
+			beam(lane, Vector3(lx, PLATFORM_Y + 0.88, 1.30), Vector3(lx, PLATFORM_Y + 0.88, 3.65), 0.04, MATS["wood_rail"])
 			beam(lane, Vector3(lx, PLATFORM_Y + 0.48, 1.30), Vector3(lx, PLATFORM_Y + 0.48, 3.65), 0.028, MATS["bamboo"])
 			for qz in [1.35, 2.50, 3.60]:
-				cylm(lane, Vector3(lx, PLATFORM_Y + 0.45, qz), 0.05, 0.06, 0.9, MATS["bark_post"])
+				cylm(lane, Vector3(lx, PLATFORM_Y + 0.45, qz), 0.05, 0.06, 0.9, MATS["bark_post_snow"])
 				cylm(lane, Vector3(lx, PLATFORM_Y + 0.03, qz), 0.16, 0.18, 0.06, MATS["stone_dark"])
 		lane.visible = up_extra_car or (ci >= 1 and ci <= 4)
 		gate_lane_roots.append([lane, ci])
@@ -4892,9 +14333,24 @@ func _build_station() -> void:
 	_barrel(Vector3(-12.6, PLATFORM_Y, 4.6))
 	_barrel(Vector3(10.4, PLATFORM_Y, 7.9))
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.55, 8.45), Vector3(1.5, 1.9, 0.10), MATS["steel_dark"])
-	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.38), Vector3(1.3, 1.55, 0.04), MATS["white_paint"])
+	# parchment trail map (Paper 001 fibre + shader cartography);
+	# falls back to the plain white board if the maps are missing
+	var map_mat: Material = _map_panel_mat()
+	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.38), Vector3(1.3, 1.55, 0.04),
+			map_mat if map_mat else MATS["white_paint"])
 	_sign_board(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.40), 1.55, 0.58, PI, true)
 	_sign_text(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.30), "探検案内", "EXPEDITION GUIDE", 0.33, PI, null, "", 1.3, 0.44)
+	if map_mat:
+		# pin captions on the map face (screen-right is -X here)
+		var ink_mat := _pmat(Color(0.23, 0.16, 0.10), 0.8)
+		_sign_text(self, Vector3(11.40, PLATFORM_Y + 1.10, 8.345),
+				"現在地", "YOU ARE HERE", 0.075, PI, ink_mat, "", 0.34, 0.10)
+		_sign_text(self, Vector3(11.44, PLATFORM_Y + 1.87, 8.345),
+				"展望台", "LOOKOUT", 0.075, PI, ink_mat, "", 0.30, 0.10)
+		_sign_text(self, Vector3(11.08, PLATFORM_Y + 1.50, 8.345),
+				"滝", "FALLS", 0.075, PI, ink_mat, "", 0.20, 0.10)
+		_sign_text(self, Vector3(10.94, PLATFORM_Y + 1.93, 8.345),
+				"遺跡", "RUINS", 0.075, PI, ink_mat, "", 0.26, 0.10)
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.52), Vector3(1.3, 1.55, 0.04), MATS["cream"])
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.95, 8.55), Vector3(1.1, 0.5, 0.03), MATS["wood_dark"])
 	boxm(self, Vector3(11.3, PLATFORM_Y + 1.25, 8.55), Vector3(1.1, 0.65, 0.03), _pmat(Color(0.72, 0.58, 0.36), 0.85))
@@ -4921,8 +14377,11 @@ func _build_panel() -> void:
 	var slope := 0.42
 	var basis := Basis(Vector3.RIGHT, slope)
 	var normal := basis * Vector3.UP
-	var cab := _pmat(Color(0.36, 0.28, 0.19), 0.55, 0.25)
-	var cab_dark := _pmat(Color(0.25, 0.19, 0.13), 0.6, 0.25)
+	# cabinet: warm-brown painted metal (PaintedMetal 011 gentle wear:
+	# orange-peel grain, sparse primer chips, dirt in recesses);
+	# console top: dark wood grain so buttons/labels sit on timber
+	var cab := _paint_gentle_mat(Color(0.46, 0.35, 0.23), 0.42, 0.37)
+	var cab_dark := _paint_gentle_mat(Color(0.33, 0.25, 0.17), 0.48, 0.61)
 	# plinth + cabinet body + front door / vents / sign plate
 	boxm(root, Vector3(0, 0.06, 0), Vector3(1.86, 0.12, 0.88), MATS["black"])
 	boxm(root, Vector3(0, 0.60, 0), Vector3(1.68, 0.96, 0.72), cab)
@@ -4939,13 +14398,14 @@ func _build_panel() -> void:
 	cylm(root, Vector3(-0.68, 0.30, -0.30), 0.045, 0.045, 0.62, MATS["steel_dark"])
 	# sloped console top
 	var console_c := Vector3(0, 1.14, 0.02)
-	var console := boxm(root, console_c, Vector3(1.80, 0.10, 1.00), cab_dark)
+	var console := boxm(root, console_c, Vector3(1.80, 0.10, 1.00), MATS["wood_dark"])
 	console.rotation.x = slope
 	var trim := boxm(root, console_c + basis * Vector3(0, 0.055, 0.46), Vector3(1.80, 0.03, 0.07), MATS["yellow"])
 	trim.rotation.x = slope
 	# status display (upper part of the slope)
 	var disp_c := console_c + basis * Vector3(0, 0.062, -0.26)
-	var disp := boxm(root, disp_c, Vector3(1.02, 0.035, 0.30), MATS["black"])
+	var disp := boxm(root, disp_c, Vector3(1.02, 0.035, 0.30),
+		_plastic_glass_mat(1.0, Color(0.018, 0.042, 0.038), 0.11))
 	disp.rotation.x = slope
 	panel_display = _panel_label(root, disp_c + normal * 0.03, "乗車案内", 20, Color(0.55, 0.95, 0.62), slope, "", 0.92)
 	# indicator lamps: gate / bar-check / ready
@@ -4958,10 +14418,7 @@ func _build_panel() -> void:
 		"check": Vector3(0.74, 0.07, -0.40), "ready": Vector3(0.74, 0.07, -0.18)}
 	for d in lamp_defs:
 		var lp: Vector3 = console_c + basis * lamp_pos[d[0]]
-		var lm := _pmat(d[2], 0.3, 0.1)
-		lm.emission_enabled = true
-		lm.emission = d[2]
-		lm.emission_energy_multiplier = 0.15
+		var lm := _plastic_glass_mat(0.0, d[2], 0.53 + lp.x * 0.7, 0.15)
 		cylm(root, lp, 0.055, 0.065, 0.035, MATS["black"], Vector3(slope, 0, 0), 16)
 		spherem(root, lp + normal * 0.028, 0.042, lm, Vector3(1, 0.72, 1))
 		panel_lamps[d[0]] = lm
@@ -4975,10 +14432,7 @@ func _build_panel() -> void:
 	for d in btn_defs:
 		var bp: Vector3 = console_c + basis * Vector3(d[1], 0.05, 0.17)
 		cylm(root, bp, d[2] + 0.035, d[2] + 0.045, 0.04, MATS["black"], Vector3(slope, 0, 0), 22)
-		var bm := _pmat(d[3], 0.28, 0.1)
-		bm.emission_enabled = true
-		bm.emission = d[3]
-		bm.emission_energy_multiplier = 0.15
+		var bm := _plastic_glass_mat(0.0, d[3], 0.19 + bp.x * 0.9, 0.15)
 		var btn := cylm(root, bp + normal * 0.045, d[2], d[2] * 1.06, 0.075, bm, Vector3(slope, 0, 0), 22)
 		_panel_label(root, bp + basis * Vector3(0, 0.02, -0.16), d[4], 16, Color(0.95, 0.95, 0.92), slope, d[5], 0.40)
 		_mark_live(bm)
@@ -5005,19 +14459,23 @@ func _update_panel_visuals(delta: float) -> void:
 		var en := _panel_button_enabled(kind)
 		if b.get("en_shown", null) != en:
 			b["en_shown"] = en
-			b["mat"].emission_energy_multiplier = 1.25 if en else 0.10
-			b["mat"].albedo_color = b["color"] if en else b["color"].darkened(0.45)
+			_panel_mat_set(b["mat"],
+				b["color"] if en else b["color"].darkened(0.45),
+				1.25 if en else 0.10)
 		if b["press"] > 0.0:
 			b["press"] = maxf(0.0, b["press"] - delta * 5.0)
 			b["node"].position = b["base"] - b["normal"] * 0.028 * sin(b["press"] * PI)
 	var all_checked := _bars_done(bars) >= _capacity()
-	panel_lamps["gate"].emission_energy_multiplier = 1.2 if (gate_target > 0.5 or gate_target_alight > 0.5) else 0.12
-	panel_lamps["check"].emission_energy_multiplier = 1.2 if all_checked else 0.12
+	_panel_mat_set(panel_lamps["gate"], Color(0.85, 0.30, 0.20),
+		1.2 if (gate_target > 0.5 or gate_target_alight > 0.5) else 0.12)
+	_panel_mat_set(panel_lamps["check"], Color(0.95, 0.70, 0.20),
+		1.2 if all_checked else 0.12)
 	var blink := int(Time.get_ticks_msec() / 450) % 2 == 0
-	panel_lamps["signal"].emission_energy_multiplier = \
-		1.3 if (state == State.READY and (signal_done or blink)) else 0.12
+	_panel_mat_set(panel_lamps["signal"], Color(0.95, 0.55, 0.15),
+		1.3 if (state == State.READY and (signal_done or blink)) else 0.12)
 	var ready_on := state == State.READY and signal_done and blink
-	panel_lamps["ready"].emission_energy_multiplier = 1.4 if ready_on else 0.12
+	_panel_mat_set(panel_lamps["ready"], Color(0.30, 0.90, 0.40),
+		1.4 if ready_on else 0.12)
 	var done := _bars_done(bars)
 	var txt := ""
 	if phase == Phase.PREOPEN and state == State.WAIT_GATE:
@@ -5114,13 +14572,13 @@ func _build_bicycle() -> void:
 		spherem(root, jp, 0.055, iron)
 	# saddle (leather) on its post
 	cylm(root, Vector3(-0.08, 0.99, 0), 0.028, 0.028, 0.12, iron)
-	boxm(root, Vector3(-0.08, 1.045, 0), Vector3(0.32, 0.06, 0.25), MATS["leather"])
-	boxm(root, Vector3(0.06, 1.03, 0), Vector3(0.16, 0.045, 0.11), MATS["leather"])
+	boxm(root, Vector3(-0.08, 1.045, 0), Vector3(0.32, 0.06, 0.25), MATS["leather_bike_saddle"])
+	boxm(root, Vector3(0.06, 1.03, 0), Vector3(0.16, 0.045, 0.11), MATS["leather_bike_saddle"])
 	# swept-back handlebar with leather grips at (0.26, 1.18, +-0.24)
 	beam(root, head, Vector3(0.26, 1.18, 0), 0.028, iron)
 	cylm(root, Vector3(0.26, 1.18, 0), 0.024, 0.024, 0.56, iron, Vector3(PI / 2, 0, 0), 10)
 	for sz in [-0.24, 0.24]:
-		cylm(root, Vector3(0.26, 1.18, sz), 0.037, 0.037, 0.13, MATS["leather"], Vector3(PI / 2, 0, 0), 10)
+		cylm(root, Vector3(0.26, 1.18, sz), 0.037, 0.037, 0.13, MATS["leather_bike_grip"], Vector3(PI / 2, 0, 0), 10)
 		spherem(root, Vector3(0.26, 1.18, sz * 1.22), 0.04, MATS["gold"])
 	# crank + chainring + pedals (rotates with pedal_angle)
 	crank_node = Node3D.new()
@@ -5149,8 +14607,12 @@ func _build_bicycle() -> void:
 		pedal.position = arm_end
 		crank_node.add_child(pedal)
 		cylm(pedal, Vector3(0, 0, -side * 0.05), 0.018, 0.018, 0.10, iron, Vector3(PI / 2, 0, 0), 8)
-		boxm(pedal, Vector3(0, 0.01, 0), Vector3(0.20, 0.035, 0.12), wood2)
-		boxm(pedal, Vector3(0, 0.035, 0), Vector3(0.20, 0.02, 0.05), MATS["leather"])
+		var pedal_mat: Material = MATS["wood_pedal_r"] \
+				if side < 0.0 else MATS["wood_pedal_l"]
+		var strap_mat: Material = MATS["leather_bike_strap_r"] \
+				if side < 0.0 else MATS["leather_bike_strap_l"]
+		boxm(pedal, Vector3(0, 0.01, 0), Vector3(0.20, 0.035, 0.12), pedal_mat)
+		boxm(pedal, Vector3(0, 0.035, 0), Vector3(0.20, 0.02, 0.05), strap_mat)
 		pedal_nodes.append(pedal)
 	# winch drum on the track side, belt-driven from the chainring
 	var drum_c := Vector3(0.05, 0.58, -0.68)
@@ -5160,9 +14622,13 @@ func _build_bicycle() -> void:
 	drum_node = Node3D.new()
 	drum_node.position = drum_c
 	root.add_child(drum_node)
-	cylm(drum_node, Vector3.ZERO, 0.27, 0.27, 0.36, wood2, Vector3(PI / 2, 0, 0), 18)
+	cylm(drum_node, Vector3.ZERO, 0.27, 0.27, 0.36,
+			MATS["wood_drum"], Vector3(PI / 2, 0, 0), 18)
 	for fz in [-0.20, 0.20]:
-		cylm(drum_node, Vector3(0, 0, fz), 0.34, 0.34, 0.045, iron, Vector3(PI / 2, 0, 0), 22)
+		cylm(drum_node, Vector3(0, 0, fz), 0.34, 0.34, 0.045,
+				MATS["iron_flange_a"] if fz < 0.0
+				else MATS["iron_flange_b"],
+				Vector3(PI / 2, 0, 0), 22)
 	for i in 4:
 		var wrap := MeshInstance3D.new()
 		var wtm := TorusMesh.new()
@@ -5170,7 +14636,7 @@ func _build_bicycle() -> void:
 		wtm.outer_radius = 0.30
 		wtm.rings = 24
 		wtm.ring_segments = 8
-		wtm.material = MATS["rope"]
+		wtm.material = MATS["rope_drum"]
 		wrap.mesh = wtm
 		wrap.position = Vector3(0, 0, -0.12 + float(i) * 0.08)
 		wrap.rotation.x = PI / 2.0
@@ -5199,11 +14665,11 @@ func _build_bicycle() -> void:
 	_chain_run(self, pulley_top, housing_top)
 	cylm(self, Vector3(11.85, PLATFORM_Y + 0.55, 1.95), 0.06, 0.08, 1.1, wood)
 	beam(self, Vector3(11.85, PLATFORM_Y + 0.95, 1.95), Vector3(11.35, PLATFORM_Y + 0.05, 2.45), 0.035, wood)
-	_wheel(self, pulley_top, 0.17, iron, MATS["bronze_dark"])
+	_wheel(self, pulley_top, 0.17, MATS["iron_pulley"], MATS["bronze_dark"])
 	# lift-base sprocket housing beside the track
 	boxm(self, Vector3(18.2, 0.55, -1.8), Vector3(1.15, 1.1, 1.15), MATS["stone"])
 	boxm(self, Vector3(18.2, 1.16, -1.8), Vector3(1.3, 0.12, 1.3), wood)
-	_wheel(self, housing_top + Vector3(0, 0.05, 0), 0.24, iron, MATS["bronze_dark"])
+	_wheel(self, housing_top + Vector3(0, 0.05, 0), 0.24, MATS["iron_sprocket"], MATS["bronze_dark"])
 	_lantern_post(Vector3(9.78, PLATFORM_Y, 4.05), 2.3)
 	_merge_subtree(crank_node, pedal_nodes)
 	_merge_subtree(drum_node)
@@ -5303,8 +14769,13 @@ func _build_stage2_props() -> void:
 	add_child(motor_node)
 	boxm(motor_node, Vector3(0, 0.10, 0), Vector3(1.15, 0.20, 0.85), MATS["wood_dark"])
 	boxm(motor_node, Vector3(0, 0.42, 0), Vector3(0.95, 0.48, 0.70), MATS["steel_dark"])
+	# motor casing: teal machinery paint (PaintedMetal 011 gentle
+	# wear + oil streaks pooling low, batch 41); fins/base stay
+	# rusted steel, terminal box stays rubber
 	var motor_body := cylm(motor_node, Vector3(-0.08, 0.78, 0), 0.30, 0.30, 0.78,
-		_pmat(Color(0.16, 0.42, 0.44), 0.45, 0.35), Vector3(0, 0, PI / 2), 20)
+		_paint_gentle_mat(Color(0.13, 0.38, 0.40), 0.42, 0.19,
+			false, 1.0, PLATFORM_Y + 0.40, 0.55),
+		Vector3(0, 0, PI / 2), 20)
 	for i in 5:
 		var fin := cylm(motor_node, Vector3(-0.38 + i * 0.15, 0.78, 0), 0.345, 0.345, 0.045,
 			MATS["steel_dark"], Vector3(0, 0, PI / 2), 20)
@@ -5337,15 +14808,18 @@ func _build_stage2_props() -> void:
 	_sign_board(self, cam_pos + Vector3(-0.85, 1.05, 0.55), 1.05, 0.52, 0.5, true)
 	_sign_text(self, cam_pos + Vector3(-0.80, 1.05, 0.62), "写真", "PHOTO", 0.34, 0.5, null, "", 0.85, 0.4)
 	# priority-pass lane sign + gold carpet at the queue entrance
-	boxm(self, Vector3(11.85, 0.035, 20.6), Vector3(1.05, 0.05, 3.6), _pmat(Color(0.72, 0.55, 0.22), 0.9))
-	cylm(self, Vector3(14.35, 1.05, 19.6), 0.055, 0.07, 2.1, MATS["bark_post"])
+	boxm(self, Vector3(11.85, 0.035, 20.6), Vector3(1.05, 0.05, 3.6),
+		_flag_cloth_mat(Color(1.02, 0.60, 0.23), Color(0.72, 0.55, 0.22), 0.71))
+	cylm(self, Vector3(14.35, 1.05, 19.6), 0.055, 0.07, 2.1, MATS["bark_sign_post_snow"])
+	_add_post_base(Vector3(14.35, 0, 19.6),
+			false)  # batch 78 sign-post foot
 	_sign_board(self, Vector3(14.35, 2.45, 19.6), 1.85, 0.68)
 	_sign_text(self, Vector3(14.35, 2.45, 19.70), "優先パス", "PRIORITY PASS", 0.44, 0.0, null, "", 1.6, 0.54)
 	_sign_chains(self, 3.05, Vector3(14.35, 2.80, 19.6), 0.70)
 	# merchandise display in front of the expedition shop: goods table,
 	# ride-photo board and a live price sign
 	var gt := Vector3(-14.15, 0, 17.9)
-	boxm(self, gt + Vector3(0, 0.78, 0), Vector3(0.85, 0.09, 2.5), MATS["wood_dark"])
+	boxm(self, gt + Vector3(0, 0.78, 0), Vector3(0.85, 0.09, 2.5), MATS["wood_counter"])
 	for lx in [-0.32, 0.32]:
 		for lz in [-1.1, 1.1]:
 			boxm(self, gt + Vector3(lx, 0.38, lz), Vector3(0.09, 0.76, 0.09), MATS["wood_dark"])
@@ -5355,12 +14829,12 @@ func _build_stage2_props() -> void:
 		var gx2 := gt.x - 0.22 + float(i % 2) * 0.44
 		var gz2 := gt.z - 1.05 + float(i / 2) * 0.42
 		if i % 3 == 0:
-			spherem(self, Vector3(gx2, 1.02, gz2), 0.17, _pmat(goods_cols[i % 6], 0.7), Vector3(1, 0.9, 1))
-			spherem(self, Vector3(gx2, 1.22, gz2), 0.11, _pmat(goods_cols[(i + 2) % 6], 0.7))
+			spherem(self, Vector3(gx2, 1.02, gz2), 0.17, _goods_plastic_mat(goods_cols[i % 6]), Vector3(1, 0.9, 1))
+			spherem(self, Vector3(gx2, 1.22, gz2), 0.11, _goods_plastic_mat(goods_cols[(i + 2) % 6]))
 		elif i % 3 == 1:
-			boxm(self, Vector3(gx2, 1.00, gz2), Vector3(0.30, 0.36, 0.30), _pmat(goods_cols[i % 6], 0.8))
+			boxm(self, Vector3(gx2, 1.00, gz2), Vector3(0.30, 0.36, 0.30), _goods_box_mat(goods_cols[i % 6]))
 		else:
-			cylm(self, Vector3(gx2, 1.02, gz2), 0.12, 0.14, 0.40, _pmat(goods_cols[i % 6], 0.55), Vector3.ZERO, 14)
+			cylm(self, Vector3(gx2, 1.02, gz2), 0.12, 0.14, 0.40, _can_mat(goods_cols[i % 6]), Vector3.ZERO, 14)
 	var pb := Vector3(-14.15, 0, 13.55)
 	for lz in [-0.95, 0.95]:
 		boxm(self, pb + Vector3(0, 0.85, lz), Vector3(0.10, 1.7, 0.10), MATS["wood_dark"])
@@ -5371,7 +14845,7 @@ func _build_stage2_props() -> void:
 				Vector3(0.03, 0.34, 0.42), MATS["white_paint"])
 			card.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			boxm(self, pb + Vector3(0.09, 1.86 - r * 0.42, -0.78 + c * 0.52),
-				Vector3(0.02, 0.20, 0.32), _pmat(goods_cols[(r * 4 + c) % 6], 0.6))
+				Vector3(0.02, 0.20, 0.32), _goods_plastic_mat(goods_cols[(r * 4 + c) % 6]))
 	_sign_board(self, pb + Vector3(0.05, 2.42, 0), 1.7, 0.58, PI / 2, true)
 	_sign_text(self, pb + Vector3(0.16, 2.42, 0), "ライド写真", "RIDE PHOTO", 0.36, PI / 2, null, "", 1.45, 0.44)
 	shop_price_label = label3d(self, Vector3(-13.75, 2.25, 15.8), "", 56,
@@ -5537,12 +15011,21 @@ func _rebuild_staff_visuals() -> void:
 			look % 8, 0.94 + float(look % 5) * 0.03)
 		add_child(person["node"])
 		var stand: Node3D = person["stand"]
-		var accent: Material = _pmat(accents[look % accents.size()], 0.7)
+		# batch 40: staff accessories wear the same photographed
+		# materials as the rest of the park -- Fabric 061 cloth weave
+		# (cap / accent band / scarf / guide flag / apron), ThatchedRoof
+		# straw (broom head), PaintedMetal 011 gentle wear (toolbox)
+		# and Plastic 013 B scuffed plastic (operator lamp), all CC0.
+		# Model-space projections ride with the idle sway, no swimming.
+		var accent: Material = _person_mat("cloth",
+			accents[look % accents.size()], look + 320)
+		var cap_mat: Material = _person_mat("cloth",
+			Color(0.16, 0.44, 0.42), look + 300)
 		# uniform cap with an accent band + neck scarf: no two staff alike
 		var cap_y := 1.80 if person.get("quat", false) else 1.905
-		cylm(stand, Vector3(0, cap_y, 0), 0.135 if person.get("quat", false) else 0.165, 0.155 if person.get("quat", false) else 0.185, 0.11, _pmat(Color(0.16, 0.44, 0.42), 0.8), Vector3.ZERO, 16)
+		cylm(stand, Vector3(0, cap_y, 0), 0.135 if person.get("quat", false) else 0.165, 0.155 if person.get("quat", false) else 0.185, 0.11, cap_mat, Vector3.ZERO, 16)
 		cylm(stand, Vector3(0, cap_y - 0.043, 0), 0.158 if person.get("quat", false) else 0.188, 0.162 if person.get("quat", false) else 0.192, 0.035, accent, Vector3.ZERO, 16)
-		boxm(stand, Vector3(0, cap_y - 0.06, 0.20 if person.get("quat", false) else 0.24), Vector3(0.23, 0.03, 0.16) if person.get("quat", false) else Vector3(0.27, 0.03, 0.19), _pmat(Color(0.16, 0.44, 0.42), 0.8))
+		boxm(stand, Vector3(0, cap_y - 0.06, 0.20 if person.get("quat", false) else 0.24), Vector3(0.23, 0.03, 0.16) if person.get("quat", false) else Vector3(0.27, 0.03, 0.19), cap_mat)
 		var scarf := cylm(stand, Vector3(0, 1.52, 0), 0.115, 0.135, 0.10, accent, Vector3.ZERO, 14)
 		scarf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		boxm(stand, Vector3(0.10, 1.30, 0.20), Vector3(0.11, 0.07, 0.03), MATS["gold"])
@@ -5553,22 +15036,20 @@ func _rebuild_staff_visuals() -> void:
 				boxm(stand, Vector3(0.56, 1.82, 0.14), Vector3(0.34, 0.24, 0.03), accent)
 			"cleaning":
 				beam(stand, Vector3(0.30, 1.25, 0.22), Vector3(0.52, 0.10, 0.48), 0.025, MATS["wood"])
-				boxm(stand, Vector3(0.54, 0.09, 0.50), Vector3(0.10, 0.18, 0.34), _pmat(Color(0.78, 0.64, 0.34), 0.95))
+				boxm(stand, Vector3(0.54, 0.09, 0.50), Vector3(0.10, 0.18, 0.34), MATS["thatch"])
 			"complaint":
 				boxm(stand, Vector3(-0.30, 1.02, 0.24), Vector3(0.30, 0.42, 0.04), MATS["wood"])
 				boxm(stand, Vector3(-0.30, 1.04, 0.27), Vector3(0.24, 0.34, 0.02), MATS["white_paint"])
 			"shop":
-				boxm(stand, Vector3(0, 1.02, 0.205), Vector3(0.42, 0.72, 0.04), _pmat(Color(0.88, 0.82, 0.68), 0.9))
+				boxm(stand, Vector3(0, 1.02, 0.205), Vector3(0.42, 0.72, 0.04), _person_mat("cloth", Color(0.88, 0.82, 0.68), look + 340))
 			"maintenance":
-				boxm(stand, Vector3(0.42, 0.22, 0.18), Vector3(0.46, 0.30, 0.26), _pmat(Color(0.68, 0.26, 0.20), 0.6, 0.2))
+				boxm(stand, Vector3(0.42, 0.22, 0.18), Vector3(0.46, 0.30, 0.26), _paint_gentle_mat(Color(0.68, 0.26, 0.20), 0.5, float(look), true))
 				boxm(stand, Vector3(0.42, 0.42, 0.18), Vector3(0.30, 0.06, 0.08), MATS["steel_dark"])
 			"operator":
 				boxm(stand, Vector3(0.34, 1.18, 0.22), Vector3(0.10, 0.16, 0.10), MATS["black"])
-				var lamp_m := _pmat(Color(0.30, 0.90, 0.40), 0.3)
-				lamp_m.emission_enabled = true
-				lamp_m.emission = Color(0.30, 0.90, 0.40)
-				lamp_m.emission_energy_multiplier = 1.2
-				spherem(stand, Vector3(0.34, 1.30, 0.22), 0.045, lamp_m)
+				spherem(stand, Vector3(0.34, 1.30, 0.22), 0.045,
+					_plastic_glass_mat(0.0, Color(0.30, 0.90, 0.40),
+						float(look), 1.2))
 		var merge_exclude: Array = [person["joints"]["sh_l"],
 			person["joints"]["sh_r"], person["joints"]["hip_l"],
 			person["joints"]["hip_r"]]
@@ -6082,7 +15563,10 @@ func _build_car_body(car: Node3D, ci: int, slot: int, paint: Material) -> void:
 	var photo := _car_variant(slot) == "photo"
 	var body_m: Material = MATS["steel"] if photo else MATS["wood"]
 	var trim_m: Material = MATS["steel_dark"] if photo else MATS["wood_dark"]
-	var seat_m: Material = MATS["black"] if photo else MATS["leather"]
+	var seat_m: Material = MATS["leather_seat_dark"] if photo \
+			else MATS["leather_seat"]
+	var back_m: Material = MATS["leather_back_dark"] if photo \
+			else MATS["leather_back"]
 	var sill := CAR_NOTCH_SILL_Y
 	var top_y := 0.86
 	# wall panels stop above the rail top (local y=0) so the body
@@ -6100,7 +15584,7 @@ func _build_car_body(car: Node3D, ci: int, slot: int, paint: Material) -> void:
 	# yellow edge stripes on both threshold lips (platform side)
 	for sx0 in [-0.72, 0.72]:
 		boxm(car, Vector3(sx0, sill + 0.004, CAR_NOTCH_Z),
-			Vector3(0.10, 0.008, CAR_NOTCH_HALF * 2.0), MATS["yellow"])
+			Vector3(0.10, 0.008, CAR_NOTCH_HALF * 2.0), MATS["yellow_line"])
 	# interior step up from the threshold to the seat floor
 	boxm(car, Vector3(0, 0.02, CAR_NOTCH_Z), Vector3(1.28, 0.08, 0.66), trim_m)
 	boxm(car, Vector3(0, 0.34, 0.10), Vector3(1.28, 0.07, 0.90), trim_m)
@@ -6156,30 +15640,22 @@ func _build_car_body(car: Node3D, ci: int, slot: int, paint: Material) -> void:
 		spherem(car, Vector3(0, 0.42, -1.20), 0.66, trim_m, Vector3(1.02, 0.60, 0.52))
 		boxm(car, Vector3(0, 0.22, -1.42), Vector3(0.9, 0.20, 0.08), MATS["steel_dark"])
 		for hx in [-0.44, 0.44]:
-			var hl := _pmat(Color(1.0, 0.94, 0.72), 0.25)
-			hl.emission_enabled = true
-			hl.emission = Color(1.0, 0.92, 0.66)
-			hl.emission_energy_multiplier = 1.4
-			cylm(car, Vector3(hx, 0.50, -1.40), 0.11, 0.11, 0.07, hl, Vector3(PI / 2, 0, 0), 18)
+			cylm(car, Vector3(hx, 0.50, -1.40), 0.11, 0.11, 0.07, MATS["headlight"], Vector3(PI / 2, 0, 0), 18)
 			cylm(car, Vector3(hx, 0.50, -1.38), 0.135, 0.135, 0.05, MATS["steel"], Vector3(PI / 2, 0, 0), 18)
 	if ci == 5:
 		for hx in [-0.44, 0.44]:
-			var tl := _pmat(Color(0.80, 0.16, 0.14), 0.3)
-			tl.emission_enabled = true
-			tl.emission = Color(0.85, 0.14, 0.12)
-			tl.emission_energy_multiplier = 1.0
-			cylm(car, Vector3(hx, 0.50, 1.14), 0.09, 0.09, 0.06, tl, Vector3(PI / 2, 0, 0), 16)
+			cylm(car, Vector3(hx, 0.50, 1.14), 0.09, 0.09, 0.06, MATS["taillight"], Vector3(PI / 2, 0, 0), 16)
 	# coupler
 	boxm(car, Vector3(0, 0.24, 1.22), Vector3(0.22, 0.14, 0.28), MATS["steel_dark"])
 	# floor + forward-facing bench seat, divider, headrests (unchanged
 	# seat position/height: seated pose and lap bars stay aligned)
 	boxm(car, Vector3(0, 0.66, 0.10), Vector3(1.34, 0.06, 1.70), trim_m)
 	boxm(car, Vector3(0, 0.68, 0.32), Vector3(1.28, 0.13, 0.56), seat_m)
-	var back := boxm(car, Vector3(0, 0.92, 0.62), Vector3(1.28, 0.46, 0.13), seat_m)
+	var back := boxm(car, Vector3(0, 0.92, 0.62), Vector3(1.28, 0.46, 0.13), back_m)
 	back.rotation.x = 0.10
 	boxm(car, Vector3(0, 0.82, 0.30), Vector3(0.07, 0.34, 0.5), seat_m)
 	for hx in SEAT_X:
-		boxm(car, Vector3(hx, 1.20, 0.66), Vector3(0.44, 0.20, 0.10), seat_m)
+		boxm(car, Vector3(hx, 1.20, 0.66), Vector3(0.44, 0.20, 0.10), back_m)
 	# bogies: frame, axles, flanged wheels. Wheel tread bottom sits
 	# exactly on the rail top (car-local y=0), so the body visibly
 	# rides on the wheels with a gap under the chassis.
@@ -6214,10 +15690,25 @@ func _build_train() -> void:
 
 func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 	# paint + lap-bar pad share one material per coaster so the colour
-	# setting recolours the whole train (both trains of coaster 1)
-	var paint := _pmat(CAR_COLORS[c_color[slot]], 0.45, 0.12)
+	# setting recolours the whole train (both trains of coaster 1).
+	# Gentle-wear paint PBR in local space: chips/mottle/orange-peel
+	# ride with the car instead of swimming through a world texture
+	var paint := _paint_gentle_mat(CAR_COLORS[c_color[slot]], 0.34,
+			0.37 + float(slot) * 0.29, true)
 	car_paint_mats[slot].append(paint)
 	_mark_live(paint)
+	# lap-bar pad shell: same paint, but its own material so the
+	# top can hold thin local-space winter snow (batch 59)
+	# without snowing the body stripes; still recolours with the
+	# car colour setting via car_paint_mats. The capsule's
+	# model-space up is +X until merging bakes it into pivot
+	# space (then +Y).
+	var pad_paint := _paint_gentle_mat(CAR_COLORS[c_color[slot]],
+			0.34, 0.54 + float(slot) * 0.29, true, 0.0, 0.0, 1.1,
+			0.72, 0.26, 1.0 if geometry_merge_enabled else 2.0,
+			Vector2(4.2, 9.9))
+	car_paint_mats[slot].append(pad_paint)
+	_mark_live(pad_paint)
 	for ci in 6:
 		var car := Node3D.new()
 		add_child(car)
@@ -6246,7 +15737,7 @@ func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 			cap.radius = 0.09
 			cap.height = 0.72
 			cap.radial_segments = 14
-			cap.material = paint
+			cap.material = pad_paint
 			pad.mesh = cap
 			pad.position = Vector3(0, 0.40, 0.46)
 			pad.rotation.z = PI / 2
@@ -6256,7 +15747,7 @@ func _build_one_train(car_list: Array, bar_list: Array, slot: int) -> void:
 			ccap.radius = 0.075
 			ccap.height = 0.62
 			ccap.radial_segments = 12
-			ccap.material = MATS["leather"]
+			ccap.material = MATS["leather_cushion"]
 			cushion.mesh = ccap
 			cushion.position = Vector3(0, 0.375, 0.505)
 			cushion.rotation.z = PI / 2
@@ -6357,7 +15848,8 @@ func _head(parent: Node, center: Vector3, f: float, skin_m: Material, hair_m: Ma
 		# visible GeometryInstance count stays under the Web limit
 		spherem(head, Vector3.ZERO, 0.19, skin_m, Vector3(face_w, 1.06, 0.98))
 		spherem(head, Vector3(0, 0.055, -f * 0.03), 0.195, hair_m, Vector3(face_w, 0.92, 0.98))
-		var pupil_m := _pmat(Color(0.10, 0.08, 0.07), 0.25)
+		var pupil_m := _pmat(Color(0.10, 0.08, 0.07), 0.10)
+		pupil_m.metallic_specular = 0.85
 		for ax in [-1.0, 1.0]:
 			spherem(head, Vector3(ax * eye_dx, 0.018, f * 0.165), eye_r * 0.7, pupil_m)
 		return
@@ -6367,8 +15859,10 @@ func _head(parent: Node, center: Vector3, f: float, skin_m: Material, hair_m: Ma
 	for ax in [-1.0, 1.0]:
 		spherem(head, Vector3(ax * 0.175 * face_w, -0.015, 0), 0.045, skin_m, Vector3(0.45, 0.85, 0.65))
 	# eyes: white + pupil + highlight, eyelid line above
-	var white_m := _pmat(Color(0.97, 0.96, 0.94), 0.35)
-	var pupil_m := _pmat(Color(0.10, 0.08, 0.07), 0.25)
+	var white_m := _pmat(Color(0.97, 0.96, 0.94), 0.16)
+	white_m.metallic_specular = 0.72
+	var pupil_m := _pmat(Color(0.10, 0.08, 0.07), 0.10)
+	pupil_m.metallic_specular = 0.85
 	for ax in [-1.0, 1.0]:
 		spherem(head, Vector3(ax * eye_dx, 0.018, f * 0.158), eye_r, white_m, Vector3(1.0, 1.18, 0.55))
 		spherem(head, Vector3(ax * eye_dx, 0.020, f * (0.158 + eye_r * 0.42)), eye_r * 0.52, pupil_m, Vector3(1.0, 1.1, 0.5))
@@ -6376,25 +15870,28 @@ func _head(parent: Node, center: Vector3, f: float, skin_m: Material, hair_m: Ma
 		var brow := boxm(head, Vector3(ax * eye_dx, 0.088, f * 0.168), Vector3(0.072, 0.015, 0.02), hair_m)
 		brow.rotation.z = -ax * brow_tilt
 		brow.rotation.y = ax * f * 0.18
-	# nose: bridge + tip
-	var nose_m := _pmat(skin_m.albedo_color.darkened(0.07), 0.62)
+	# nose: bridge + tip (skin material carries its tint as meta)
+	var skin_col: Color = skin_m.get_meta("base_tint") \
+			if skin_m.has_meta("base_tint") else Color(0.9, 0.7, 0.55)
+	var nose_m := _person_mat("skin", skin_col.darkened(0.07), 91)
 	var nose := cylm(head, Vector3(0, -0.028, f * 0.178), 0.010 * nose_s, 0.027 * nose_s, 0.075, nose_m, Vector3.ZERO, 10)
 	nose.rotation.x = f * 1.25
 	spherem(head, Vector3(0, -0.058, f * 0.190), 0.021 * nose_s, nose_m, Vector3(1.15, 0.8, 0.9))
 	# mouth: center line + upturned corners scaled by smile
-	var mouth_m := _pmat(Color(0.45, 0.22, 0.20), 0.6)
+	var mouth_m := _person_mat("skin", Color(0.52, 0.26, 0.23), 93)
 	boxm(head, Vector3(0, -0.118, f * 0.160), Vector3(mouth_w, 0.013, 0.018), mouth_m)
 	for ax in [-1.0, 1.0]:
 		var corner := boxm(head, Vector3(ax * (mouth_w * 0.5 + 0.008), -0.118 + smile * 0.016, f * 0.152),
 			Vector3(0.026, 0.011, 0.016), mouth_m)
 		corner.rotation.z = ax * smile * 0.9
 	# subtle cheeks
-	var cheek_m := _pmat(Color(0.94, 0.62, 0.55), 0.8)
+	var cheek_m := _person_mat("skin", Color(0.95, 0.63, 0.55), 95)
 	for ax in [-1.0, 1.0]:
 		spherem(head, Vector3(ax * 0.105, -0.062, f * 0.138), 0.034, cheek_m, Vector3(1.0, 0.72, 0.4))
 	# glasses for two of the eight
 	if v == 2 or v == 5:
-		var frame_m := _pmat(Color(0.16, 0.15, 0.17), 0.4, 0.3)
+		var frame_m := _hand_item_mat(3, Color(0.16, 0.11, 0.07),
+				float(v))
 		for ax in [-1.0, 1.0]:
 			var ex: float = ax * eye_dx
 			boxm(head, Vector3(ex, 0.062, f * 0.185), Vector3(0.088, 0.012, 0.012), frame_m)
@@ -6521,11 +16018,14 @@ func _make_person(shirt: Color, pants: Color, skin: Color, hair: Color, style: i
 			return qp
 	var root := Node3D.new()
 	root.scale = Vector3.ONE * hscale
-	var shirt_m := _tmat(_noise_tex(80 + style, 0.18, 0.08, 0.6), shirt, 0.92)
-	var pants_m := _tmat(_noise_tex(90 + style, 0.18, 0.08, 0.6), pants, 0.94)
-	var skin_m := _pmat(skin, 0.62)
-	var hair_m := _pmat(hair, 0.78)
-	var shoe_m := _pmat(Color(0.22, 0.20, 0.20), 0.6)
+	# cloth weave / skin / hair strands / leather shoes (batch 38)
+	var shirt_m := _person_mat("cloth", shirt, style)
+	var pants_m := _person_mat("cloth", pants, style + 40)
+	var skin_m := _person_mat("skin", skin, style + 80)
+	var hair_m := _person_mat("hair", hair, style + 120)
+	var shoe_m: Material = _leather_mat(Color(0.40, 0.36, 0.38))
+	if shoe_m == null:
+		shoe_m = _pmat(Color(0.22, 0.20, 0.20), 0.6)
 	# ---- standing / walking rig (faces +z), with shoulder/elbow/wrist and hip/knee/ankle joints ----
 	var stand := Node3D.new()
 	root.add_child(stand)
@@ -6790,10 +16290,16 @@ func _seasonal_outfit(parent: Node, seed_v: int, uniform: bool, quat := false) -
 			"autumn": [Color(0.85, 0.48, 0.20)], "winter": [Color(0.72, 0.20, 0.24)],
 		}
 	var out := {}
+	var season_idx := 0
 	for season in ["spring", "summer", "autumn", "winter"]:
 		var cols: Array = palettes[season]
-		var main_m := _pmat(cols[absi(seed_v) % cols.size()], 0.88)
-		var trim_m := _pmat(Color(0.96, 0.93, 0.86), 0.9)
+		# cloth weave PBR (batch 38); winter coat is quilted
+		var main_m := _person_mat("cloth",
+			cols[absi(seed_v) % cols.size()],
+			seed_v + season_idx * 17, season == "winter")
+		var trim_m := _person_mat("cloth",
+			Color(0.96, 0.93, 0.86), seed_v + 200 + season_idx)
+		season_idx += 1
 		var root := Node3D.new()
 		parent.add_child(root)
 		match season:
@@ -6821,7 +16327,7 @@ func _seasonal_outfit(parent: Node, seed_v: int, uniform: bool, quat := false) -
 						Vector3(0, 0, sx * 0.18), 12)
 				cylm(root, Vector3(0, 1.93, 0), 0.175, 0.195, 0.11, main_m, Vector3.ZERO, 16)
 				boxm(root, Vector3(0, 1.875, 0.25), Vector3(0.30, 0.025, 0.20), main_m)
-				boxm(root, Vector3(0, 1.72 if quat else 1.76, 0.145 if quat else 0.205), Vector3(0.26 if quat else 0.34, 0.06, 0.025), MATS["black"])
+				boxm(root, Vector3(0, 1.72 if quat else 1.76, 0.145 if quat else 0.205), Vector3(0.26 if quat else 0.34, 0.06, 0.025), _hand_item_mat(4, Color(0.07, 0.08, 0.10), float(absi(seed_v) % 7)))
 			"autumn":
 				# long jacket, scarf and sleeve cuffs
 				if not quat:
@@ -6958,13 +16464,19 @@ func _obtain_guest() -> Dictionary:
 	badge.visible = false
 	_merge_subtree(badge)
 	g["badge"] = badge
+	_attach_guest_items(g, idx)
+	passengers.append(g)
+	return g
+
+func _attach_guest_items(g: Dictionary, idx: int) -> void:
 	# umbrella for rainy days (shown only while it rains)
 	var umbrella := Node3D.new()
 	g["stand"].add_child(umbrella)
 	var um_cols := [Color(0.78, 0.30, 0.28), Color(0.28, 0.48, 0.78),
 		Color(0.90, 0.72, 0.28), Color(0.42, 0.66, 0.40)]
 	var canopy := cylm(umbrella, Vector3(0.16, 2.08, 0), 0.06, 0.62, 0.30,
-		_pmat(um_cols[idx % um_cols.size()], 0.85), Vector3.ZERO, 14)
+		_hand_item_mat(0, um_cols[idx % um_cols.size()],
+		float(idx % um_cols.size())), Vector3.ZERO, 14)
 	canopy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	beam(umbrella, Vector3(0.16, 1.18, 0), Vector3(0.16, 2.18, 0), 0.018, MATS["steel_dark"])
 	umbrella.visible = false
@@ -6972,14 +16484,14 @@ func _obtain_guest() -> Dictionary:
 	var bag := Node3D.new()
 	g["stand"].add_child(bag)
 	boxm(bag, Vector3(-0.38, 0.66, 0.14), Vector3(0.26, 0.34, 0.16),
-		_pmat(Color(0.78, 0.62, 0.36), 0.9))
-	boxm(bag, Vector3(-0.38, 0.86, 0.14), Vector3(0.16, 0.05, 0.04), MATS["wood_dark"])
-	boxm(bag, Vector3(-0.38, 0.70, 0.235), Vector3(0.17, 0.13, 0.02), MATS["white_paint"])
+		_hand_item_mat(1, Color(0.78, 0.62, 0.36)))
+	boxm(bag, Vector3(-0.38, 0.86, 0.14), Vector3(0.16, 0.05, 0.04),
+		_hand_item_mat(1, Color(0.52, 0.40, 0.24), 0.0, 0.0))
+	boxm(bag, Vector3(-0.38, 0.70, 0.235), Vector3(0.17, 0.13, 0.02),
+		_hand_item_mat(2, Color(0.94, 0.90, 0.82)))
 	bag.visible = false
 	_merge_subtree(bag)
 	g["bag"] = bag
-	passengers.append(g)
-	return g
 
 func _choose_coaster(personality := "relaxed") -> int:
 	# guests pick by appeal (prefab level + decorations), price and queue
@@ -7639,7 +17151,13 @@ func _apply_car_colors() -> void:
 	for slot in 2:
 		if slot < car_paint_mats.size():
 			for m in car_paint_mats[slot]:
-				(m as StandardMaterial3D).albedo_color = CAR_COLORS[c_color[slot]]
+				if m is ShaderMaterial:
+					(m as ShaderMaterial).set_shader_parameter(
+							"tint", CAR_COLORS[c_color[slot]])
+					m.set_meta("base_tint", CAR_COLORS[c_color[slot]])
+				else:
+					(m as StandardMaterial3D).albedo_color = \
+							CAR_COLORS[c_color[slot]]
 
 # ----- decorations -----
 func _decor_defs() -> Array:
@@ -7682,23 +17200,22 @@ func _build_decor_node(id: String) -> Node3D:
 		"torch":
 			cylm(root, Vector3(0, 0.75, 0), 0.05, 0.08, 1.5, MATS["bark_post"])
 			cylm(root, Vector3(0, 1.58, 0), 0.16, 0.09, 0.22, MATS["bronze_dark"], Vector3.ZERO, 12)
-			var flame := _pmat(Color(1.0, 0.62, 0.18), 0.4)
-			flame.emission_enabled = true
-			flame.emission = Color(1.0, 0.55, 0.14)
-			flame.emission_energy_multiplier = 2.2
-			spherem(root, Vector3(0, 1.88, 0), 0.17, flame, Vector3(0.8, 1.5, 0.8))
+			var flame_node := spherem(root, Vector3(0, 1.88, 0), 0.17,
+				MATS["flame"], Vector3(0.8, 1.5, 0.8))
+			flame_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			spherem(root, Vector3(0, 0.12, 0), 0.30, MATS["stone_dark"], Vector3(1.1, 0.5, 1.1))
 		"flag":
 			cylm(root, Vector3(0, 1.7, 0), 0.04, 0.06, 3.4, MATS["bark_post"])
 			spherem(root, Vector3(0, 3.48, 0), 0.09, MATS["gold"])
 			var banner := boxm(root, Vector3(0.55, 2.95, 0), Vector3(1.05, 0.62, 0.04),
-				_pmat(Color(0.72, 0.30, 0.20), 0.85))
+				_flag_cloth_mat(Color(1.38, 0.44, 0.31),
+					Color(0.72, 0.30, 0.20), 0.17))
 			banner.rotation.y = 0.12
 			boxm(root, Vector3(0.55, 2.95, 0.035), Vector3(0.30, 0.30, 0.02), MATS["gold"]).rotation.z = PI / 4
 			spherem(root, Vector3(0, 0.12, 0), 0.32, MATS["stone_dark"], Vector3(1.1, 0.5, 1.1))
 		"plant":
-			cylm(root, Vector3(0, 0.28, 0), 0.62, 0.48, 0.56, MATS["stone_dark"], Vector3.ZERO, 14)
-			cylm(root, Vector3(0, 0.58, 0), 0.58, 0.58, 0.08, _pmat(Color(0.30, 0.22, 0.16), 1.0), Vector3.ZERO, 14)
+			cylm(root, Vector3(0, 0.28, 0), 0.62, 0.48, 0.56, _prop_mat(3), Vector3.ZERO, 14)
+			cylm(root, Vector3(0, 0.58, 0), 0.58, 0.58, 0.08, MATS["dirt"], Vector3.ZERO, 14)
 			for i in 5:
 				var a := TAU * float(i) / 5.0
 				spherem(root, Vector3(cos(a) * 0.34, 0.95 + 0.12 * float(i % 2), sin(a) * 0.34),
@@ -7707,27 +17224,89 @@ func _build_decor_node(id: String) -> Node3D:
 			for i in 6:
 				var a2 := TAU * float(i) / 6.0 + 0.4
 				spherem(root, Vector3(cos(a2) * 0.52, 1.05, sin(a2) * 0.52), 0.07,
-					_pmat([Color(0.85, 0.45, 0.35), Color(0.92, 0.75, 0.32)][i % 2], 0.8))
+					_flower_mat([Color(0.85, 0.45, 0.35), Color(0.92, 0.75, 0.32)][i % 2], i % 2))
 		"sign":
 			for px in [-0.55, 0.55]:
-				cylm(root, Vector3(px, 0.65, 0), 0.05, 0.07, 1.3, MATS["bark_post"])
+				cylm(root, Vector3(px, 0.65, 0), 0.05, 0.07, 1.3, MATS["bark_sign_post_snow"])
 			_sign_board(root, Vector3(0, 1.55, 0), 1.7, 0.72)
 			_sign_text(root, Vector3(0, 1.55, 0.10), "探検", "EXPEDITION", 0.48, 0.0, null, "", 1.45, 0.56)
 		"fountain":
 			cylm(root, Vector3(0, 0.35, 0), 1.55, 1.70, 0.70, MATS["stone"], Vector3.ZERO, 22)
-			var water := _pmat(Color(0.30, 0.58, 0.72), 0.15, 0.1)
-			water.emission_enabled = true
-			water.emission = Color(0.16, 0.34, 0.48)
-			water.emission_energy_multiplier = 0.35
-			cylm(root, Vector3(0, 0.66, 0), 1.38, 1.38, 0.08, water, Vector3.ZERO, 22)
+			var basin_water := cylm(root, Vector3(0, 0.66, 0), 1.38, 1.38,
+				0.08, MATS["water_fountain"], Vector3.ZERO, 22)
+			basin_water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			cylm(root, Vector3(0, 1.05, 0), 0.20, 0.30, 1.4, MATS["stone_dark"], Vector3.ZERO, 14)
 			cylm(root, Vector3(0, 1.85, 0), 0.62, 0.42, 0.28, MATS["stone"], Vector3.ZERO, 16)
 			spherem(root, Vector3(0, 2.22, 0), 0.20, MATS["gold"])
 			for i in 6:
 				var a := TAU * float(i) / 6.0
-				beam(root, Vector3(0, 1.95, 0), Vector3(cos(a) * 1.15, 0.72, sin(a) * 1.15),
-					0.035, water, 8)
+				var jet := beam(root, Vector3(0, 1.95, 0),
+					Vector3(cos(a) * 1.15, 0.72, sin(a) * 1.15),
+					0.035, MATS["water_fall"], 8)
+				jet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_merge_subtree(root)
+	# batch 78: mode-4 soil ring at thin decor post feet
+	# (torch / flag pole / sign posts), one MultiMesh per
+	# item so it follows placement and removal; added after
+	# the subtree merge so it is not baked into the prop.
+	# batch 79: the remaining decor (bench / lantern /
+	# statue / plant / fountain) gets the same ring in the
+	# mode and size its fixed counterpart uses (batches
+	# 73/74), so placed props ground like the built-in
+	# ones. Entries are [pos, scale, mode]; the shared
+	# prop-base shader carries season (autumn leaves /
+	# winter snow), wet darkening and day dimming.
+	var feet: Array = []
+	match id:
+		"torch":
+			feet = [[Vector3.ZERO, Vector3(0.50, 0.22, 0.50), 4]]
+		"flag":
+			feet = [[Vector3.ZERO, Vector3(0.52, 0.22, 0.52), 4]]
+		"sign":
+			feet = [[Vector3(-0.55, 0, 0),
+						Vector3(0.34, 0.22, 0.34), 4],
+					[Vector3(0.55, 0, 0),
+						Vector3(0.34, 0.22, 0.34), 4]]
+		"bench":
+			feet = [[Vector3.ZERO, Vector3(1.62, 0.28, 0.70), 1]]
+		"lantern":
+			feet = [[Vector3.ZERO, Vector3(0.50, 0.40, 0.50), 2]]
+		"statue":
+			feet = [[Vector3.ZERO, Vector3(1.02, 0.32, 1.02), 3]]
+		"plant":
+			feet = [[Vector3.ZERO, Vector3(0.88, 0.30, 0.88), 3]]
+		"fountain":
+			feet = [[Vector3.ZERO, Vector3(2.18, 0.34, 2.18), 3]]
+	if not feet.is_empty():
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = _tree_base_mesh()
+		mm.instance_count = feet.size()
+		var ext := 1.4
+		for i in feet.size():
+			var fsc: Vector3 = feet[i][1]
+			ext = maxf(ext, maxf(fsc.x, fsc.z) + 0.25)
+			# round rings rotate for seed variety; the
+			# elliptical bench patch must stay aligned
+			var frot := float(i) * 2.4 \
+					if absf(fsc.x - fsc.z) < 0.01 else 0.0
+			mm.set_instance_transform(i, Transform3D(
+					Basis(Vector3.UP, frot).scaled(fsc),
+					(feet[i][0] as Vector3)
+						+ Vector3(0, 0.012, 0)))
+			mm.set_instance_color(i,
+					Color(1, 1, 1, float(feet[i][2])
+						+ 0.11 + float(i) * 0.37))
+		var ring := MultiMeshInstance3D.new()
+		ring.name = "DecorBaseRing"
+		ring.multimesh = mm
+		ring.material_override = _prop_base_material()
+		ring.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ring.custom_aabb = AABB(Vector3(-ext, -0.2, -ext),
+				Vector3(ext * 2.0, 0.6, ext * 2.0))
+		root.add_child(ring)
 	return root
 
 func _decor_valid(pos: Vector3) -> bool:
@@ -8127,9 +17706,7 @@ func _build_terrain() -> void:
 		warrays[Mesh.ARRAY_NORMAL] = wnormals
 		var wmesh := ArrayMesh.new()
 		wmesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, warrays)
-		var wmat := _pmat(Color(0.16, 0.42, 0.62, 0.72), 0.12)
-		wmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		wmesh.surface_set_material(0, wmat)
+		wmesh.surface_set_material(0, MATS["water"])
 		var wmi := MeshInstance3D.new()
 		wmi.mesh = wmesh
 		wmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -8185,15 +17762,17 @@ func _build_gimmick_structures(parent: Node, slot: int, offset: Vector3) -> void
 		var mid := (float(rec["s0"]) + float(rec["s1"])) * 0.5
 		var f3 := _frame_at(slot, mid)
 		var p3: Vector3 = f3["pos"]
-		var water_mat := _pmat(Color(0.16, 0.42, 0.62, 0.78), 0.15)
-		water_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		var pool := boxm(parent, Vector3(p3.x, 0.42, p3.z),
-			Vector3(4.6, 0.10, float(rec["s1"]) - float(rec["s0"]) + 3.0), water_mat)
+			Vector3(4.6, 0.10, float(rec["s1"]) - float(rec["s0"]) + 3.0),
+			MATS["water"])
 		pool.rotation.y = atan2(-(f3["tan"] as Vector3).x, -(f3["tan"] as Vector3).z)
+		pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		for sx3 in [-1.5, 1.5]:
 			var spray := boxm(parent, p3 + (f3["side"] as Vector3) * sx3
-				+ Vector3(0, 0.55, 0), Vector3(0.35, 1.1, 0.35), water_mat)
+				+ Vector3(0, 0.55, 0), Vector3(0.35, 1.1, 0.35),
+				MATS["water_fall"])
 			spray.rotation.z = sx3 * 0.35
+			spray.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func _span_speed_adjust(slot: int, s: float, target_v: float) -> float:
 	# Launch spans accelerate the train; inversion spans keep enough
@@ -8269,8 +17848,8 @@ func _c2_gate_leaf(hinge: Vector3, dir_sign: float, side: float) -> void:
 	c2_root.add_child(pivot)
 	var lw := GATE_HALF - 0.03
 	var mid := dir_sign * lw * 0.5
-	boxm(pivot, Vector3(mid, 1.08, 0), Vector3(lw, 0.10, 0.08), MATS["wood"])
-	boxm(pivot, Vector3(mid, 0.14, 0), Vector3(lw, 0.07, 0.06), MATS["wood_dark"])
+	boxm(pivot, Vector3(mid, 1.08, 0), Vector3(lw, 0.10, 0.08), MATS["wood_bench"])
+	boxm(pivot, Vector3(mid, 0.14, 0), Vector3(lw, 0.07, 0.06), MATS["wood_rail"])
 	boxm(pivot, Vector3(mid, 0.61, 0), Vector3(lw, 0.05, 0.045), MATS["bamboo"])
 	boxm(pivot, Vector3(dir_sign * (lw - 0.03), 0.61, 0), Vector3(0.06, 1.0, 0.06), MATS["wood_dark"])
 	for i in 3:
@@ -8289,6 +17868,7 @@ func _build_c2() -> void:
 	dynamic_signs = dynamic_signs.filter(func(e: Dictionary) -> bool:
 		return str(e.get("group", "")) != "c2")
 	c2_gate_pivots = []
+	c2_post_base_spots = []
 	wait2_sign_root = null
 	wait2_sign_text = ""
 	shop2_price_label = null
@@ -8317,14 +17897,15 @@ func _build_c2() -> void:
 	for seg in [[Vector3(30.5, 0, -45.5), Vector3(83.5, 0, -45.5)],
 			[Vector3(30.5, 0, -45.5), Vector3(30.5, 0, -18.6)],
 			[Vector3(83.5, 0, -45.5), Vector3(83.5, 0, -18.6)]]:
-		beam(c2_root, seg[0] + Vector3(0, 1.05, 0), seg[1] + Vector3(0, 1.05, 0), 0.05, MATS["wood_dark"])
-		beam(c2_root, seg[0] + Vector3(0, 0.55, 0), seg[1] + Vector3(0, 0.55, 0), 0.04, MATS["wood_dark"])
+		beam(c2_root, seg[0] + Vector3(0, 1.05, 0), seg[1] + Vector3(0, 1.05, 0), 0.05, MATS["wood_rail"])
+		beam(c2_root, seg[0] + Vector3(0, 0.55, 0), seg[1] + Vector3(0, 0.55, 0), 0.04, MATS["wood_rail"])
 	# boarding platform + roof + name sign
 	_platform_slab(c2_root, Vector3(0, 0, 5.08) + off, Vector3(24, 0, 8.25))
 	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.015, 5.08) + off, Vector3(24, 0.03, 8.25), MATS["sandstone"])
-	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.035, 1.50) + off, Vector3(24, 0.012, 0.42), MATS["yellow"])
+	boxm(c2_root, Vector3(0, PLATFORM_Y + 0.035, 1.50) + off, Vector3(24, 0.012, 0.42), MATS["yellow_line"])
 	var roof := boxm(c2_root, Vector3(0, PLATFORM_Y + 4.42, 5.1) + off, Vector3(25.6, 0.18, 9.2), MATS["thatch"])
 	roof.rotation.x = 0.045
+	_station_roof_underside(c2_root, off)
 	boxm(c2_root, Vector3(0, PLATFORM_Y + 4.08, 0.78) + off, Vector3(25.6, 0.62, 0.14), MATS["wood_dark"])
 	for px in [-12.35, -6.0, 0.0, 6.0, 12.35]:
 		boxm(c2_root, Vector3(px, PLATFORM_Y + 2.05, 8.85) + off, Vector3(0.17, 4.1, 0.17), MATS["support"])
@@ -8357,9 +17938,9 @@ func _build_c2() -> void:
 			var x1: float = edges[i] + off.x
 			var x2: float = edges[i + 1] + off.x
 			boxm(c2_root, Vector3((x1 + x2) * 0.5, PLATFORM_Y + 1.08, z),
-				Vector3(x2 - x1, 0.09, 0.08), MATS["wood_dark"])
+				Vector3(x2 - x1, 0.09, 0.08), MATS["wood_rail"])
 			boxm(c2_root, Vector3((x1 + x2) * 0.5, PLATFORM_Y + 0.14, z),
-				Vector3(x2 - x1, 0.07, 0.06), MATS["wood_dark"])
+				Vector3(x2 - x1, 0.07, 0.06), MATS["wood_rail"])
 			var nb := int((x2 - x1) / 0.24)
 			for j in nb + 1:
 				cylm(c2_root, Vector3(x1 + 0.06 + (x2 - x1 - 0.12) * float(j) / maxf(1.0, float(nb)),
@@ -8379,8 +17960,10 @@ func _build_c2() -> void:
 	_queue_rail(Vector3(-9.7, 0, 12.55) + off, Vector3(-9.7, 0, 16.4) + off, c2_root)
 	_queue_rail(Vector3(9.7, 0, 10.65) + off, Vector3(9.7, 0, 14.45) + off, c2_root)
 	for ax in [9.2, 11.8]:
-		cylm(c2_root, Vector3(ax, 1.9, 18.8) + off, 0.14, 0.18, 3.8, MATS["bark_log"])
-	cylm(c2_root, Vector3(10.5, 4.92, 18.8) + off, 0.13, 0.13, 4.6, MATS["bark_log"],
+		cylm(c2_root, Vector3(ax, 1.9, 18.8) + off, 0.14, 0.18, 3.8, MATS["bark_log_snow"])
+		_add_post_base(Vector3(ax, 0, 18.8) + off, true,
+				0.62)  # batch 78 log foot
+	cylm(c2_root, Vector3(10.5, 4.92, 18.8) + off, 0.13, 0.13, 4.6, MATS["bark_log_snow"],
 		Vector3(0, 0, PI / 2), 12)
 	_sign_board(c2_root, Vector3(10.5, 4.02, 18.8) + off, 4.7, 1.12)
 	_register_name_sign(1, c2_root, Vector3(10.5, 4.02, 18.90) + off, 0.58, 0.0, 4.25, 0.92)
@@ -8391,7 +17974,8 @@ func _build_c2() -> void:
 	_lantern_post(Vector3(8.9, 0, 18.8) + off, 2.7, c2_root)
 	_lantern_post(Vector3(12.1, 0, 18.8) + off, 2.7, c2_root)
 	var wb := Vector3(14.6, 0, 19.6) + off
-	cylm(c2_root, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["bark_post"])
+	cylm(c2_root, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["bark_sign_post_snow"])
+	_add_post_base(wb, true)  # batch 78 sign-post foot
 	_sign_board(c2_root, wb + Vector3(0, 2.02, 0), 1.45, 1.12)
 	_sign_text(c2_root, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30, 0.0, null, "c2", 1.2, 0.42)
 	wait2_sign_root = _carved_text(c2_root, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"], 1.20, 0.44)
@@ -8407,17 +17991,17 @@ func _build_c2() -> void:
 	var sp := Vector3(-17.2, 0, 15.8) + off
 	boxm(c2_root, sp + Vector3(0, 1.6, 0), Vector3(6.4, 3.2, 5.2), MATS["wood"])
 	boxm(c2_root, sp + Vector3(3.22, 1.35, 0), Vector3(0.10, 2.3, 4.4), MATS["black"])
-	boxm(c2_root, sp + Vector3(3.45, 0.95, 0), Vector3(0.65, 0.12, 4.6), MATS["wood_dark"])
+	boxm(c2_root, sp + Vector3(3.45, 0.95, 0), Vector3(0.65, 0.12, 4.6), MATS["wood_counter"])
 	for i in 3:
-		boxm(c2_root, sp + Vector3(3.30, 1.55 + i * 0.55, 0), Vector3(0.30, 0.07, 4.2), MATS["wood_dark"])
+		boxm(c2_root, sp + Vector3(3.30, 1.55 + i * 0.55, 0), Vector3(0.30, 0.07, 4.2), MATS["wood_counter"])
 		for j in 7:
 			cylm(c2_root, sp + Vector3(3.30, 1.78 + i * 0.55, -1.8 + j * 0.6), 0.13, 0.13, 0.40,
-				_pmat([Color(0.72, 0.44, 0.24), Color(0.38, 0.56, 0.42),
-					Color(0.85, 0.68, 0.30), Color(0.60, 0.34, 0.48)][(i + j) % 4], 0.5),
+				_can_mat([Color(0.72, 0.44, 0.24), Color(0.38, 0.56, 0.42),
+					Color(0.85, 0.68, 0.30), Color(0.60, 0.34, 0.48)][(i + j) % 4]),
 				Vector3.ZERO, 12)
-	var roof_l := boxm(c2_root, sp + Vector3(-1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch"])
+	var roof_l := boxm(c2_root, sp + Vector3(-1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch_shrine"])
 	roof_l.rotation.z = 0.42
-	var roof_r := boxm(c2_root, sp + Vector3(1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch"])
+	var roof_r := boxm(c2_root, sp + Vector3(1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch_shrine"])
 	roof_r.rotation.z = -0.42
 	_sign_board(c2_root, sp + Vector3(3.42, 3.32, 0), 4.3, 0.92, PI / 2)
 	_sign_text(c2_root, sp + Vector3(3.53, 3.32, 0), "探検用品店", "EXPEDITION SHOP", 0.66, PI / 2, null, "c2", 3.95, 0.74)
@@ -8433,15 +18017,21 @@ func _build_c2() -> void:
 	for e in name_signs:
 		if int(e["slot"]) == 1:
 			c2_exclude.append(e["node"])
+	_build_c2_post_bases()  # batch 77 post-foot rings
 	_merge_subtree(c2_root, c2_exclude)
 	_place_c2_train()
 
 func _crate_at(parent: Node, pos: Vector3) -> void:
-	boxm(parent, pos + Vector3(0, 0.33, 0), Vector3(0.66, 0.66, 0.66), MATS["wood"])
-	boxm(parent, pos + Vector3(0, 0.92, 0), Vector3(0.52, 0.52, 0.52), MATS["wood_dark"])
+	# mode-3 foot ring in the c2 post-base MultiMesh (81)
+	c2_post_base_spots.append([pos,
+			Vector3(0.63, 0.26, 0.63), 0.0, 3])
+	boxm(parent, pos + Vector3(0, 0.33, 0), Vector3(0.66, 0.66, 0.66), _prop_mat(0))
+	boxm(parent, pos + Vector3(0, 0.92, 0), Vector3(0.52, 0.52, 0.52), _prop_mat(0))
 
 func _barrel_at(parent: Node, pos: Vector3) -> void:
-	cylm(parent, pos + Vector3(0, 0.42, 0), 0.30, 0.34, 0.84, MATS["wood"], Vector3.ZERO, 16)
+	# mode-2 foot ring in the c2 post-base MultiMesh (81)
+	c2_post_base_spots.append([pos, Vector3(0.58, 0.30, 0.58), 0.0, 2])
+	cylm(parent, pos + Vector3(0, 0.42, 0), 0.30, 0.34, 0.84, _prop_mat(1), Vector3.ZERO, 16)
 	cylm(parent, pos + Vector3(0, 0.68, 0), 0.345, 0.345, 0.06, MATS["steel_dark"], Vector3.ZERO, 16)
 
 func _place_c2_train() -> void:
@@ -12132,21 +21722,21 @@ func _update_daylight(force := false) -> void:
 	var keys := [
 		{"elev": 24.0, "sun_x": 0.85, "sun_z": 0.45,
 			"sun_col": Color(1.0, 0.82, 0.62), "sun_e": 1.04,
-			"top": Color(0.24, 0.46, 0.72), "hor": Color(0.96, 0.81, 0.64), "curve": 0.045,
+			"top": Color(0.26, 0.48, 0.76), "hor": Color(0.88, 0.78, 0.68), "curve": 0.045,
 			"ghor": Color(0.72, 0.62, 0.52), "sky_e": 0.98,
 			"amb": Color(0.70, 0.72, 0.76), "amb_e": 0.78,
 			"fog": Color(0.81, 0.81, 0.79), "scatter": 0.34,
 			"cloud": Color(1.0, 0.88, 0.80, 0.82), "expo": 0.99},
 		{"elev": 58.0, "sun_x": 0.0, "sun_z": 0.78,
 			"sun_col": Color(1.0, 0.95, 0.86), "sun_e": 1.16,
-			"top": Color(0.18, 0.40, 0.68), "hor": Color(0.60, 0.73, 0.85), "curve": 0.07,
+			"top": Color(0.20, 0.44, 0.78), "hor": Color(0.62, 0.76, 0.88), "curve": 0.07,
 			"ghor": Color(0.55, 0.64, 0.68), "sky_e": 1.05,
 			"amb": Color(0.62, 0.67, 0.72), "amb_e": 0.82,
 			"fog": Color(0.66, 0.76, 0.84), "scatter": 0.22,
 			"cloud": Color(0.97, 0.98, 1.0, 0.82), "expo": 0.99},
 		{"elev": 11.0, "sun_x": -0.95, "sun_z": 0.42,
 			"sun_col": Color(1.0, 0.55, 0.32), "sun_e": 0.94,
-			"top": Color(0.13, 0.23, 0.50), "hor": Color(1.0, 0.50, 0.26), "curve": 0.05,
+			"top": Color(0.17, 0.29, 0.54), "hor": Color(0.67, 0.47, 0.51), "curve": 0.05,
 			"ghor": Color(0.55, 0.38, 0.34), "sky_e": 0.92,
 			"amb": Color(0.56, 0.53, 0.64), "amb_e": 0.68,
 			"fog": Color(0.92, 0.58, 0.42), "scatter": 0.48,
@@ -12176,19 +21766,329 @@ func _update_daylight(force := false) -> void:
 	sun_light.light_color = pick.call("sun_col")
 	sun_light.light_energy = num.call("sun_e") * dim
 	sun_light.shadow_opacity = 0.92 if weather == "sunny" else (0.72 if weather == "cloudy" else 0.55)
-	sky_mat.sky_top_color = pick.call("top")
-	sky_mat.sky_horizon_color = pick.call("hor")
-	sky_mat.ground_horizon_color = pick.call("ghor")
-	sky_mat.ground_bottom_color = pick.call("ghor").darkened(0.45)
-	sky_mat.sky_curve = num.call("curve")
-	sky_mat.energy_multiplier = num.call("sky_e") * lerpf(1.0, 0.82, grey)
+	# batch 65 sky shader drive: sunset gathers as the sun drops,
+	# overcast swallows the disc/glare and thickens the haze
+	var elev_deg := rad_to_deg(elev)
+	var sunset_amt := clampf(1.25 - elev_deg / 26.0, 0.0, 1.0)
+	# sky colours are authored in sRGB; source_color uniforms
+	# are converted to linear by the engine (batch 65)
+	sky_mat.set_shader_parameter("top_color",
+			(pick.call("top") as Color))
+	sky_mat.set_shader_parameter("horizon_color",
+			(pick.call("hor") as Color))
+	sky_mat.set_shader_parameter("ground_color",
+			(pick.call("ghor") as Color).darkened(0.30))
+	sky_mat.set_shader_parameter("sunset_color",
+			Color(1.0, 0.50, 0.24).lerp(grey_col, grey * 0.75))
+	sky_mat.set_shader_parameter("sun_color",
+			(pick.call("sun_col") as Color))
+	sky_mat.set_shader_parameter("haze_color",
+			(pick.call("fog") as Color))
+	sky_mat.set_shader_parameter("sun_dir", sun_dir)
+	sky_mat.set_shader_parameter("energy",
+			num.call("sky_e") * lerpf(1.0, 0.82, grey))
+	sky_mat.set_shader_parameter("sunset_amount",
+			sunset_amt * (1.0 - grey * 0.72))
+	sky_mat.set_shader_parameter("sun_visibility",
+			1.0 if weather == "sunny" else (0.025 if weather == "cloudy" else 0.004))
+	sky_mat.set_shader_parameter("haze_amount",
+			0.40 + grey * 0.40 + sunset_amt * 0.06)
 	env_ref.ambient_light_color = pick.call("amb")
 	env_ref.ambient_light_energy = num.call("amb_e") * lerpf(1.0, 0.90, grey)
 	env_ref.fog_light_color = pick.call("fog")
+	# horizon ring + ground distance haze (batch 66): same fog /
+	# sunset colours as the sky, fields and tree lines tinted by
+	# season (winter snow-pale) and dimmed toward evening; bad
+	# weather pulls the haze melt closer
+	var dusk66 := smoothstep(0.70, 1.0, t)
+	var season66 := _season()
+	var field66: Color = {"spring": Color(0.36, 0.52, 0.28),
+			"summer": Color(0.30, 0.48, 0.24),
+			"autumn": Color(0.52, 0.42, 0.24),
+			"winter": Color(0.86, 0.89, 0.93)}[season66]
+	var tree66: Color = {"spring": Color(0.16, 0.32, 0.18),
+			"summer": Color(0.13, 0.29, 0.16),
+			"autumn": Color(0.42, 0.26, 0.14),
+			"winter": Color(0.55, 0.62, 0.66)}[season66]
+	var dim66 := (0.45 + 0.55 * dim) * (1.0 - 0.38 * dusk66)
+	field66 = field66.lerp(grey_col, grey * 0.55).lerp(
+			pick.call("sun_col"), dusk66 * 0.22)
+	field66 = Color(field66.r * dim66, field66.g * dim66,
+			field66.b * dim66)
+	tree66 = tree66.lerp(grey_col, grey * 0.45).lerp(
+			pick.call("sun_col"), dusk66 * 0.15)
+	var tree_dim := (0.50 + 0.50 * dim) * (1.0 - 0.45 * dusk66)
+	tree66 = Color(tree66.r * tree_dim, tree66.g * tree_dim,
+			tree66.b * tree_dim)
+	var haze_begin66 := lerpf(90.0, 40.0, grey)
+	var haze_end66 := lerpf(300.0, 170.0, grey)
+	var sunset66: Color = Color(1.0, 0.50, 0.24).lerp(
+			grey_col, grey * 0.75)
+	var sunset_amt66 := sunset_amt * (1.0 - grey * 0.72)
+	if horizon_mat:
+		horizon_mat.set_shader_parameter("haze_color",
+				pick.call("fog"))
+		horizon_mat.set_shader_parameter("sunset_color", sunset66)
+		horizon_mat.set_shader_parameter("ground_color", field66)
+		horizon_mat.set_shader_parameter("tree_color", tree66)
+		horizon_mat.set_shader_parameter("sun_dir", sun_dir)
+		horizon_mat.set_shader_parameter("sunset_amount",
+				sunset_amt66)
+		horizon_mat.set_shader_parameter("energy",
+				num.call("sky_e") * lerpf(1.0, 0.82, grey))
+		horizon_mat.set_shader_parameter("haze_begin", haze_begin66)
+		horizon_mat.set_shader_parameter("haze_end", haze_end66)
+	for gk66 in ["grass", "grass_park", "dirt", "gravel",
+			"sandstone", "sidewalk", "plaza", "platform_top"]:
+		var gm66: Material = MATS.get(gk66)
+		if gm66 is ShaderMaterial:
+			var gsm66 := gm66 as ShaderMaterial
+			gsm66.set_shader_parameter("haze_color",
+					pick.call("fog"))
+			gsm66.set_shader_parameter("sunset_color", sunset66)
+			gsm66.set_shader_parameter("sunset_amount",
+					sunset_amt66)
+			gsm66.set_shader_parameter("haze_energy",
+					num.call("sky_e") * lerpf(1.0, 0.82, grey))
+			gsm66.set_shader_parameter("haze_begin", haze_begin66)
+			gsm66.set_shader_parameter("haze_end", haze_end66)
+	# near grass blades (batch 70): wind picks up in rain,
+	# tips catch the low sun toward evening
+	if leaf_litter_mat:
+		# fallen leaves (batch 71): dim with the day, darken and
+		# gloss when wet
+		leaf_litter_mat.set_shader_parameter("dim",
+				lerpf(0.30, 1.0, dim) * (1.0 - dusk66 * 0.55))
+		leaf_litter_mat.set_shader_parameter("wet",
+				1.0 if weather == "rain" else (0.35 if weather == "cloudy" else 0.0))
+	if tree_base_mat:
+		# tree-base mulch (batch 72): same day/wet drive as leaves
+		tree_base_mat.set_shader_parameter("dim",
+				lerpf(0.30, 1.0, dim) * (1.0 - dusk66 * 0.55))
+		tree_base_mat.set_shader_parameter("wet",
+				1.0 if weather == "rain" else (0.35 if weather == "cloudy" else 0.0))
+	if prop_base_mat:
+		# hedge/bench/lantern bases (batch 73): same drive
+		prop_base_mat.set_shader_parameter("dim",
+				lerpf(0.30, 1.0, dim) * (1.0 - dusk66 * 0.55))
+		prop_base_mat.set_shader_parameter("wet",
+				1.0 if weather == "rain" else (0.35 if weather == "cloudy" else 0.0))
+	for dwm in _deadwood_mats.values():
+		# deadwood (batch 85): rain soaks stump / log wood
+		if dwm is ShaderMaterial:
+			(dwm as ShaderMaterial).set_shader_parameter("wet",
+					1.0 if weather == "rain" else (0.35 if weather == "cloudy" else 0.0))
+	for mum in _mushroom_mats.values():
+		# mushroom (batch 86): rain glosses the cap
+		if mum is ShaderMaterial:
+			(mum as ShaderMaterial).set_shader_parameter("wet",
+					1.0 if weather == "rain" else (0.35 if weather == "cloudy" else 0.0))
+	if grass_blade_mat:
+		grass_blade_mat.set_shader_parameter("wind_strength",
+				1.7 if weather == "rain" else (0.85 if weather == "cloudy" else 0.55))
+		grass_blade_mat.set_shader_parameter("backlight",
+				sunset_amt66 * 0.08)
+		grass_blade_mat.set_shader_parameter("dim",
+				lerpf(0.30, 1.0, dim) * (1.0 - dusk66 * 0.55))
+	# aerial perspective (batch 67): facades, leaves and skyline
+	# roof concrete melt on a closer curve than the ground (they
+	# stand up into the sky, so the eye reads their saturation
+	# first); near park trees/hedges stay clear, bad weather
+	# pulls the melt in like the ground's
+	var haze_begin67 := lerpf(60.0, 30.0, grey)
+	var haze_end67 := lerpf(220.0, 140.0, grey)
+	for hk67 in ["facade1", "facade2", "facade3", "brick",
+			"foliage1", "foliage2", "foliage3", "foliage_palm",
+			"conifer", "tree_leaf", "tree_pine",
+			"roof_membrane", "roof_penthouse"]:
+		var hm67: Material = MATS.get(hk67)
+		if hm67 is ShaderMaterial:
+			var hsm67 := hm67 as ShaderMaterial
+			hsm67.set_shader_parameter("haze_color",
+					pick.call("fog"))
+			hsm67.set_shader_parameter("sunset_color", sunset66)
+			hsm67.set_shader_parameter("sunset_amount",
+					sunset_amt66)
+			hsm67.set_shader_parameter("haze_energy",
+					num.call("sky_e") * lerpf(1.0, 0.82, grey))
+			hsm67.set_shader_parameter("haze_begin", haze_begin67)
+			hsm67.set_shader_parameter("haze_end", haze_end67)
+			hsm67.set_shader_parameter("sun_dir", sun_dir)
+	# aerial perspective (batches 68-69): rooftop clutter +
+	# distant attractions on the same curve as the facades above
+	for hm68 in _haze_mats:
+		var hsm68 := hm68 as ShaderMaterial
+		hsm68.set_shader_parameter("haze_color",
+				pick.call("fog"))
+		hsm68.set_shader_parameter("sunset_color", sunset66)
+		hsm68.set_shader_parameter("sunset_amount",
+				sunset_amt66)
+		hsm68.set_shader_parameter("haze_energy",
+				num.call("sky_e") * lerpf(1.0, 0.82, grey))
+		hsm68.set_shader_parameter("haze_begin", haze_begin67)
+		hsm68.set_shader_parameter("haze_end", haze_end67)
+		hsm68.set_shader_parameter("sun_dir", sun_dir)
 	env_ref.fog_sun_scatter = num.call("scatter") * (1.0 - grey * 0.7)
 	env_ref.tonemap_exposure = num.call("expo")
-	if cloud_mat:
-		cloud_mat.albedo_color = pick.call("cloud")
+	# clouds: lit tops, blue-grey shadowed undersides, warm rim toward
+	# the sun; overcast/rain thickens and darkens them, winter pales
+	# the underside toward snow-sky brightness
+	var cloud_base: Color = pick.call("cloud")
+	var cloud_top := cloud_base.lightened(0.12)
+	var cloud_bot := Color(cloud_base.r * 0.52, cloud_base.g * 0.56,
+		cloud_base.b * 0.70)
+	var cloud_density := 0.90
+	if weather == "cloudy":
+		cloud_density = 0.97
+		cloud_top = cloud_top.darkened(0.02)
+		cloud_bot = cloud_bot.darkened(0.10)
+	elif weather == "rain":
+		cloud_density = 0.99
+		cloud_top = cloud_top.darkened(0.10)
+		cloud_bot = cloud_bot.darkened(0.25)
+	if _season() == "winter":
+		cloud_top = cloud_top.lerp(Color(0.94, 0.96, 1.0), 0.35)
+		cloud_bot = cloud_bot.lerp(Color(0.78, 0.82, 0.88), 0.35)
+		cloud_density = minf(cloud_density + 0.03, 0.99)
+	var cloud_rim: Color = pick.call("sun_col")
+	for cm in cloud_mats:
+		var sm := cm as ShaderMaterial
+		sm.set_shader_parameter("top_color", cloud_top)
+		sm.set_shader_parameter("bottom_color", cloud_bot)
+		sm.set_shader_parameter("rim_color", cloud_rim)
+		sm.set_shader_parameter("sun_dir", sun_dir)
+		sm.set_shader_parameter("density", cloud_density)
+	# background buildings: windows light up toward evening
+	var dusk := smoothstep(0.70, 1.0, t)
+	for fk in ["facade1", "facade2", "facade3", "brick"]:
+		var fm: Material = MATS.get(fk)
+		if fm is ShaderMaterial:
+			(fm as ShaderMaterial).set_shader_parameter("dusk", dusk)
+	# lantern shades: lit at dawn, off by day, on again from evening
+	# (closing holds t=1, so they stay lit through SUMMARY/MANAGEMENT)
+	var lit := maxf(dusk, (1.0 - smoothstep(0.0, 0.28, t)) * 0.75)
+	for lk in ["lampshade", "lamp_bulb"]:
+		var lm: Material = MATS.get(lk)
+		if lm is ShaderMaterial:
+			(lm as ShaderMaterial).set_shader_parameter("lit", lit)
+	# car running lights: dim by day, bright from evening
+	for lamp_spec in [["headlight", 0.55, 1.9], ["taillight", 0.45, 1.5],
+			["roof_beacon", 0.25, 2.4]]:
+		var cm: Material = MATS.get(lamp_spec[0])
+		var energy := lerpf(float(lamp_spec[1]), float(lamp_spec[2]), lit)
+		if cm is ShaderMaterial:
+			(cm as ShaderMaterial).set_shader_parameter(
+					"emission_energy", energy)
+		elif cm is StandardMaterial3D:
+			(cm as StandardMaterial3D).emission_energy_multiplier = energy
+	# water + torch flames: reflection tint follows the horizon/sky
+	# colours (orange at dusk, grey in rain), rain rings + dimmed
+	# glint, winter ice skin; flames glow stronger relative to the
+	# darkening park and shrink in rain
+	var water_sky: Color = (pick.call("hor") as Color).lerp(
+		pick.call("top"), 0.45)
+	var rain_amt := 1.0 if weather == "rain" else 0.0
+	var ice_amt := 1.0 if _season() == "winter" else 0.0
+	var water_deep := Color(0.03, 0.16, 0.26).lerp(
+		Color(0.03, 0.10, 0.19), dusk).lerp(grey_col, grey * 0.45)
+	for wm in _water_mats:
+		var wsm := wm as ShaderMaterial
+		wsm.set_shader_parameter("sky_color", water_sky)
+		wsm.set_shader_parameter("rain_amount", rain_amt)
+		wsm.set_shader_parameter("ice_amount", ice_amt)
+		if wsm.shader == _water_shader:
+			wsm.set_shader_parameter("deep_color", water_deep)
+			wsm.set_shader_parameter("glint", dim)
+	for fm2 in _flame_mats:
+		var fsm := fm2 as ShaderMaterial
+		fsm.set_shader_parameter("glow_boost", lerpf(0.92, 1.65, lit))
+		fsm.set_shader_parameter("rain_amount", rain_amt)
+	# guest hand items: rain soaks the umbrella canopy, dampens
+	# the paper bag and beads on the glasses (batch 43)
+	for hm in _hand_item_mats:
+		(hm as ShaderMaterial).set_shader_parameter("wet", rain_amt)
+	# snow cover: crystal glints follow the sun (killed by
+	# overcast, warmed at dusk), blue shadow tint greys out in
+	# bad weather and turns mauve toward evening; falling flakes
+	# tint the same way instead of staying noon-white (batch 44)
+	var snow_shade := Color(0.58, 0.67, 0.84).lerp(grey_col,
+		grey * 0.55).lerp(pick.call("hor"), dusk * 0.30)
+	for sm2 in _snow_mats:
+		var ssm := sm2 as ShaderMaterial
+		ssm.set_shader_parameter("sun_dir", sun_dir)
+		ssm.set_shader_parameter("sparkle_color", pick.call("sun_col"))
+		ssm.set_shader_parameter("sparkle_amount", dim)
+		ssm.set_shader_parameter("shade_tint", snow_shade)
+	# winter grass snow field (batch 45), path snow (batch 46),
+	# deck snow (batch 47), bench / fence / handrail snow
+	# (batch 48), sign / lantern cap snow (batch 50), arch
+	# log / sign post snow (batch 51), thatch roof snow
+	# (batch 52), pedal-top snow (batch 61) and drum barrel
+	# snow (batch 62) share the drive
+	for gk2 in ["grass", "grass_park", "dirt", "gravel", "sandstone",
+			"sidewalk", "plaza", "platform_top", "wood_deck",
+			"wood_bench", "wood_rail", "wood_counter",
+			"wood_pedal_l", "wood_pedal_r", "wood_drum",
+			"bark_rail",
+			"bark_post_snow", "bark_log_snow", "bark_sign_post_snow",
+			"wood_cap", "stone_cap", "curb_stone", "sign_stone",
+			"sign_stone_dark", "lampshade", "thatch",
+			"thatch_shrine"]:
+		var gm2: Material = MATS.get(gk2)
+		if gm2 is ShaderMaterial:
+			(gm2 as ShaderMaterial).set_shader_parameter(
+					"sun_dir", sun_dir)
+			(gm2 as ShaderMaterial).set_shader_parameter(
+					"sparkle_color", pick.call("sun_col"))
+			(gm2 as ShaderMaterial).set_shader_parameter(
+					"sparkle_amount", dim)
+			(gm2 as ShaderMaterial).set_shader_parameter(
+					"shade_tint", snow_shade)
+	# prop tops (batch 49) share the same snow drive
+	for pm3 in _prop_mat_cache.values():
+		if pm3 is ShaderMaterial:
+			var psm2 := pm3 as ShaderMaterial
+			psm2.set_shader_parameter("sun_dir", sun_dir)
+			psm2.set_shader_parameter("sparkle_color",
+				pick.call("sun_col"))
+			psm2.set_shader_parameter("sparkle_amount", dim)
+			psm2.set_shader_parameter("shade_tint", snow_shade)
+	# carousel canopy + awning canvas slopes (batch 53)
+	# + alighting canopy (batch 54) + ferris roofs/rim (55)
+	# + drop-tower top box / ring (56) + tower seats (57)
+	# + carousel horse backs / saddles (58) + trolley seats (59)
+	# + winch-bicycle saddle / grips (60) + pedal straps (61)
+	# + winch-drum rope wraps (62) + drum flanges (63)
+	# + pulley / sprocket rims (64)
+	for sm3 in _slope_snow_mats:
+		var ssm3 := sm3 as ShaderMaterial
+		ssm3.set_shader_parameter("sun_dir", sun_dir)
+		ssm3.set_shader_parameter("sparkle_color", pick.call("sun_col"))
+		ssm3.set_shader_parameter("sparkle_amount", dim)
+		ssm3.set_shader_parameter("shade_tint", snow_shade)
+	for wk2 in ["wood_bench", "wood_rail", "wood_cap",
+			"wood_pedal_l", "wood_pedal_r", "wood_drum"]:
+		var wm2: Material = MATS.get(wk2)
+		if wm2 != null and wm2.has_meta("cyl_mat"):
+			var csm := wm2.get_meta("cyl_mat") as ShaderMaterial
+			if csm != null:
+				csm.set_shader_parameter("sun_dir", sun_dir)
+				csm.set_shader_parameter("sparkle_color",
+						pick.call("sun_col"))
+				csm.set_shader_parameter("sparkle_amount", dim)
+				csm.set_shader_parameter("shade_tint", snow_shade)
+	for pm2 in _grass_patch_mats:
+		var psm := pm2 as ShaderMaterial
+		psm.set_shader_parameter("sun_dir", sun_dir)
+		psm.set_shader_parameter("sparkle_color", pick.call("sun_col"))
+		psm.set_shader_parameter("sparkle_amount", dim)
+		psm.set_shader_parameter("shade_tint", snow_shade)
+	if snow_flake_mat:
+		var flake_c := Color(0.98, 0.99, 1.0).lerp(
+			pick.call("hor"), dusk * 0.38)
+		flake_c = flake_c.lerp(grey_col, grey * 0.45)
+		flake_c.a = 0.92
+		snow_flake_mat.albedo_color = flake_c
 
 func _apply_weather_season() -> void:
 	# lighting / sky / fog per weather + time of day; foliage per season
@@ -12237,7 +22137,7 @@ func _apply_weather_season() -> void:
 		"winter": [Color(1.04, 1.08, 1.04), Color(0.84, 0.88, 0.86), 0.34],
 	}
 	for fk in ["foliage1", "foliage2", "foliage3", "foliage_palm",
-			"conifer", "tree_leaf", "tree_pine"]:
+			"conifer", "tree_leaf", "tree_pine", "moss"]:
 		if not MATS.has(fk):
 			continue
 		if MATS[fk] is ShaderMaterial:
@@ -12253,7 +22153,21 @@ func _apply_weather_season() -> void:
 		elif fk.begins_with("foliage") and fk.length() == 8:
 			(MATS[fk] as StandardMaterial3D).albedo_color = \
 				fol[season][int(fk.substr(7)) - 1]
-	# grass PBR: seasonal tint multiplier + flat-colour blend (winter snow)
+	# natural rock: winter snow rests on the top; the moss mats
+	# dull toward autumn and hide under the snow in winter
+	if MATS.has("rock") and MATS["rock"] is ShaderMaterial:
+		var rm := MATS["rock"] as ShaderMaterial
+		rm.set_shader_parameter("snow_mix",
+			0.85 if season == "winter" else 0.0)
+		var moss_tints := {
+			"spring": Color(0.92, 1.0, 0.86),
+			"summer": Color(0.86, 0.96, 0.80),
+			"autumn": Color(1.05, 0.92, 0.62),
+			"winter": Color(0.92, 1.0, 0.86),
+		}
+		rm.set_shader_parameter("moss_tint", moss_tints[season])
+	# grass PBR: seasonal tint + flat-colour blend; winter also lays
+	# the batch-44 snow field over it (snow_amount, batch 45)
 	var grass_season := {
 		"spring": [Color(1.0, 1.0, 1.0), 0.0],
 		"summer": [Color(0.90, 1.0, 0.86), 0.0],
@@ -12271,10 +22185,71 @@ func _apply_weather_season() -> void:
 				base_tint.g * mul.g, base_tint.b * mul.b))
 			gm.set_shader_parameter("season_color", grass_c[season])
 			gm.set_shader_parameter("season_mix", grass_season[season][1])
+			gm.set_shader_parameter("snow_amount",
+					1.0 if season == "winter" else 0.0)
 		else:
 			(MATS[gkey] as StandardMaterial3D).albedo_color = \
 				grass_c[season].lightened(0.08) if gkey == "grass_park" \
 				else grass_c[season]
+	# path snow (batch 46): thin winter cover on dirt / gravel /
+	# cobble / paving; deck (47) and bench / fence / handrail
+	# caps (48) follow the same season switch. Cover thickness
+	# is set per material in _build_materials, other seasons
+	# untouched
+	for pk2 in ["dirt", "gravel", "sandstone", "sidewalk", "plaza",
+			"platform_top", "wood_deck", "wood_bench",
+			"wood_rail", "wood_counter", "wood_pedal_l",
+			"wood_pedal_r", "wood_drum", "bark_rail",
+			"bark_post_snow", "bark_log_snow", "bark_sign_post_snow",
+			"wood_cap", "stone_cap", "curb_stone", "sign_stone",
+			"sign_stone_dark", "lampshade", "thatch",
+			"thatch_shrine"]:
+		if MATS.get(pk2) is ShaderMaterial:
+			(MATS[pk2] as ShaderMaterial).set_shader_parameter(
+				"snow_amount", 1.0 if season == "winter" else 0.0)
+		var pk_mat: Material = MATS.get(pk2)
+		if pk_mat != null and pk_mat.has_meta("cyl_mat"):
+			var pk_cyl := pk_mat.get_meta("cyl_mat") as ShaderMaterial
+			if pk_cyl != null:
+				pk_cyl.set_shader_parameter("snow_amount",
+					1.0 if season == "winter" else 0.0)
+	# prop tops (batch 49) follow the same season switch
+	for pm4 in _prop_mat_cache.values():
+		if pm4 is ShaderMaterial:
+			(pm4 as ShaderMaterial).set_shader_parameter(
+				"snow_amount", 1.0 if season == "winter" else 0.0)
+	# carousel canopy + awning canvas slopes (batch 53)
+	# + alighting canopy (batch 54) + ferris roofs/rim (55)
+	# + drop-tower top box / ring (56) + tower seats (57)
+	# + carousel horse backs / saddles (58) + trolley seats (59)
+	# + winch-bicycle saddle / grips (60) + pedal straps (61)
+	# + winch-drum rope wraps (62) + drum flanges (63)
+	# + pulley / sprocket rims (64)
+	for sm4 in _slope_snow_mats:
+		if sm4 is ShaderMaterial:
+			(sm4 as ShaderMaterial).set_shader_parameter(
+				"snow_amount", 1.0 if season == "winter" else 0.0)
+	# flower petals: autumn fade, winter snow cover (spring vivid,
+	# summer slightly sun-bleached)
+	var flower_season := {
+		"spring": [Color(0.36, 0.54, 0.26), 0.0],
+		"summer": [Color(0.80, 0.74, 0.58), 0.10],
+		"autumn": [Color(0.62, 0.38, 0.18), 0.38],
+		"winter": [Color(0.86, 0.89, 0.88), 0.62],
+	}
+	for fm_v in _flower_mats:
+		if fm_v is ShaderMaterial:
+			(fm_v as ShaderMaterial).set_shader_parameter(
+				"season_color", flower_season[season][0])
+			(fm_v as ShaderMaterial).set_shader_parameter(
+				"season_mix", flower_season[season][1])
+		elif fm_v is StandardMaterial3D:
+			var fbase2: Color = fm_v.get_meta("base_tint", Color.WHITE)
+			var fsc: Color = flower_season[season][0]
+			var flum := fbase2.get_luminance()
+			(fm_v as StandardMaterial3D).albedo_color = fbase2.lerp(
+				Color(fsc.r, fsc.g, fsc.b) * (0.30 + flum * 1.55),
+				float(flower_season[season][1]))
 	for pm_v in _grass_patch_mats:
 		var pm := pm_v as ShaderMaterial
 		var pbase: Color = pm.get_meta("base_tint", Color.WHITE)
@@ -12283,6 +22258,79 @@ func _apply_weather_season() -> void:
 			pbase.g * pmul.g, pbase.b * pmul.b))
 		pm.set_shader_parameter("season_color", grass_c[season])
 		pm.set_shader_parameter("season_mix", grass_season[season][1])
+		pm.set_shader_parameter("snow_amount",
+				1.0 if season == "winter" else 0.0)
+
+	# near grass blades (batch 70): spring vivid, summer deep,
+	# autumn dry straw, winter buried under snow (nearly gone)
+	if grass_blade_mat:
+		var blade_season := {
+			"spring": [Color(0.16, 0.34, 0.12), Color(0.42, 0.66, 0.26), 0.0],
+			"summer": [Color(0.11, 0.29, 0.09), Color(0.31, 0.55, 0.19), 0.0],
+			"autumn": [Color(0.30, 0.26, 0.10), Color(0.62, 0.50, 0.22), 0.15],
+			"winter": [Color(0.78, 0.83, 0.88), Color(0.92, 0.95, 0.98), 1.0],
+		}
+		grass_blade_mat.set_shader_parameter("base_color",
+				blade_season[season][0])
+		grass_blade_mat.set_shader_parameter("tip_color",
+				blade_season[season][1])
+		grass_blade_mat.set_shader_parameter("bury",
+				blade_season[season][2])
+	# fallen leaves (batch 71): sparse and dull in spring /
+	# summer, a full colourful scatter in autumn, nearly gone
+	# under the snow in winter
+	if leaf_litter_mat:
+		var leaf_season := {
+			"spring": [0.20, 0.45, 0.0],
+			"summer": [0.13, 0.35, 0.0],
+			"autumn": [1.0, 1.0, 0.0],
+			"winter": [0.07, 0.25, 1.0],
+		}
+		leaf_litter_mat.set_shader_parameter("amount",
+				leaf_season[season][0])
+		leaf_litter_mat.set_shader_parameter("vivid",
+				leaf_season[season][1])
+		leaf_litter_mat.set_shader_parameter("bury",
+				leaf_season[season][2])
+	# tree-base mulch (batch 72): grass fringe follows the lawn,
+	# autumn drops leaf litter on the ring, winter caps it in snow
+	if tree_base_mat:
+		var base_season := {
+			"spring": [Color(0.26, 0.46, 0.18), 0.06, 0.0],
+			"summer": [Color(0.22, 0.42, 0.15), 0.04, 0.0],
+			"autumn": [Color(0.44, 0.42, 0.18), 1.0, 0.0],
+			"winter": [Color(0.72, 0.78, 0.86), 0.05, 1.0],
+		}
+		tree_base_mat.set_shader_parameter("grass_color",
+				base_season[season][0])
+		tree_base_mat.set_shader_parameter("leaf_amt",
+				base_season[season][1])
+		tree_base_mat.set_shader_parameter("snow_amt",
+				base_season[season][2])
+	if prop_base_mat:
+		# prop bases (batch 73) share the tree-base season table
+		var prop_season := {
+			"spring": [Color(0.26, 0.46, 0.18), 0.06, 0.0],
+			"summer": [Color(0.22, 0.42, 0.15), 0.04, 0.0],
+			"autumn": [Color(0.44, 0.42, 0.18), 1.0, 0.0],
+			"winter": [Color(0.72, 0.78, 0.86), 0.05, 1.0],
+		}
+		prop_base_mat.set_shader_parameter("grass_color",
+				prop_season[season][0])
+		prop_base_mat.set_shader_parameter("leaf_amt",
+				prop_season[season][1])
+		prop_base_mat.set_shader_parameter("snow_amt",
+				prop_season[season][2])
+	for dwm2 in _deadwood_mats.values():
+		# deadwood (batch 85): autumn leaf shadow on cut faces
+		if dwm2 is ShaderMaterial:
+			(dwm2 as ShaderMaterial).set_shader_parameter("leaf_amt",
+					1.0 if season == "autumn" else 0.05)
+	for mum2 in _mushroom_mats.values():
+		# mushroom (batch 86): autumn leaf shadow on the cap
+		if mum2 is ShaderMaterial:
+			(mum2 as ShaderMaterial).set_shader_parameter("leaf_amt",
+					1.0 if season == "autumn" else 0.05)
 
 func _build_rain() -> void:
 	# falling streaks as one MultiMesh around the park (visible on rainy days)
@@ -12331,6 +22379,7 @@ func _build_snow() -> void:
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mesh.material = m
+	snow_flake_mat = m
 	snow_mm = MultiMesh.new()
 	snow_mm.transform_format = MultiMesh.TRANSFORM_3D
 	snow_mm.mesh = mesh
@@ -12343,7 +22392,8 @@ func _build_snow() -> void:
 	_update_snow(0.0)
 	snow_ground_root = Node3D.new()
 	add_child(snow_ground_root)
-	var snow_m := _pmat(Color(0.94, 0.96, 0.99), 0.96)
+	var snow_m := _snow_cover_mat()
+	snow_cover_mat = snow_m
 	var r := RandomNumberGenerator.new()
 	r.seed = 20261216
 	for i in 90:
@@ -13778,6 +23828,54 @@ func _reset_cycle() -> void:
 	if phase == Phase.OPEN:
 		_show_message(_t("次のお客さまをご案内できます", "Ready for the next guests"))
 
+# people LOD helpers (commit 507f872): one place decides the
+# 18m far state for guests and staff alike; staff person dicts
+# live in staff[i]["person"] (set by _rebuild_staff_visuals) and
+# are not in passengers, so nobody is advanced twice.
+func _apply_person_lod(p: Dictionary) -> void:
+	var far: bool = camera.global_position.distance_to(
+			p["node"].global_position) > 18.0
+	if p.get("lod_far", false) == far:
+		return
+	p["lod_far"] = far
+	_set_shadow_recursive(p["node"], not far)
+	if p.has("badge"):
+		p["badge"].visible = p["priority"] and not far
+	for hn in p.get("hair_nodes", []):
+		if is_instance_valid(hn):
+			hn.visible = not far
+	if p.has("season_outfits"):
+		var seated: bool = p.get("cur_anim", "") in ["drive", "pedal"]
+		for outfit_set in p["season_outfits"]:
+			for key in outfit_set:
+				outfit_set[key].visible = (key == _season()) \
+					and not far and not seated
+	var ap_lod: AnimationPlayer = p.get("anim")
+	if ap_lod:
+		ap_lod.callback_mode_process = AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL \
+			if (far or p.get("cur_anim", "") == "idle") \
+			else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
+		p["lod_accum"] = 0.0
+
+func _advance_person_manual(p: Dictionary, delta: float,
+		cam_fwd: Vector3) -> void:
+	if not (p.get("lod_far", false) or p.get("cur_anim", "") == "idle"):
+		return
+	p["lod_accum"] = minf(float(p.get("lod_accum", 0.0)) + delta, 0.25)
+	if float(p["lod_accum"]) < 0.1:
+		return
+	# behind the camera: keep the capped accumulation and skip
+	# the skinning work until the person is in front again
+	var to_person: Vector3 = p["node"].global_position \
+			- camera.global_position
+	if to_person.length_squared() > 1.0 \
+			and cam_fwd.dot(to_person.normalized()) < 0.0:
+		return
+	var ap_far: AnimationPlayer = p.get("anim")
+	if ap_far and ap_far.is_playing():
+		ap_far.advance(float(p["lod_accum"]))
+	p["lod_accum"] = 0.0
+
 # ---------- update ----------
 func _process(delta: float) -> void:
 	_update_daylight()
@@ -13793,74 +23891,29 @@ func _process(delta: float) -> void:
 		if guide_auto_timer <= 0.0:
 			guide_auto_timer = 0.8 / _training_factor()
 			_auto_guide_batch(0)
-	# people LOD (bodies are ~10-15k tris, skinning dominates): beyond
-	# 18m guests/staff stop casting shadows, hide hair/seasonal layers/
-	# badge, and their AnimationPlayer switches to manual advance at
-	# ~10Hz (accumulated, so motion speed is unchanged). Idle people
-	# are manual at any distance; people behind the camera are not
-	# advanced at all.
+	# people LOD (commit 507f872): beyond 18m guests and staff stop
+	# casting shadows and hide hair/seasonal layers/badge; idle
+	# people (queue, staff posts) are manual-advance at any
+	# distance. Manual advance runs at ~10Hz with the accumulated
+	# step capped at 0.25s, and people behind the camera are not
+	# advanced at all until they come back into view.
 	lod_timer -= delta
 	if lod_timer <= 0.0:
 		lod_timer = 0.5
-		for st in staff:
-			if not st.has("person") or not is_instance_valid(st.get("node")):
-				continue
-			var sp: Dictionary = st["person"]
-			var sfar: bool = camera.global_position.distance_to(
-				st["node"].global_position) > 18.0
-			if sp.get("lod_far", false) != sfar:
-				sp["lod_far"] = sfar
-				_set_shadow_recursive(st["node"], not sfar)
-				for hn in sp.get("hair_nodes", []):
-					if is_instance_valid(hn):
-						hn.visible = not sfar
-				var sap: AnimationPlayer = sp.get("anim")
-				if sap:
-					sap.callback_mode_process = \
-						AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 		for p in passengers:
 			if p["phase"] == "gone" or not p["node"].visible:
 				continue
-			var far: bool = camera.global_position.distance_to(p["node"].global_position) > 18.0
-			if p.get("lod_far", false) != far:
-				p["lod_far"] = far
-				_set_shadow_recursive(p["node"], not far)
-				if p.has("badge"):
-					p["badge"].visible = p["priority"] and not far
-				for hn in p.get("hair_nodes", []):
-					if is_instance_valid(hn):
-						hn.visible = not far
-				if p.has("season_outfits"):
-					for outfit_set in p["season_outfits"]:
-						for key in outfit_set:
-							outfit_set[key].visible = (key == _season()) and not far
-				var ap_lod: AnimationPlayer = p.get("anim")
-				if ap_lod:
-					ap_lod.callback_mode_process = AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL if far or p.get("cur_anim", "") == "idle" else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
-					p["lod_accum"] = 0.0
+			_apply_person_lod(p)
+		for st in staff:
+			if st.has("person") and is_instance_valid(st.get("node")):
+				_apply_person_lod(st["person"])
+	var cam_fwd := -camera.global_transform.basis.z
 	for p in passengers:
-		if p["phase"] == "gone":
-			continue
-		if not p.get("lod_far", false) and p.get("cur_anim", "") != "idle":
-			continue
-		p["lod_accum"] = minf(float(p.get("lod_accum", 0.0)) + delta, 0.25)
-		if float(p["lod_accum"]) >= 0.1:
-			if not camera.is_position_behind(p["node"].global_position):
-				var ap_far: AnimationPlayer = p.get("anim")
-				if ap_far and ap_far.is_playing():
-					ap_far.advance(float(p["lod_accum"]))
-			p["lod_accum"] = 0.0
+		if p["phase"] != "gone":
+			_advance_person_manual(p, delta, cam_fwd)
 	for st in staff:
-		if not st.has("person") or not is_instance_valid(st.get("node")):
-			continue
-		var sp2: Dictionary = st["person"]
-		sp2["lod_accum"] = minf(float(sp2.get("lod_accum", 0.0)) + delta, 0.25)
-		if float(sp2["lod_accum"]) >= 0.1:
-			if not camera.is_position_behind(st["node"].global_position):
-				var sap2: AnimationPlayer = sp2.get("anim")
-				if sap2 and sap2.is_playing():
-					sap2.advance(float(sp2["lod_accum"]))
-			sp2["lod_accum"] = 0.0
+		if st.has("person") and is_instance_valid(st.get("node")):
+			_advance_person_manual(st["person"], delta, cam_fwd)
 	# air gates animate: each car's pair of doors swings toward the platform
 	gate_open = move_toward(gate_open, gate_target, delta * 1.4)
 	gate_open_alight = move_toward(gate_open_alight, gate_target_alight, delta * 1.4)
@@ -13890,6 +23943,7 @@ func _process(delta: float) -> void:
 	# (ratchet clicks tooth by tooth, pawl blocks any swing back);
 	# staff then pull-test it (short tug against the pawl) to confirm.
 	# Opening at alighting is a smooth powered release swing up/forward.
+	# only the trains that exist join the bar cache (507f872)
 	var bar_sizes := Vector3i(bars.size(),
 		train2_bars.size() if up_second_train else 0,
 		c2_bars.size() if c_lv[1] > 0 else 0)
@@ -15933,6 +25987,1693 @@ func _setup_shot(n: int) -> void:
 			camera.global_position = Vector3(7.6, 3.6, 24.6)
 			camera.look_at(Vector3(10.5, 3.7, 18.8))
 			_update_daylight(true)
+		107:
+			# moss PBR: clumps on the stepped pyramid, close angle
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(7.5, 4.2, -6.0)
+			camera.look_at(Vector3(-0.5, 2.1, -12.8))
+			_update_daylight(true)
+		108:
+			# rail PBR: along the east throat rails, low close angle
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(15.5, 4.35, 3.4)
+			camera.look_at(Vector3(0.0, 3.15, -0.3))
+			_update_daylight(true)
+		109:
+			# rail/support PBR: A-frame supports under the east climb
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(25.0, 4.6, 5.0)
+			camera.look_at(Vector3(16.0, 3.6, -3.5))
+			_update_daylight(true)
+		110:
+			# sleeper PBR: weathered ties + bolt plates, east throat
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(18.5, 4.15, 3.1)
+			camera.look_at(Vector3(9.0, 3.1, -0.4))
+			_update_daylight(true)
+		111:
+			# roof PBR: station roof top, oblique close angle
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(14.0, 13.0, 16.0)
+			camera.look_at(Vector3(-2.0, 7.4, 4.5))
+			_update_daylight(true)
+		112:
+			# roof PBR: underside / rafters from the platform
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(9.0, PLATFORM_Y + 1.6, 8.6)
+			camera.look_at(Vector3(-6.0, PLATFORM_Y + 4.0, 3.5))
+			_update_daylight(true)
+		113:
+			# canvas PBR: alighting canopy top, oblique close angle
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(12.0, PLATFORM_Y + 7.3, -10.5)
+			camera.look_at(Vector3(-5.0, PLATFORM_Y + 3.7, -3.2))
+			_update_daylight(true)
+		114:
+			# canvas PBR: canopy underside from the alighting platform
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(8.5, PLATFORM_Y + 1.55, -0.9)
+			camera.look_at(Vector3(-6.0, PLATFORM_Y + 3.9, -3.6))
+			_update_daylight(true)
+		115:
+			# facade PBR: background skyline north of the park
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(-8.0, 13.0, -48.0)
+			camera.look_at(Vector3(-42.0, 11.0, -100.0))
+			_update_daylight(true)
+		116:
+			# brick PBR: sample brick building (shot-only placement)
+			state = State.WAIT_GATE
+			boxm(self, Vector3(-24.0, 8.0, -62.0),
+				Vector3(15.0, 16.0, 12.0), MATS["brick"])
+			boxm(self, Vector3(-24.0, 16.28, -62.0),
+				Vector3(15.55, 0.55, 12.55), MATS["concrete_dark"])
+			camera.global_position = Vector3(-8.0, 7.0, -42.0)
+			camera.look_at(Vector3(-24.0, 7.5, -62.0))
+			_update_daylight(true)
+		117:
+			# ferris PBR: painted rim/gondolas from the south-east
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(-40.0, 13.0, -43.0)
+			camera.look_at(Vector3(-58.0, 14.5, -64.0))
+			_update_daylight(true)
+		118:
+			# concrete PBR: platform pillar footings, low close angle
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(8.6, 1.15, 13.6)
+			camera.look_at(Vector3(1.5, 0.35, 8.9))
+			_update_daylight(true)
+		119:
+			# asphalt/concrete PBR: sample road slab + curbs (shot-only)
+			state = State.WAIT_GATE
+			boxm(self, Vector3(0.0, 0.06, 34.0),
+				Vector3(26.0, 0.12, 7.0), MATS["asphalt"])
+			boxm(self, Vector3(0.0, 0.22, 30.35),
+				Vector3(26.0, 0.32, 0.35), MATS["concrete"])
+			boxm(self, Vector3(0.0, 0.22, 37.65),
+				Vector3(26.0, 0.32, 0.35), MATS["concrete_dark"])
+			camera.global_position = Vector3(11.5, 3.4, 42.5)
+			camera.look_at(Vector3(-4.0, 0.0, 33.0))
+			_update_daylight(true)
+		120:
+			# line paint PBR: platform safety lines + floor numbers
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(6.8, PLATFORM_Y + 1.9, 6.4)
+			camera.look_at(Vector3(-2.5, PLATFORM_Y + 0.05, 1.2))
+			_update_daylight(true)
+		121:
+			# paint PBR: snack-stall cream stripes + sample painted
+			# panels (red/teal/cream, shot-only placement)
+			state = State.WAIT_GATE
+			for i in 3:
+				var pm: Material = [MATS["red_paint"], MATS["teal_paint"],
+					MATS["cream"]][i]
+				boxm(self, Vector3(18.4 + i * 1.15, 0.75, 23.2),
+					Vector3(0.95, 1.5, 0.18), pm)
+				cylm(self, Vector3(18.4 + i * 1.15, 1.68, 23.2),
+					0.16, 0.16, 0.16, pm, Vector3.ZERO, 20)
+			camera.global_position = Vector3(15.2, 2.3, 28.6)
+			camera.look_at(Vector3(19.6, 1.2, 21.4))
+			_update_daylight(true)
+		122:
+			# paint PBR 2: guide-board white / panel-trim yellow /
+			# decor orange sample panels (shot-only placement)
+			state = State.WAIT_GATE
+			for i in 3:
+				var pm2: Material = [MATS["white_paint"], MATS["yellow"],
+					MATS["orange"]][i]
+				boxm(self, Vector3(18.4 + i * 1.15, 0.75, 23.2),
+					Vector3(0.95, 1.5, 0.18), pm2)
+				cylm(self, Vector3(18.4 + i * 1.15, 1.68, 23.2),
+					0.16, 0.16, 0.16, pm2, Vector3.ZERO, 20)
+			camera.global_position = Vector3(15.2, 2.3, 28.6)
+			camera.look_at(Vector3(19.6, 1.2, 21.4))
+			_update_daylight(true)
+		123:
+			# bamboo/rope PBR: gate lane rails + air gate bars close
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(3.6, PLATFORM_Y + 1.55, 5.6)
+			camera.look_at(Vector3(0.9, PLATFORM_Y + 0.55, 1.3))
+			_update_daylight(true)
+		124:
+			# bamboo/rope PBR: sample poles + rope (shot-only placement)
+			state = State.WAIT_GATE
+			for i in 3:
+				cylm(self, Vector3(18.2 + i * 0.45, 0.75, 23.2),
+					0.035, 0.035, 1.5, MATS["bamboo"], Vector3.ZERO, 12)
+			beam(self, Vector3(18.0, 1.35, 23.2), Vector3(19.3, 1.35, 23.2),
+				0.035, MATS["bamboo"], 12)
+			beam(self, Vector3(18.0, 0.95, 23.2), Vector3(19.3, 0.65, 23.2),
+				0.032, MATS["rope"], 12)
+			var coil2 := MeshInstance3D.new()
+			var tm2 := TorusMesh.new()
+			tm2.inner_radius = 0.16
+			tm2.outer_radius = 0.24
+			tm2.rings = 32
+			tm2.ring_segments = 10
+			tm2.material = MATS["rope"]
+			coil2.mesh = tm2
+			coil2.position = Vector3(19.55, 0.55, 23.2)
+			add_child(coil2)
+			camera.global_position = Vector3(18.75, 1.15, 25.1)
+			camera.look_at(Vector3(18.8, 0.8, 23.2))
+			_update_daylight(true)
+		125:
+			# leather PBR: trolley bench seat + lap-bar cushion close
+			c_lv[0] = 1
+			_refresh_car_bodies(0)
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(4.35, PLATFORM_Y + 2.25, 3.1)
+			camera.look_at(Vector3(2.65, PLATFORM_Y + 0.68, 0.1))
+			_update_daylight(true)
+		126:
+			# leather PBR: winch-bike saddle / grips / pedal straps
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(12.75, PLATFORM_Y + 1.7, 5.0)
+			camera.look_at(Vector3(10.9, PLATFORM_Y + 0.95, 2.6))
+			_update_daylight(true)
+		127:
+			# rubber PBR: winch-bike tires, low close angle
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(12.45, PLATFORM_Y + 0.95, 4.15)
+			camera.look_at(Vector3(11.15, PLATFORM_Y + 0.42, 2.6))
+			_update_daylight(true)
+		128:
+			# rubber PBR: dispatch-panel lamp / button bases close
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(9.75, PLATFORM_Y + 1.85, 4.15)
+			camera.look_at(Vector3(8.6, PLATFORM_Y + 1.18, 2.45))
+			_update_daylight(true)
+		129:
+			# rubber PBR: trolley underframe / bogie close
+			_setup_seated(true)
+			state = State.READY
+			camera.global_position = Vector3(4.8, PLATFORM_Y + 0.35, -1.5)
+			camera.look_at(Vector3(3.6, PLATFORM_Y + 0.18, -0.2))
+			_update_daylight(true)
+		130:
+			# plastic/glass PBR: dispatch buttons + status display close
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(9.55, PLATFORM_Y + 1.78, 3.92)
+			camera.look_at(Vector3(8.58, PLATFORM_Y + 1.20, 2.48))
+			_update_daylight(true)
+		131:
+			# console PBR: dispatch-panel cabinet + sloped console top
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(7.05, PLATFORM_Y + 1.95, 5.35)
+			camera.look_at(Vector3(8.62, PLATFORM_Y + 0.72, 2.55))
+			_update_daylight(true)
+		132:
+			# washi/frosted-glass PBR: promenade lantern shade close
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(6.35, 3.18, 21.95)
+			camera.look_at(Vector3(5.0, 2.80, 20.3))
+			_update_daylight(true)
+		133:
+			# brass/frosted-bulb PBR: station hanging lamp close
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(3.85, PLATFORM_Y + 3.30, 6.65)
+			camera.look_at(Vector3(2.7, PLATFORM_Y + 3.74, 5.2))
+			_update_daylight(true)
+		134:
+			# gold/brass PBR: finial sphere, hub disc, brass plate,
+			# dark bronze and gilt lettering samples (shot-only)
+			state = State.WAIT_GATE
+			spherem(self, Vector3(17.9, 1.20, 23.2), 0.34, MATS["gold"])
+			cylm(self, Vector3(18.75, 1.20, 23.2), 0.30, 0.30, 0.10,
+				MATS["gold"], Vector3(PI / 2, 0, 0), 24)
+			boxm(self, Vector3(19.65, 1.20, 23.2),
+				Vector3(0.72, 0.95, 0.08), MATS["brass_plate"])
+			cylm(self, Vector3(20.5, 1.20, 23.2), 0.26, 0.30, 0.95,
+				MATS["bronze_dark"], Vector3.ZERO, 20)
+			_carved_text(self, Vector3(19.2, 2.15, 23.2), "金", 0.62)
+			camera.global_position = Vector3(19.2, 1.75, 26.2)
+			camera.look_at(Vector3(19.2, 1.25, 23.2))
+			_update_daylight(true)
+		135:
+			# gold/brass PBR: entrance arch finials + gilt sign letters
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(13.6, 4.6, 25.6)
+			camera.look_at(Vector3(10.5, 4.15, 18.8))
+			_update_daylight(true)
+		136:
+			# car paint PBR: Lv1 trolley lead car, painted stripe +
+			# lap-bar pad + lantern headlights (red car colour)
+			c_lv[0] = 1
+			c_color[0] = 1
+			_apply_car_colors()
+			_refresh_car_bodies(0)
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(4.9, PLATFORM_Y + 2.0, 3.8)
+			camera.look_at(Vector3(2.2, PLATFORM_Y + 0.40, 0.0))
+			_update_daylight(true)
+		137:
+			# car paint PBR: Lv3 photo-style steel car, same angle
+			c_lv[0] = 3
+			c_color[0] = 1
+			_apply_car_colors()
+			_refresh_car_bodies(0)
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(4.9, PLATFORM_Y + 2.0, 3.8)
+			camera.look_at(Vector3(2.2, PLATFORM_Y + 0.40, 0.0))
+			_update_daylight(true)
+		138:
+			# car paint PBR: lead-car prow + headlight lenses close
+			c_lv[0] = 1
+			c_color[0] = 1
+			_apply_car_colors()
+			_refresh_car_bodies(0)
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(7.4, PLATFORM_Y + 1.95, 3.2)
+			camera.look_at(Vector3(4.8, PLATFORM_Y + 0.40, 0.0))
+			_update_daylight(true)
+		139:
+			# carousel PBR: canopy roof + horses, south-east wide
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(-25.5, 6.8, 48.0)
+			camera.look_at(Vector3(-40.0, 3.0, 34.0))
+			_update_daylight(true)
+		140:
+			# carousel PBR: painted-wood horses + saddles close
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(-31.2, 2.35, 40.2)
+			camera.look_at(Vector3(-37.0, 1.35, 36.0))
+			_update_daylight(true)
+		141:
+			# stall PBR: snack-stall striped awning + counter cans
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(20.6, 2.8, 22.4)
+			camera.look_at(Vector3(17.4, 1.85, 15.9))
+			_update_daylight(true)
+		142:
+			# stall PBR: expedition shop shelf cans + goods table
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(-9.6, 2.3, 20.6)
+			camera.look_at(Vector3(-15.4, 1.40, 15.5))
+			_update_daylight(true)
+		143:
+			# flag cloth PBR: expedition flag decor close (shot-only)
+			state = State.WAIT_GATE
+			var flag_sample := _build_decor_node("flag")
+			flag_sample.position = Vector3(18.6, 0, 23.2)
+			flag_sample.rotation.y = -0.35
+			add_child(flag_sample)
+			camera.global_position = Vector3(19.9, 3.15, 25.6)
+			camera.look_at(Vector3(18.85, 2.80, 23.2))
+			_update_daylight(true)
+		144:
+			# flag cloth PBR: Kenney banners close (shot-only samples;
+			# the platform dress banners sit inside a _path_blocked
+			# rect and never actually place)
+			state = State.WAIT_GATE
+			for bi in 2:
+				var bsc := _kenney_scene("res://assets/kenney/fantasy-town-kit/banner-%s.glb"
+					% ("red" if bi == 0 else "green"))
+				if bsc:
+					var binst: Node3D = bsc.instantiate()
+					binst.position = Vector3(18.1 + bi * 1.3, 0.55, 23.2)
+					binst.scale = Vector3.ONE * 1.8
+					binst.rotation.y = PI / 2.0
+					add_child(binst)
+					_fix_kenney_materials(binst)
+					_banner_cloth_apply(binst)
+			camera.global_position = Vector3(18.75, 2.0, 26.3)
+			camera.look_at(Vector3(18.75, 1.35, 23.2))
+			_update_daylight(true)
+		145:
+			# flag cloth PBR: priority-lane gold carpet at queue entrance
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(14.9, 1.7, 24.6)
+			camera.look_at(Vector3(12.1, 0.25, 19.6))
+			_update_daylight(true)
+		146:
+			# flower PBR: promenade flower bed (east) close
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(26.6, 1.55, 24.3)
+			camera.look_at(Vector3(23.7, 0.42, 20.6))
+			_update_daylight(true)
+		147:
+			# flower PBR: flower-bed blooms macro
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(25.3, 1.05, 22.5)
+			camera.look_at(Vector3(23.9, 0.45, 20.6))
+			_update_daylight(true)
+		148:
+			# clouds: sky over the park, low angle (morning/noon/
+			# evening/cloudy via --day-t= and --weather=)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(4.0, 2.0, 46.0)
+			camera.look_at(Vector3(-14.0, 48.0, -80.0))
+			_update_daylight(true)
+		149:
+			# fountain water + torch flames close (shot-only samples)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			var fountain_sample := _build_decor_node("fountain")
+			fountain_sample.position = Vector3(15.5, 0, 25.5)
+			add_child(fountain_sample)
+			for tx in [13.7, 17.3]:
+				var torch_sample := _build_decor_node("torch")
+				torch_sample.position = Vector3(tx, 0, 27.0)
+				add_child(torch_sample)
+			camera.global_position = Vector3(19.6, 3.0, 30.8)
+			camera.look_at(Vector3(15.4, 1.05, 25.8))
+			_update_daylight(true)
+		150:
+			# palm fronds: promenade palm from the walkway
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(16.5, 2.3, 35.5)
+			camera.look_at(Vector3(9.6, 3.8, 27.4))
+			_update_daylight(true)
+		151:
+			# palm fronds: crown close-up against the sky
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(13.8, 4.6, 32.8)
+			camera.look_at(Vector3(9.8, 4.5, 27.4))
+			_update_daylight(true)
+		152:
+			# natural rock PBR: sample boulders beside a masonry
+			# block (shot-only samples, morning/noon/evening)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_rock(Vector3(14.1, 0, 25.9), 0.55)
+			_rock(Vector3(15.6, 0, 25.2), 0.95)
+			_rock(Vector3(17.2, 0, 26.0), 0.7)
+			boxm(self, Vector3(15.6, 0.55, 23.6), Vector3(1.5, 1.1, 0.8),
+				MATS["stone_dark"])
+			camera.global_position = Vector3(19.6, 2.3, 30.6)
+			camera.look_at(Vector3(15.5, 0.55, 25.5))
+			_update_daylight(true)
+		153:
+			# natural rock PBR: boulder macro (moss cap + strata)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_rock(Vector3(15.6, 0, 25.2), 0.95)
+			_rock(Vector3(17.2, 0, 26.0), 0.7)
+			camera.global_position = Vector3(18.1, 1.35, 28.6)
+			camera.look_at(Vector3(15.9, 0.5, 25.4))
+			_update_daylight(true)
+		154:
+			# rooftop clutter PBR: north skyline roofs from above
+			# the park (tanks / penthouses / antennas on the skyline)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(26.0, 30.0, -34.0)
+			camera.look_at(Vector3(-18.0, 13.0, -104.0))
+			_update_daylight(true)
+		155:
+			# rooftop clutter PBR: closer over the north rooftops
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(6.0, 33.0, -58.0)
+			camera.look_at(Vector3(-6.0, 15.0, -104.0))
+			_update_daylight(true)
+		156:
+			# drop tower paint/leather PBR: full tower from the
+			# south-west (top box, red ring, yellow seats)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(66.0, 16.0, -26.0)
+			camera.look_at(Vector3(88.0, 16.0, -48.0))
+			_update_daylight(true)
+		157:
+			# drop tower paint/leather PBR: ring + seats close,
+			# top box above
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(79.0, 24.5, -39.0)
+			camera.look_at(Vector3(88.0, 23.5, -48.0))
+			_update_daylight(true)
+		158:
+			# fallback people cloth/skin/hair PBR: sample row
+			# (standing styles + seasonal outfits, shot-only)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			var sample_defs := [
+				[Color(0.86, 0.52, 0.26), Color(0.32, 0.38, 0.54),
+					Color(0.94, 0.74, 0.58), Color(0.14, 0.11, 0.09), 0, 1.0],
+				[Color(0.36, 0.54, 0.78), Color(0.42, 0.40, 0.38),
+					Color(0.72, 0.50, 0.36), Color(0.07, 0.07, 0.09), 1, 0.97],
+				[Color(0.74, 0.30, 0.28), Color(0.28, 0.28, 0.30),
+					Color(0.97, 0.80, 0.66), Color(0.50, 0.34, 0.18), 2, 1.03],
+				[Color(0.20, 0.58, 0.55), Color(0.38, 0.32, 0.26),
+					Color(0.86, 0.62, 0.46), Color(0.32, 0.20, 0.11), 3, 0.95],
+				[Color(0.90, 0.76, 0.38), Color(0.48, 0.52, 0.42),
+					Color(0.94, 0.74, 0.58), Color(0.78, 0.78, 0.80), 5, 0.80],
+			]
+			for i in sample_defs.size():
+				var d: Array = sample_defs[i]
+				var sp := _make_person(d[0], d[1], d[2], d[3],
+					int(d[4]), float(d[5]))
+				sp["node"].position = Vector3(13.6 + float(i) * 1.05,
+					0, 25.6)
+				sp["node"].rotation.y = 0.35
+				add_child(sp["node"])
+				_attach_seasonal_outfit(sp, i * 3 + 1, i == 3)
+				_pose_neutral(sp)
+			camera.global_position = Vector3(18.1, 1.9, 29.3)
+			camera.look_at(Vector3(15.5, 1.0, 25.6))
+			_update_daylight(true)
+		159:
+			# fallback people close: standing + seated pose on a
+			# bench (cloth weave / skin / hair strands, shot-only)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			var cp := _make_person(Color(0.36, 0.54, 0.78),
+				Color(0.32, 0.38, 0.54), Color(0.94, 0.74, 0.58),
+				Color(0.14, 0.11, 0.09), 3, 1.0)
+			cp["node"].position = Vector3(14.7, 0, 25.8)
+			cp["node"].rotation.y = 0.30
+			add_child(cp["node"])
+			_attach_seasonal_outfit(cp, 4)
+			_pose_neutral(cp)
+			boxm(self, Vector3(16.35, 0.24, 25.75),
+				Vector3(1.15, 0.48, 0.62), MATS["wood_deck"])
+			var sp2 := _make_person(Color(0.74, 0.30, 0.28),
+				Color(0.42, 0.40, 0.38), Color(0.86, 0.62, 0.46),
+				Color(0.32, 0.20, 0.11), 1, 0.97)
+			sp2["node"].position = Vector3(16.35, 0.50, 25.85)
+			sp2["node"].rotation.y = PI + 0.30
+			add_child(sp2["node"])
+			_attach_seasonal_outfit(sp2, 7)
+			sp2["stand"].visible = false
+			sp2["sit"].visible = true
+			camera.global_position = Vector3(17.9, 1.9, 29.6)
+			camera.look_at(Vector3(15.5, 1.05, 25.8))
+			_update_daylight(true)
+		160:
+			# ruins decor props: queue-island crates / barrels /
+			# excavation tools in their real spots (batch 39)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(10.6, 2.2, 18.6)
+			camera.look_at(Vector3(4.6, 0.55, 14.2))
+			_update_daylight(true)
+		161:
+			# ruins decor props close: crate stack, barrel, plant
+			# pot and Kenney barrels in a sample row (shot-only)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_crate(Vector3(12.7, 0, 25.6), 0.66, 0.3)
+			_crate(Vector3(12.7, 0.66, 25.6), 0.52, -0.2)
+			_barrel(Vector3(13.8, 0, 25.7))
+			var plant_sample := _build_decor_node("plant")
+			plant_sample.position = Vector3(14.9, 0, 25.6)
+			add_child(plant_sample)
+			var kb := _kenney_instance(
+				"res://assets/kenney/survival-kit/barrel.glb", self,
+				Vector3(16.1, 0, 25.7), 1.8, 0.4)
+			var kbo := _kenney_instance(
+				"res://assets/kenney/survival-kit/barrel-open.glb", self,
+				Vector3(17.2, 0, 25.6), 1.8, 0.9)
+			_kenney_drum_apply(kb)
+			_kenney_drum_apply(kbo)
+			camera.global_position = Vector3(17.6, 1.85, 29.4)
+			camera.look_at(Vector3(14.8, 0.5, 25.6))
+			_update_daylight(true)
+		162:
+			# staff accessories: all six posts in a sample row
+			# (cap/scarf/flag/broom/apron/toolbox/lamp, shot-only)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			for post in ["guide", "cleaning", "complaint", "shop",
+					"maintenance", "operator"]:
+				_debug_add_staff("職員", 2, post)
+			_rebuild_staff_visuals()
+			for i in staff.size():
+				var row_pos := Vector3(12.9 + float(i) * 1.12, 0, 25.6)
+				staff[i]["base_pos"] = row_pos
+				staff[i]["base_rot_y"] = 0.35
+				staff[i]["node"].global_position = row_pos
+				staff[i]["node"].rotation = Vector3(0, 0.35, 0)
+			camera.global_position = Vector3(17.9, 1.95, 29.1)
+			camera.look_at(Vector3(15.35, 1.0, 25.6))
+			_update_daylight(true)
+		163:
+			# lift motor unit close: teal body, cooling fins, wheel
+			# and chain beside the winch bicycle (batch 41)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			up_motor = true
+			_apply_upgrades_visual()
+			camera.global_position = Vector3(12.85, PLATFORM_Y + 1.38, 6.85)
+			camera.look_at(Vector3(11.0, PLATFORM_Y + 0.70, 4.5))
+			_update_daylight(true)
+		164:
+			# expedition guide board close: map panel under the
+			# carved sign at the east end of the platform (batch 42)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(10.55, PLATFORM_Y + 1.72, 5.55)
+			camera.look_at(Vector3(11.35, PLATFORM_Y + 1.78, 8.42))
+			_update_daylight(true)
+		165:
+			# guest hand items sample row: umbrella + shopping bag
+			# + glasses on procedural guests (batch 43, shot-only)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			var sample_cols := [Color(0.86, 0.52, 0.26),
+				Color(0.36, 0.54, 0.78), Color(0.48, 0.68, 0.40),
+				Color(0.82, 0.48, 0.58)]
+			for i in 4:
+				var gp := _make_person(sample_cols[i],
+					Color(0.32, 0.38, 0.54), Color(0.94, 0.74, 0.58),
+					Color(0.14, 0.11, 0.09), 2 if i % 2 == 0 else 5, 1.0)
+				add_child(gp["node"])
+				_attach_guest_items(gp, i)
+				gp["umbrella"].visible = true
+				gp["bag"].visible = true
+				gp["node"].global_position = Vector3(
+					13.4 + float(i) * 1.35, 0, 25.6)
+				gp["node"].rotation = Vector3(0, 0.30, 0)
+			camera.global_position = Vector3(15.6, 1.95, 29.6)
+			camera.look_at(Vector3(15.3, 1.25, 25.6))
+			_update_daylight(true)
+		166:
+			# winter park: snow patches + roof strips + falling
+			# snow from the promenade toward the station (batch 44;
+			# run with --season=winter, morning/noon/evening via
+			# --day-t=, overcast via --weather=cloudy)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_spawn_burst(14, true)
+			spawned_visitors = 19
+			_update_wait_sign()
+			_update_snow(3.0)
+			camera.global_position = Vector3(17.5, 3.4, 29.5)
+			camera.look_at(Vector3(-2.0, 0.6, 12.5))
+			_update_daylight(true)
+		167:
+			# snow cover close-up: sample patches + a roof strip
+			# slab in the promenade (batch 44, shot-only; run with
+			# --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			for spec in [[Vector3(13.6, 0.055, 25.4), 1.7],
+					[Vector3(15.9, 0.055, 26.3), 1.15],
+					[Vector3(14.9, 0.055, 23.9), 0.95]]:
+				var sp := cylm(self, spec[0], spec[1],
+					spec[1] * 1.08, 0.055, snow_cover_mat,
+					Vector3.ZERO, 14)
+				sp.scale.z = 0.72
+				sp.cast_shadow = \
+					GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var slab := boxm(self, Vector3(16.3, 0.30, 24.6),
+				Vector3(1.5, 0.10, 0.9), snow_cover_mat)
+			slab.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			camera.global_position = Vector3(15.1, 1.55, 29.3)
+			camera.look_at(Vector3(14.9, 0.05, 25.0))
+			_update_daylight(true)
+		168:
+			# winter paths close-up: dirt / gravel / cobble /
+			# paving sample slabs on the promenade (batch 46,
+			# shot-only; run with --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			var slab_keys := ["dirt", "gravel", "sandstone",
+					"sidewalk"]
+			for si in slab_keys.size():
+				var slab2 := boxm(self,
+					Vector3(10.8 + float(si) * 2.4, 0.12, 25.2),
+					Vector3(2.2, 0.12, 2.2), MATS[slab_keys[si]])
+				slab2.cast_shadow = \
+					GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			camera.global_position = Vector3(14.4, 2.7, 30.6)
+			camera.look_at(Vector3(14.4, 0.0, 24.4))
+			_update_daylight(true)
+		169:
+			# winter deck + stairs: alighting deck and east exit
+			# stair treads from the south-east (batch 47; run
+			# with --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(20.5, 5.6, -9.5)
+			camera.look_at(Vector3(5.0, 2.9, -2.8))
+			_update_daylight(true)
+		170:
+			# winter bench / fence / handrails: bench slats, timber
+			# fence, queue rail and a sloped stair handrail sample
+			# on the promenade (batch 48, shot-only; run with
+			# --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			_bench(Vector3(13.1, 0, 25.5), PI)
+			_fence_run(Vector3(15.3, 0, 26.1), Vector3(18.7, 0, 26.1))
+			_queue_rail(Vector3(15.3, 0, 24.7), Vector3(18.7, 0, 24.7))
+			beam(self, Vector3(15.5, 0.85, 23.7),
+				Vector3(18.5, 1.75, 23.7), 0.04,
+				MATS.get("wood_rail", MATS["wood_dark"]))
+			for hi in 4:
+				var hx := 15.5 + float(hi) * 1.0
+				var hy := 0.85 + float(hi) * 0.30
+				cylm(self, Vector3(hx, hy * 0.5, 23.7), 0.035, 0.04,
+					hy, MATS.get("wood_rail", MATS["wood_dark"]))
+			camera.global_position = Vector3(15.8, 2.6, 29.6)
+			camera.look_at(Vector3(15.6, 0.4, 25.2))
+			_update_daylight(true)
+		171:
+			# winter prop tops: crate stack, barrel, plant pot,
+			# Kenney drum and a stall counter sample on the
+			# promenade (batch 49, shot-only; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			_crate(Vector3(12.6, 0, 25.6), 0.66, 0.3)
+			_crate(Vector3(12.6, 0.66, 25.6), 0.52, -0.2)
+			_barrel(Vector3(13.7, 0, 25.7))
+			var pot_sample := _build_decor_node("plant")
+			pot_sample.position = Vector3(14.7, 0, 25.6)
+			add_child(pot_sample)
+			var drum_sample := _kenney_instance(
+				"res://assets/kenney/survival-kit/barrel.glb", self,
+				Vector3(15.8, 0, 25.7), 1.8, 0.4)
+			_kenney_drum_apply(drum_sample)
+			var counter_mat: Material = MATS.get("wood_counter",
+				MATS["wood_dark"])
+			boxm(self, Vector3(17.6, 1.02, 25.6),
+				Vector3(2.2, 0.09, 0.72), counter_mat)
+			for lx2 in [-0.95, 0.95]:
+				boxm(self, Vector3(17.6 + lx2, 0.49, 25.6),
+					Vector3(0.10, 0.98, 0.60), MATS["wood"])
+			for ci2 in 3:
+				cylm(self, Vector3(17.05 + ci2 * 0.55, 1.27, 25.6),
+					0.13, 0.13, 0.42,
+					_can_mat([Color(0.80, 0.40, 0.24),
+						Color(0.40, 0.62, 0.34),
+						Color(0.88, 0.72, 0.30)][ci2]),
+					Vector3.ZERO, 12)
+			camera.global_position = Vector3(15.7, 2.5, 29.9)
+			camera.look_at(Vector3(15.4, 0.55, 25.5))
+			_update_daylight(true)
+		172:
+			# winter sign / stone lantern / lantern-post tops:
+			# carved sign on posts, stone lantern and a washi
+			# lantern post sample row on the promenade (batch 50,
+			# shot-only; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			for px3 in [12.25, 14.15]:
+				cylm(self, Vector3(px3, 1.15, 25.6), 0.07, 0.09,
+					2.3, MATS["bark_sign_post_snow"])
+			beam(self, Vector3(12.05, 2.34, 25.6),
+				Vector3(14.35, 2.34, 25.6), 0.075, MATS["bark_log_snow"])
+			_sign_board(self, Vector3(13.2, 1.52, 25.6), 2.2, 0.72)
+			_sign_text(self, Vector3(13.2, 1.52, 25.70), "入口",
+				"ENTRANCE", 0.44, 0.0, null, "", 1.9, 0.58)
+			boxm(self, Vector3(15.35, 0.55, 25.6),
+				Vector3(0.42, 1.1, 0.42), MATS["stone_dark"])
+			boxm(self, Vector3(15.35, 1.32, 25.6),
+				Vector3(0.52, 0.44, 0.52), MATS["lampshade"])
+			boxm(self, Vector3(15.35, 1.66, 25.6),
+				Vector3(0.78, 0.20, 0.78),
+				MATS.get("stone_cap", MATS["stone"]))
+			_lantern_post(Vector3(16.95, 0, 25.6), 2.5)
+			camera.global_position = Vector3(15.0, 3.3, 30.4)
+			camera.look_at(Vector3(14.9, 1.05, 25.6))
+			_update_daylight(true)
+		173:
+			# winter entrance-arch log crossbeam + sign post
+			# tops: full-size arch replica and a sign on
+			# protruding posts on the promenade (batch 51,
+			# shot-only; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			var log_mat: Material = MATS.get("bark_log_snow",
+				MATS["bark_log"])
+			var sign_post_mat: Material = MATS.get(
+				"bark_sign_post_snow", MATS["bark_post"])
+			for ax4 in [11.1, 13.7]:
+				cylm(self, Vector3(ax4, 1.9, 25.6), 0.14, 0.18,
+					3.8, log_mat)
+				_rock(Vector3(ax4, 0, 25.6), 0.55)
+			cylm(self, Vector3(12.4, 4.92, 25.6), 0.13, 0.13, 4.6,
+				log_mat, Vector3(0, 0, PI / 2), 12)
+			for ax5 in [11.1, 13.7]:
+				cylm(self, Vector3(ax5, 4.35, 25.6), 0.11, 0.14,
+					1.15, log_mat)
+				spherem(self, Vector3(ax5, 5.02, 25.6), 0.15,
+					MATS["gold"])
+			_sign_board(self, Vector3(12.4, 4.02, 25.6), 4.7, 1.12)
+			_sign_text(self, Vector3(12.4, 4.02, 25.70), "入口",
+				"ENTRANCE", 0.58, 0.0, null, "", 4.25, 0.92)
+			for px4 in [16.3, 17.7]:
+				cylm(self, Vector3(px4, 1.15, 25.6), 0.06, 0.07,
+					2.3, sign_post_mat)
+			_sign_board(self, Vector3(17.0, 1.52, 25.6), 2.2, 0.72)
+			_sign_text(self, Vector3(17.0, 1.52, 25.70), "待ち時間",
+				"WAIT TIME", 0.44, 0.0, null, "", 1.9, 0.58)
+			camera.global_position = Vector3(14.6, 5.6, 33.4)
+			camera.look_at(Vector3(14.4, 2.4, 25.6))
+			_update_daylight(true)
+		174:
+			# winter thatch roofs: the big station slope and
+			# the expedition shop gable from the south-east
+			# (batch 52; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(16.0, 15.0, 30.0)
+			camera.look_at(Vector3(-6.0, 4.5, 9.0))
+			_update_daylight(true)
+		175:
+			# winter thatch roofs, shop gable close-up so the
+			# ridge drift and course-line snow read (batch 52)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(-7.5, 7.5, 26.5)
+			camera.look_at(Vector3(-17.2, 3.6, 15.8))
+			_update_daylight(true)
+		176:
+			# winter carousel canopy: red/cream radial roof
+			# from above south-east so the snow blanket and
+			# the stripes showing through both read
+			# (batch 53; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(-24.5, 11.5, 49.0)
+			camera.look_at(Vector3(-40.0, 3.6, 34.0))
+			_update_daylight(true)
+		177:
+			# winter snack-stall awning: striped canvas slope
+			# from above the promenade (batch 53)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(21.2, 6.0, 23.2)
+			camera.look_at(Vector3(17.4, 2.2, 15.8))
+			_update_daylight(true)
+		178:
+			# winter alighting canopy: the big flat canvas tent
+			# from above north-east so the snow blanket and
+			# the sag-span drifts both read
+			# (batch 54; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(18.0, 13.5, -17.0)
+			camera.look_at(Vector3(-3.0, 6.4, -3.0))
+			_update_daylight(true)
+		179:
+			# winter alighting canopy close-up: seams, sag
+			# drifts and the front edge (batch 54)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(10.5, 10.8, -11.5)
+			camera.look_at(Vector3(1.5, 6.9, -3.2))
+			_update_daylight(true)
+		180:
+			# winter ferris wheel: gondola roofs + rim top snow
+			# from the south-east, same angle as shot117
+			# (batch 55; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(-40.0, 13.0, -43.0)
+			camera.look_at(Vector3(-58.0, 14.5, -64.0))
+			_update_daylight(true)
+		181:
+			# winter ferris close-up: top arc, rim snow line and
+			# the upper gondola roofs (batch 55)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(-44.0, 27.0, -48.0)
+			camera.look_at(Vector3(-58.0, 28.5, -64.0))
+			_update_daylight(true)
+		182:
+			# winter drop tower: top box + red ring snow caps from
+			# above the south-west so both top faces read
+			# (batch 56; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(64.0, 40.0, -24.0)
+			camera.look_at(Vector3(88.0, 22.0, -48.0))
+			_update_daylight(true)
+		183:
+			# winter drop tower close-up: ring snow cap, top box
+			# above, same angle as shot157 (batch 56)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(79.0, 24.5, -39.0)
+			camera.look_at(Vector3(88.0, 23.5, -48.0))
+			_update_daylight(true)
+		184:
+			# Rocketbox people proof (default char_mode, no
+			# --chars override): seated riders in the train,
+			# queue guests snapped to their rows and staff
+			# (operator on the platform, guide at the merge)
+			# in one noon frame from the south-east
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			_setup_seated(true)
+			_spawn_burst(18, true)
+			spawned_visitors = 26
+			_snap_queue_to_rows(0)
+			# stage the head of the queue at the air gates so
+			# waiting guests read clearly in the same frame as
+			# the seated riders and the operator (shot-only)
+			for i in mini(8, queue.size()):
+				var g: Dictionary = queue[i]
+				var cx2: float = CAR_OFFSETS[_seat_car(i)]
+				g["node"].global_position = Vector3(
+					cx2 + (0.28 if i % 2 == 0 else -0.28),
+					PLATFORM_Y, 2.05 + float(i / 4) * 0.85)
+				g["node"].rotation = Vector3(0, PI, 0)
+				_pose_neutral(g)
+			_debug_add_staff("佐藤 葵", 2, "operator")
+			_debug_add_staff("鈴木 健", 3, "guide")
+			_rebuild_staff_visuals()
+			_update_wait_sign()
+			state = State.WAIT_GATE
+			var proof_models := 0
+			for p in riders + queue:
+				if p.has("model"):
+					proof_models += 1
+			for st in staff:
+				if st.has("person") and st["person"].has("model"):
+					proof_models += 1
+			print("[proof] char_mode=", char_mode,
+				" riders=", riders.size(), " queue=", queue.size(),
+				" staff=", staff.size(),
+				" rocketbox_model_nodes=", proof_models)
+			# remember idle animation positions so _capture_shot
+			# can prove manual advance kept people moving (65)
+			if not queue.is_empty() and queue[0].get("anim"):
+				_proof_anim_start["guest"] = queue[0]
+				_proof_anim_start["guest_pos"] = \
+					(queue[0]["anim"] as AnimationPlayer).current_animation_position
+			if not staff.is_empty() and staff[0].has("person") \
+					and staff[0]["person"].get("anim"):
+				_proof_anim_start["staff"] = staff[0]["person"]
+				_proof_anim_start["staff_pos"] = \
+					(staff[0]["person"]["anim"] as AnimationPlayer).current_animation_position
+			hud_layer.visible = false
+			camera.global_position = Vector3(7.8, 5.9, -6.2)
+			camera.look_at(Vector3(-0.8, 3.5, 1.4))
+			_update_daylight(true)
+		185:
+			# winter drop tower seats close-up: mustard leather
+			# seat tops under the red ring from above the
+			# south-west (batch 57; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(80.5, 25.5, -40.5)
+			camera.look_at(Vector3(88.0, 20.6, -48.0))
+			_update_daylight(true)
+		186:
+			# winter carousel horses close-up: painted-wood backs
+			# and red leather saddle tops from above the
+			# south-east (batch 58; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(-32.6, 3.6, 39.8)
+			camera.look_at(Vector3(-36.3, 1.45, 36.7))
+			_update_daylight(true)
+		187:
+			# winter trolley seats: bench / backrest / lap-bar
+			# pad tops, same angle as shot125 (batch 59;
+			# --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			c_lv[0] = 1
+			_refresh_car_bodies(0)
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(4.35, PLATFORM_Y + 2.25, 3.1)
+			camera.look_at(Vector3(2.65, PLATFORM_Y + 0.68, 0.1))
+			_update_daylight(true)
+		188:
+			# winter trolley seats close-up: Lv3 dark leather
+			# bench / backrest / headrest tops and the lap-bar
+			# pad from above the platform (batch 59)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			c_lv[0] = 3
+			_refresh_car_bodies(0)
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(3.9, PLATFORM_Y + 1.85, 2.2)
+			camera.look_at(Vector3(2.55, PLATFORM_Y + 0.72, 0.05))
+			_update_daylight(true)
+		189:
+			# winter winch-bicycle saddle + grips close-up from
+			# above the south-east (batch 60; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(11.55, PLATFORM_Y + 2.45, 4.75)
+			camera.look_at(Vector3(11.02, PLATFORM_Y + 1.08, 2.6))
+			_update_daylight(true)
+		190:
+			# winter winch-bicycle pedal tops + leather straps
+			# close-up from above the south-east, crank turned
+			# so both level pedals read (batch 61;
+			# --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			pedal_angle = 0.65
+			_pose_avatar()
+			_update_snow(3.0)
+			camera.global_position = Vector3(11.42,
+				PLATFORM_Y + 1.12, 3.42)
+			camera.look_at(Vector3(10.99, PLATFORM_Y + 0.50, 2.60))
+			_update_daylight(true)
+		191:
+			# winter winch drum top + rope wraps close-up from
+			# above the south-east, drum turned with the crank
+			# (batch 62; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			pedal_angle = 0.65
+			_pose_avatar()
+			_update_snow(3.0)
+			camera.global_position = Vector3(11.62,
+				PLATFORM_Y + 1.28, 3.02)
+			camera.look_at(Vector3(11.0,
+				PLATFORM_Y + 0.60, 1.92))
+			_update_daylight(true)
+		192:
+			# winter winch-drum flange top edges close-up from
+			# above the south-east, drum turned with the crank
+			# (batch 63; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			pedal_angle = 0.65
+			_pose_avatar()
+			_update_snow(3.0)
+			camera.global_position = Vector3(11.70,
+				PLATFORM_Y + 1.65, 2.85)
+			camera.look_at(Vector3(11.0,
+				PLATFORM_Y + 0.62, 1.92))
+			_update_daylight(true)
+		193:
+			# winter platform-corner pulley top edge close-up
+			# from above the south-east (batch 64;
+			# --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(12.42,
+				PLATFORM_Y + 1.62, 2.82)
+			camera.look_at(Vector3(11.85,
+				PLATFORM_Y + 1.08, 1.95))
+			_update_daylight(true)
+		194:
+			# winter lift-base sprocket top edge close-up from
+			# above the south-east (batch 64; --season=winter)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			_update_snow(3.0)
+			camera.global_position = Vector3(19.05,
+				2.25, -0.85)
+			camera.look_at(Vector3(18.2, 1.33, -1.8))
+			_update_daylight(true)
+		195:
+			# sky: west over the park toward the evening sun
+			# (batch 65; morning/noon/evening via --day-t=,
+			# overcast via --weather=cloudy)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(48.0, 18.0, -34.0)
+			camera.look_at(Vector3(-52.0, 22.0, 30.0))
+			_update_daylight(true)
+		196:
+			# horizon: low westward view over the park toward
+			# the ground-plane edge (batch 66; --day-t= /
+			# --weather= / --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(24.0, 3.2, 24.0)
+			camera.look_at(Vector3(-70.0, 5.0, -14.0))
+			_update_daylight(true)
+		197:
+			# aerial perspective: north-west skyline + backdrop
+			# trees over near park trees (batch 67; --day-t= /
+			# --weather= / --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(30.0, 14.0, 38.0)
+			camera.look_at(Vector3(-40.0, 10.0, -95.0))
+			_update_daylight(true)
+		198:
+			# aerial perspective 2: ferris wheel + north skyline
+			# rooftops (batch 68; --day-t= / --weather= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(34.0, 16.0, 30.0)
+			camera.look_at(Vector3(-45.0, 14.0, -80.0))
+			_update_daylight(true)
+		199:
+			# aerial perspective 2: drop tower + east skyline
+			# from across the park (batch 68)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(28.0, 10.0, 22.0)
+			camera.look_at(Vector3(88.0, 20.0, -48.0))
+			_update_daylight(true)
+		200:
+			# aerial perspective 3: carousel canopy + horses
+			# from across the park (batch 69; --day-t= /
+			# --weather= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(34.0, 10.0, 46.0)
+			camera.look_at(Vector3(-40.0, 3.0, 34.0))
+			_update_daylight(true)
+		201:
+			# aerial perspective 3: distant wooden coaster
+			# logs from across the park (batch 69)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(30.0, 20.0, 30.0)
+			camera.look_at(Vector3(-55.0, 8.0, -38.0))
+			_update_daylight(true)
+		202:
+			# grass blades: promenade east flower bed + north lawn
+			# edge, low close angle (batch 70; --day-t= /
+			# --season= / --weather= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(14.0, 1.45, 32.5)
+			camera.look_at(Vector3(27.0, 0.15, 21.5))
+			_update_daylight(true)
+		203:
+			# path edge: promenade south curb line + fallen leaves,
+			# low close angle (batch 71; --day-t= / --season= /
+			# --weather= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(15.5, 1.15, 30.8)
+			camera.look_at(Vector3(26.5, 0.05, 24.2))
+			_update_daylight(true)
+		204:
+			# tree bases: promenade palm + park trees, low close
+			# angle on the trunk/ground junction (batch 72;
+			# --day-t= / --season= / --weather= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(16.8, 1.35, 31.8)
+			camera.look_at(Vector3(21.5, 0.1, 27.2))
+			_update_daylight(true)
+		205:
+			# hedge / bench / lantern bases: promenade east end,
+			# low angle on the ground junction (batch 73;
+			# --day-t= / --season= / --weather= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(-13.6, 1.5, 30.6)
+			camera.look_at(Vector3(-18.6, 0.15, 24.7))
+			_update_daylight(true)
+		206:
+			# statue / column plinth bases: ruins west pair, low
+			# angle on the stone/ground junction (batch 74;
+			# --day-t= / --season= / --weather= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(-6.4, 1.35, -1.7)
+			camera.look_at(Vector3(-7.4, 0.45, -8.6))
+			_update_daylight(true)
+		207:
+			# stone tablet base by the queue, low close angle
+			# (batch 74; --season= / --weather= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(-5.9, 1.1, 16.7)
+			camera.look_at(Vector3(-4.0, 0.3, 14.4))
+			_update_daylight(true)
+		208:
+			# pyramid + crumbling perimeter wall bases, oblique
+			# angle over the ruins (batch 75; --day-t= /
+			# --season= / --weather= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(11.0, 3.4, -6.2)
+			camera.look_at(Vector3(-7.0, 0.2, -19.0))
+			_update_daylight(true)
+		209:
+			# support-foot bases: A-frame feet under the east
+			# climb, low angle on the footing/ground junction
+			# (batch 76; --season= / --weather= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(24.5, 2.3, 4.8)
+			camera.look_at(Vector3(16.5, 0.5, -4.2))
+			_update_daylight(true)
+		210:
+			# fence / queue-rail post bases: switchback rails
+			# from the entrance side, low angle on the post /
+			# ground junction (batch 77; --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(-11.5, 1.8, 15.4)
+			camera.look_at(Vector3(8.0, 0.1, 13.8))
+			_update_daylight(true)
+		211:
+			# thin-post bases: priority entrance log pillars,
+			# wait / priority sign posts and decor torch / flag /
+			# sign samples, low angle on the post / ground
+			# junction (batch 78; --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			for sample in [["sign", Vector3(15.9, 0.06, 25.3)],
+					["torch", Vector3(17.3, 0.06, 24.9)],
+					["flag", Vector3(18.6, 0.06, 24.5)]]:
+				var snode := _build_decor_node(sample[0])
+				snode.position = sample[1]
+				add_child(snode)
+			camera.global_position = Vector3(19.6, 2.6, 30.6)
+			camera.look_at(Vector3(13.2, 0.2, 20.8))
+			_update_daylight(true)
+		212:
+			# decor prop bases: bench / lantern / statue /
+			# plant / fountain samples in a row, low angle on
+			# the foot / ground junction (batch 79;
+			# --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			for sample in [["bench", Vector3(9.6, 0.06, 25.2), 0.12],
+					["lantern", Vector3(12.3, 0.06, 24.9), 0.0],
+					["statue", Vector3(14.1, 0.06, 25.1), -0.15],
+					["plant", Vector3(16.1, 0.06, 24.8), 0.0],
+					["fountain", Vector3(19.2, 0.06, 24.6), 0.0]]:
+				var snode := _build_decor_node(sample[0])
+				snode.position = sample[1]
+				snode.rotation.y = float(sample[2])
+				add_child(snode)
+			camera.global_position = Vector3(18.2, 2.1, 31.6)
+			camera.look_at(Vector3(13.6, 0.3, 24.2))
+			_update_daylight(true)
+		213:
+			# detail-scatter crate / barrel bases: the same
+			# parts the PC detail layer scatters, in a row,
+			# low angle on the foot / ground junction
+			# (batch 80; --season= variants). Merged builds
+			# have no detail layer, so no samples either.
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			if pc_detail_root:
+				var feet: Array = []
+				for sample in [[0, Vector3(10.8, 0.06, 25.1), 0.72, 0.4],
+						[1, Vector3(12.4, 0.06, 24.8), 0.0, 0.0],
+						[0, Vector3(13.8, 0.06, 25.2), 0.55, -0.3],
+						[1, Vector3(15.2, 0.06, 24.8), 0.0, 0.0],
+						[0, Vector3(16.7, 0.06, 25.1), 0.80, 0.15]]:
+					var spos: Vector3 = sample[1]
+					_contact_shadow(spos, 0.75)
+					if int(sample[0]) == 0:
+						feet.append([spos, Vector3(
+								float(sample[2]) * 0.5 + 0.30, 0.26,
+								float(sample[2]) * 0.5 + 0.30),
+								float(sample[3]), 3])
+						var ssc: float = sample[2]
+						_detail_part("box",
+								spos + Vector3(0, ssc * 0.5, 0),
+								Vector3.ONE * ssc, _prop_mat(0),
+								Vector3(0, float(sample[3]), 0),
+								true, 100.0)
+						if ssc > 0.7:
+							_detail_part("box", spos + Vector3(0.08,
+									ssc + ssc * 0.36, -0.05),
+									Vector3.ONE * ssc * 0.72,
+									_prop_mat(0),
+									Vector3(0, -0.2, 0), true, 100.0)
+					else:
+						feet.append([spos, Vector3(0.58, 0.30, 0.58),
+								0.0, 2])
+						_detail_part("cyl", spos + Vector3(0, 0.42, 0),
+								Vector3(0.66, 0.84, 0.66), _prop_mat(1),
+								Vector3.ZERO, true, 100.0)
+						_detail_part("cyl", spos + Vector3(0, 0.68, 0),
+								Vector3(0.69, 0.06, 0.69),
+								MATS["steel_dark"], Vector3.ZERO,
+								false, 100.0)
+				# the same mode 3 / 2 rings the scatter registers
+				# in prop_base_spots (batch 80), as one MultiMesh
+				var fmm := MultiMesh.new()
+				fmm.transform_format = MultiMesh.TRANSFORM_3D
+				fmm.use_colors = true
+				fmm.mesh = _tree_base_mesh()
+				fmm.instance_count = feet.size()
+				for i in feet.size():
+					var fpos: Vector3 = feet[i][0]
+					fmm.set_instance_transform(i, Transform3D(
+							Basis(Vector3.UP, float(feet[i][2]))
+									.scaled(feet[i][1]),
+							Vector3(fpos.x, 0.064, fpos.z)))
+					fmm.set_instance_color(i, Color(1, 1, 1,
+							float(feet[i][3]) + 0.13 + float(i) * 0.31))
+				var fring := MultiMeshInstance3D.new()
+				fring.name = "DetailPropBaseSample"
+				fring.multimesh = fmm
+				fring.material_override = _prop_base_material()
+				fring.cast_shadow = \
+						GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				fring.custom_aabb = AABB(Vector3(9, -0.2, 23),
+						Vector3(10, 0.6, 5))
+				add_child(fring)
+			camera.global_position = Vector3(18.6, 2.0, 31.2)
+			camera.look_at(Vector3(13.4, 0.25, 24.6))
+			_update_daylight(true)
+		214:
+			# fixed crate / barrel feet in the queue islands
+			# (batch 81; --season= variants), real placements
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(9.0, 1.8, 17.9)
+			camera.look_at(Vector3(5.0, 0.2, 14.1))
+			_update_daylight(true)
+		215:
+			# Kenney survival-barrel feet: the dressing barrels
+			# sit under the station stairs, so sample the same
+			# model + mode-2 ring in a row (batch 81;
+			# --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			var kfeet: Array = []
+			for sample in [["barrel", Vector3(11.6, 0.06, 25.0), 0.0],
+					["barrel-open", Vector3(12.9, 0.06, 24.8), 0.7],
+					["barrel", Vector3(14.2, 0.06, 25.1), 0.3]]:
+				var kpos: Vector3 = sample[1]
+				_contact_shadow(kpos, 0.5)
+				var kinst := _kenney_instance(
+					"res://assets/kenney/survival-kit/"
+					+ String(sample[0]) + ".glb", self, kpos,
+					1.8, float(sample[2]))
+				_kenney_drum_apply(kinst)
+				kfeet.append(kpos)
+			var kmm := MultiMesh.new()
+			kmm.transform_format = MultiMesh.TRANSFORM_3D
+			kmm.use_colors = true
+			kmm.mesh = _tree_base_mesh()
+			kmm.instance_count = kfeet.size()
+			for i in kfeet.size():
+				var kpos2: Vector3 = kfeet[i]
+				kmm.set_instance_transform(i, Transform3D(
+					Basis(Vector3.UP, float(i) * 1.7)
+						.scaled(Vector3(0.46, 0.30, 0.46)),
+					Vector3(kpos2.x, 0.064, kpos2.z)))
+				kmm.set_instance_color(i, Color(1, 1, 1,
+					2.0 + 0.21 + float(i) * 0.29))
+			var kring := MultiMeshInstance3D.new()
+			kring.name = "KenneyBarrelBaseSample"
+			kring.multimesh = kmm
+			kring.material_override = _prop_base_material()
+			kring.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			kring.custom_aabb = AABB(Vector3(10, -0.2, 23),
+				Vector3(6, 0.6, 4))
+			add_child(kring)
+			camera.global_position = Vector3(16.8, 1.9, 30.6)
+			camera.look_at(Vector3(12.7, 0.2, 24.7))
+			_update_daylight(true)
+		216:
+			# natural-rock feet: fixed _rock boulders, a PC-detail
+			# scatter rock and Kenney rocks in a row, low angle on
+			# the foot / ground junction (batch 82;
+			# --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			# the same mode-3 rings the builders register
+			# (batch 82), as one MultiMesh; sample footprints
+			# are pre-drawn so ring size/yaw match each rock
+			var rfeet: Array = []
+			for sample in [[Vector3(10.6, 0.06, 25.2), 0.42],
+					[Vector3(12.3, 0.06, 24.9), 0.95]]:
+				var spos: Vector3 = sample[0]
+				var ssc: float = sample[1]
+				var saved_state := rng.state
+				var ssx := rng.randf_range(0.9, 1.35)
+				rng.randf_range(0.55, 0.8)
+				var ssz := rng.randf_range(0.9, 1.2)
+				rng.state = saved_state
+				_rock(spos, ssc)
+				rfeet.append([spos, Vector3(ssc * ssx * 1.18 + 0.34,
+						0.28, ssc * ssz * 1.18 + 0.34), 0.0])
+			if pc_detail_root:
+				var drng := RandomNumberGenerator.new()
+				drng.seed = 20261282
+				var dsize := Vector3(0.72 * drng.randf_range(1.7, 2.5),
+						0.72 * drng.randf_range(0.9, 1.3),
+						0.72 * drng.randf_range(1.5, 2.2))
+				drng.randf_range(-0.12, 0.12)
+				var dyaw := drng.randf() * TAU
+				drng.seed = 20261282
+				_detail_rock(drng, Vector3(14.2, 0.06, 25.1), 0.72)
+				rfeet.append([Vector3(14.2, 0.06, 25.1), Vector3(
+						dsize.x * 0.59 + 0.30, 0.28,
+						dsize.z * 0.59 + 0.30), dyaw])
+			var krock := _kenney_instance(
+					"res://assets/kenney/nature-kit/rock_largeA.glb",
+					self, Vector3(16.0, 0.06, 25.0), 2.0, 0.7)
+			_kenney_rock_apply(krock)
+			rfeet.append([Vector3(16.0, 0.06, 25.0), Vector3(
+					0.393 * 2.0 * 1.15 + 0.30, 0.28,
+					0.508 * 2.0 * 1.15 + 0.30), 0.7])
+			var krock2 := _kenney_instance(
+					"res://assets/kenney/nature-kit/rock_smallA.glb",
+					self, Vector3(17.6, 0.06, 25.2), 2.2, -0.4)
+			_kenney_rock_apply(krock2)
+			rfeet.append([Vector3(17.6, 0.06, 25.2), Vector3(
+					0.181 * 2.2 * 1.15 + 0.30, 0.28,
+					0.181 * 2.2 * 1.15 + 0.30), -0.4])
+			var rmm := MultiMesh.new()
+			rmm.transform_format = MultiMesh.TRANSFORM_3D
+			rmm.use_colors = true
+			rmm.mesh = _tree_base_mesh()
+			rmm.instance_count = rfeet.size()
+			for i in rfeet.size():
+				var fpos: Vector3 = rfeet[i][0]
+				rmm.set_instance_transform(i, Transform3D(
+						Basis(Vector3.UP, float(rfeet[i][2]))
+							.scaled(rfeet[i][1]),
+						Vector3(fpos.x, 0.064, fpos.z)))
+				rmm.set_instance_color(i, Color(1, 1, 1,
+						3.05 + float(i) * 0.17))
+			var rring := MultiMeshInstance3D.new()
+			rring.name = "RockBaseSample"
+			rring.multimesh = rmm
+			rring.material_override = _prop_base_material()
+			rring.cast_shadow = \
+					GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			rring.custom_aabb = AABB(Vector3(9, -0.2, 23),
+					Vector3(11, 0.6, 5))
+			add_child(rring)
+			camera.global_position = Vector3(18.7, 1.7, 30.1)
+			camera.look_at(Vector3(13.9, 0.25, 24.9))
+			_update_daylight(true)
+		217:
+			# natural-rock feet at the real entrance arch
+			# (batch 82; --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(15.8, 2.3, 24.6)
+			camera.look_at(Vector3(10.4, 0.4, 18.6))
+			_update_daylight(true)
+		218:
+			# bush feet: a PC-detail bush and the three Kenney
+			# plant_bush models in a row, low angle on the
+			# foot / ground junction (batch 83;
+			# --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			if pc_detail_root:
+				var brng := RandomNumberGenerator.new()
+				brng.seed = 20261283
+				_detail_bush(brng, Vector3(10.8, 0.06, 25.1), 1.05)
+			_kenney_instance(
+				"res://assets/kenney/nature-kit/plant_bush.glb",
+				self, Vector3(13.2, 0.06, 25.0), 2.4, 0.5)
+			_kenney_instance(
+				"res://assets/kenney/nature-kit/plant_bushDetailed.glb",
+				self, Vector3(14.9, 0.06, 25.1), 2.2, -0.3)
+			_kenney_instance(
+				"res://assets/kenney/nature-kit/plant_bushLarge.glb",
+				self, Vector3(16.6, 0.06, 25.0), 2.6, 0.9)
+			# the same mode-5 rings the builders register
+			# (batch 83), as one MultiMesh
+			var bfeet: Array = [
+				[Vector3(13.2, 0.06, 25.0), Vector3(
+					0.198 * 2.4 * 1.15 + 0.26, 0.28,
+					0.198 * 2.4 * 1.15 + 0.26), 0.5],
+				[Vector3(14.9, 0.06, 25.1), Vector3(
+					0.301 * 2.2 * 1.15 + 0.26, 0.28,
+					0.301 * 2.2 * 1.15 + 0.26), -0.3],
+				[Vector3(16.6, 0.06, 25.0), Vector3(
+					0.187 * 2.6 * 1.15 + 0.26, 0.28,
+					0.168 * 2.6 * 1.15 + 0.26), 0.9]]
+			if pc_detail_root:
+				bfeet.append([Vector3(10.8, 0.06, 25.1), Vector3(
+					1.02 * 1.05 + 0.22, 0.30, 0.95 * 1.05 + 0.22),
+					fmod(10.8 * 12.9898 + 25.1 * 78.233, TAU)])
+			var bmm := MultiMesh.new()
+			bmm.transform_format = MultiMesh.TRANSFORM_3D
+			bmm.use_colors = true
+			bmm.mesh = _tree_base_mesh()
+			bmm.instance_count = bfeet.size()
+			for i in bfeet.size():
+				var bpos: Vector3 = bfeet[i][0]
+				bmm.set_instance_transform(i, Transform3D(
+					Basis(Vector3.UP, float(bfeet[i][2]))
+						.scaled(bfeet[i][1]),
+					Vector3(bpos.x, 0.064, bpos.z)))
+				bmm.set_instance_color(i, Color(1, 1, 1,
+					5.05 + float(i) * 0.17))
+			var bring := MultiMeshInstance3D.new()
+			bring.name = "BushBaseSample"
+			bring.multimesh = bmm
+			bring.material_override = _prop_base_material()
+			bring.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			bring.custom_aabb = AABB(Vector3(9, -0.2, 23),
+				Vector3(10, 0.6, 5))
+			add_child(bring)
+			camera.global_position = Vector3(18.9, 1.6, 30.0)
+			camera.look_at(Vector3(13.6, 0.3, 24.9))
+			_update_daylight(true)
+		219:
+			# bush feet at the real queue-side bushes
+			# (batch 83; --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			camera.global_position = Vector3(-8.6, 1.9, 19.2)
+			camera.look_at(Vector3(-12.7, 0.35, 12.8))
+			_update_daylight(true)
+		220:
+			# stump / fallen-log feet: the Kenney deadwood
+			# models in a row, low angle on the foot /
+			# ground junction (batch 84; --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			for sample in [["stump_round", Vector3(11.6, 0.06, 25.1), 2.4, 0.5],
+					["log", Vector3(13.3, 0.06, 25.0), 2.2, 0.9],
+					["stump_round", Vector3(15.0, 0.06, 25.1), 1.6, -0.3],
+					["log", Vector3(16.7, 0.06, 25.0), 2.6, -0.5]]:
+				var dinst := _kenney_instance(
+					"res://assets/kenney/nature-kit/"
+					+ String(sample[0]) + ".glb",
+					self, sample[1], float(sample[2]),
+					float(sample[3]))
+				_kenney_deadwood_apply(dinst,
+						1 if String(sample[0]) == "log" else 0)
+			# the same mode-6 rings the scatter registers
+			# (batch 84), as one MultiMesh
+			var dfeet: Array = [
+				[Vector3(11.6, 0.06, 25.1), Vector3(
+					0.161 * 2.4 * 1.15 + 0.28, 0.28,
+					0.186 * 2.4 * 1.15 + 0.28), 0.5],
+				[Vector3(13.3, 0.06, 25.0), Vector3(
+					0.117 * 2.2 * 1.15 + 0.28, 0.28,
+					0.355 * 2.2 * 1.15 + 0.28), 0.9],
+				[Vector3(15.0, 0.06, 25.1), Vector3(
+					0.161 * 1.6 * 1.15 + 0.28, 0.28,
+					0.186 * 1.6 * 1.15 + 0.28), -0.3],
+				[Vector3(16.7, 0.06, 25.0), Vector3(
+					0.117 * 2.6 * 1.15 + 0.28, 0.28,
+					0.355 * 2.6 * 1.15 + 0.28), -0.5]]
+			var dmm := MultiMesh.new()
+			dmm.transform_format = MultiMesh.TRANSFORM_3D
+			dmm.use_colors = true
+			dmm.mesh = _tree_base_mesh()
+			dmm.instance_count = dfeet.size()
+			for i in dfeet.size():
+				var dpos: Vector3 = dfeet[i][0]
+				dmm.set_instance_transform(i, Transform3D(
+					Basis(Vector3.UP, float(dfeet[i][2]))
+						.scaled(dfeet[i][1]),
+					Vector3(dpos.x, 0.064, dpos.z)))
+				dmm.set_instance_color(i, Color(1, 1, 1,
+					6.05 + float(i) * 0.17))
+			var dring := MultiMeshInstance3D.new()
+			dring.name = "DeadwoodBaseSample"
+			dring.multimesh = dmm
+			dring.material_override = _prop_base_material()
+			dring.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			dring.custom_aabb = AABB(Vector3(10, -0.2, 23),
+				Vector3(9, 0.6, 5))
+			add_child(dring)
+			camera.global_position = Vector3(18.4, 1.45, 29.4)
+			camera.look_at(Vector3(13.7, 0.2, 24.9))
+			_update_daylight(true)
+		221:
+			# mushroom cap / stem: the Kenney mushroom_red
+			# models in a row, low angle so the gills show
+			# (batch 86; --season= variants)
+			if forced_weather != "":
+				weather = forced_weather
+				_apply_weather_season()
+			state = State.WAIT_GATE
+			for sample in [[Vector3(11.8, 0.06, 25.1), 2.6, 0.5],
+					[Vector3(13.1, 0.06, 25.0), 1.8, 1.9],
+					[Vector3(14.4, 0.06, 25.1), 3.2, -0.7],
+					[Vector3(15.9, 0.06, 25.0), 2.2, 2.8]]:
+				var minst := _kenney_instance(
+					"res://assets/kenney/nature-kit/mushroom_red.glb",
+					self, sample[0], float(sample[1]),
+					float(sample[2]))
+				_kenney_mushroom_apply(minst)
+			camera.global_position = Vector3(17.4, 0.95, 28.7)
+			camera.look_at(Vector3(13.8, 0.28, 25.0))
+			_update_daylight(true)
 		63:
 			# opening hours with no always-on status bar (objective only)
 			_spawn_burst(18, true)
@@ -16071,6 +27812,17 @@ func _capture_shot() -> void:
 		_count_geometry(ch, cc)
 		if cc[1] > 25:
 			print("[shot-count] ", ch.name, " visible=", cc[1])
+	if shot_mode == 184 and not _proof_anim_start.is_empty():
+		for who in ["guest", "staff"]:
+			if _proof_anim_start.has(who):
+				var pap: AnimationPlayer = _proof_anim_start[who].get("anim")
+				var plen := pap.current_animation_length
+				var pdiff := fmod(pap.current_animation_position
+						- float(_proof_anim_start[who + "_pos"]) + plen, plen)
+				print("[proof-anim] ", who, " anim=", pap.current_animation,
+					" advanced=", snappedf(pdiff, 0.001),
+					" callback_mode=", pap.callback_mode_process,
+					" playing=", pap.is_playing())
 	print("[shot] saved ", path, " err=", err, " size=", img.get_size(),
 		" geometry_merge=", geometry_merge_enabled,
 		" geometry_instances=", counts[0], " visible=", counts[1])
@@ -16834,7 +28586,7 @@ func _run_autotest(delta: float) -> void:
 					_autotest_fail("name change failed")
 					return
 				_set_car_color(0, 1)
-				if (car_paint_mats[0][0] as StandardMaterial3D).albedo_color != CAR_COLORS[1]:
+				if car_paint_mats[0][0].get_meta("base_tint", Color.BLACK) != CAR_COLORS[1]:
 					_autotest_fail("car colour not applied")
 					return
 				print("[autotest] decor + name + colour ok (bonus +%.1f)" % _decor_sat_bonus(0))
