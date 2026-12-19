@@ -11,14 +11,23 @@ main.gd の全コードを godot-rust (gdext) の GDExtension として Rust 側
   最新版との差分は未反映。再変換は `python3 tools/gd2rust.py main.gd rust/src`。
 
 ## 変換カバレッジ（機械変換）
-- 関数: 522 / 522 を Rust メソッドとして生成
-- トップレベル変数: 408 フィールド、定数: 60（コメントとして保持）
-- 文: 12,163 文を変換、2,149 文は変換できず `// GD:` コメントとして保持（TODO）
+- 関数: 593 / 593 を Rust メソッドとして生成（ユーザーが最新 main.gd から再生成した版が土台）
+- `// GD:` 未変換コメント: 3,198 文 → 0 文（変換器 v2 + tools/fix_generated.py で解消）
+  - 複数行文の結合、match アーム、三項演算子、Dictionary リテラル
+    （crate::gd_dict）、ラムダ、and/or/not、is/as、await、$Node、
+    range() ループ、Godot 値コンストラクタ、X.new() 等を変換
+  - 15,861 文を変換、367 文は式文として出力（fallback。構文は Rust だが
+    型付け・API 適合は未検証）
 
 ## 未変換・未検証事項
 - コンパイル未検証（開発環境に cargo / rustc / Godot が無い）。
-  型は多くが Variant になっており、Godot API 呼び出し・Dictionary/Array 操作・
-  ラムダ・match・await 等は手作業での型付けと書き換えが必要。
+  型は多くが Variant になっており、Godot API 呼び出し・Dictionary/Array 操作等は
+  手作業での型付けと書き換えが必要。そのままではビルドは通らない見込み。
+- 複数行文字列（シェーダーソース）5 箇所は v1 変換時に本文が失われており、
+  空の raw string プレースホルダになっている。再生成時は変換器 v2 が
+  複数行文字列を保持する。
+- 再変換: `python3 tools/gd2rust.py main.gd rust/src`（v2）。
+  生成済みファイルへの再適用は `python3 tools/fix_generated.py rust/src`。
 - デフォルト引数は落としている。呼び出し側の補完が必要な箇所がある。
 - audit_overlap.gd / audit_path.gd は開発用ツールのため GDScript のまま。
 - Android x86 / x86_64 はエミュレータ検証用に gdextension 側にも残してある。
