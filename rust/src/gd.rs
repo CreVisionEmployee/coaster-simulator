@@ -85,6 +85,13 @@ impl V {
 			Self::log_missing("Nil", method);
 			return V::nil();
 		}
+		if method == "get_current_rendering_method" {
+			// Godot 4.4+ API; on 4.3 read the project setting.
+			return V::singleton("ProjectSettings").callm(
+				"get_setting",
+				vec![V::from("rendering/renderer/rendering_method")],
+			);
+		}
 		if let Ok(obj) = self.0.try_to::<Gd<Object>>() {
 			if !obj.has_method(method) {
 				Self::log_missing(&obj.get_class().to_string(), method);
@@ -108,9 +115,23 @@ impl V {
 			"is_empty" => {
 				return V::from(self.callm("size", vec![]).to_i64() == 0);
 			}
-			"has" if args.len() == 1 => {
+			"has" | "contains" if args.len() == 1 => {
 				if let Ok(d) = self.0.try_to::<VarDictionary>() {
 					return V::from(d.contains_key(&args[0].0));
+				}
+				// Array.contains is GDScript-only sugar; Variant call
+				// has no such method, so scan manually.
+				for item in self.iter() {
+					if item == args[0] {
+						return V::from(true);
+					}
+				}
+				return V::from(false);
+			}
+			"get" if args.len() == 1 => {
+				// Packed*Array.get(i) / Array.get(i): index access.
+				if self.0.get_type() != VariantType::OBJECT {
+					return self.idx(args[0].clone());
 				}
 			}
 			"get" if args.len() == 2 => {
@@ -126,16 +147,19 @@ impl V {
 		}
 		// Stack buffer for the common small-arity call (fixed-size,
 		// allocation-free hot path, cf. disnana/GPT-6.3 native/sim.rs).
-		if args.len() <= 4 {
-			let mut buf: [Variant; 4] = [Variant::nil(), Variant::nil(), Variant::nil(), Variant::nil()];
-			let n = args.len();
-			for (i, a) in args.into_iter().enumerate() {
-				buf[i] = a.0;
-			}
-			return V(self.0.call(method, &buf[..n]));
-		}
 		let raw: Vec<Variant> = args.into_iter().map(|a| a.0).collect();
-		V(self.0.call(method, &raw))
+		// Builtin types (Dictionary/Array/String/Vector...) have no
+		// has_method guard above and Variant::call panics on missing
+		// methods. Catch it, log once, return nil like GDScript.
+		let this = self.0.clone();
+		let m = method.to_string();
+		match std::panic::catch_unwind(move || this.call(&m, &raw)) {
+			Ok(v) => V(v),
+			Err(_) => {
+				Self::log_missing(&self.type_name(), method);
+				V::nil()
+			}
+		}
 	}
 
 	/// GDScript property read: `x.foo`.
@@ -267,8 +291,30 @@ impl V {
 			}
 			return V::nil();
 		}
-		// Packed arrays and other indexable builtins via call.
-		self.callm("get", vec![index])
+		// Packed arrays: direct typed access (Variant has no get()).
+		let i = index.to_i64();
+		macro_rules! packed {
+			($t:ty) => {
+				if let Ok(a) = self.0.try_to::<$t>() {
+					let n = a.len() as i64;
+					let i = if i < 0 { n + i } else { i };
+					if i >= 0 && i < n {
+						return V::from(a[i as usize].clone());
+					}
+					return V::nil();
+				}
+			};
+		}
+		packed!(PackedFloat32Array);
+		packed!(PackedFloat64Array);
+		packed!(PackedInt32Array);
+		packed!(PackedInt64Array);
+		packed!(PackedByteArray);
+		packed!(PackedStringArray);
+		packed!(PackedVector2Array);
+		packed!(PackedVector3Array);
+		packed!(PackedColorArray);
+		V::nil()
 	}
 
 	/// GDScript index write: `x[i] = v`. Returns rebuilt value for containers
@@ -826,11 +872,43 @@ pub fn randi_range(a: V, b: V) -> V { V::from(godot::global::randi_range(a.to_i6
 
 impl V {
 	pub fn class_const(class: &str, name: &str) -> V {
+		if class == "@GlobalScope" {
+			// ClassDB has no @GlobalScope constants; GDScript global
+			// enums must be hardcoded (values verified on Godot 4.3).
+			let v: i64 = match name {
+				"HORIZONTAL_ALIGNMENT_LEFT" => 0,
+				"HORIZONTAL_ALIGNMENT_CENTER" => 1,
+				"VERTICAL_ALIGNMENT_CENTER" => 1,
+				"TYPE_DICTIONARY" => 27,
+				"MOUSE_BUTTON_LEFT" => 1,
+				"MOUSE_BUTTON_RIGHT" => 2,
+				"MOUSE_BUTTON_WHEEL_UP" => 4,
+				"MOUSE_BUTTON_WHEEL_DOWN" => 5,
+				"KEY_SPACE" => 32,
+				"KEY_BRACKETLEFT" => 91,
+				"KEY_BRACKETRIGHT" => 93,
+				"KEY_ESCAPE" => 4194305,
+				"KEY_TAB" => 4194306,
+				"KEY_ENTER" => 4194309,
+				"KEY_KP_ENTER" => 4194310,
+				"KEY_LEFT" => 4194319,
+				"KEY_UP" => 4194320,
+				"KEY_RIGHT" => 4194321,
+				"KEY_DOWN" => 4194322,
+				"KEY_SHIFT" => 4194325,
+				_ if name.starts_with("KEY_") && name.len() == 5 => {
+					name.as_bytes()[4] as i64
+				}
+				_ => 0,
+			};
+			return V::from(v);
+		}
 		V::from(ClassDb::singleton().class_get_integer_constant(class, name))
 	}
 	pub fn class_call(class: &str, method: &str, args: Vec<V>) -> V {
-		let raw: Vec<Variant> = args.into_iter().map(|a| a.0).collect();
-		V(ClassDb::singleton().class_call_static(class, method, &raw))
+		// class_call_static is Godot 4.4+; on 4.3 instantiate and call.
+		let inst = ClassDb::singleton().instantiate(class);
+		V(inst).callm(method, args)
 	}
 }
 
