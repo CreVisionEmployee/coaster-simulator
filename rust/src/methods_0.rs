@@ -127,7 +127,7 @@ impl Main {
 		}
 		ap.speed_scale = speed;
 	}
-	if p.get("clothes_mat"is_type(&), "ShaderMaterial") {
+	if is_type(&p.get("clothes_mat"), "ShaderMaterial") {
 		(p["clothes_mat"]).set_shader_parameter( "pose_y", (if (anim == "drive" || anim == "pedal") { 0.45 } else { 0.0 }));
 	}
 	// seasonal accessories are stand-attached; hide them while seated so
@@ -476,7 +476,7 @@ impl Main {
 	let mut span = gd_dict(vec![(("id").to_variant(), (id).to_variant()), (("kind").to_variant(), (kind).to_variant()), (("turns").to_variant(), (0.0).to_variant()), (("profile").to_variant(), ("full").to_variant()), (("roll_from").to_variant(), (0.0).to_variant()), (("roll_to").to_variant(), (1.0).to_variant()), (("speed").to_variant(), (float(d.get("speed", 0.0))).to_variant())]);
 	match kind {
 		"loop" | "pretzel" | "interlocking" | "cobra" => {
-			let mut loops = (if kind in ["interlocking", "cobra"] { 2 } else { 1 });
+			let mut loops = (if (["interlocking", "cobra"].contains(&kind)) { 2 } else { 1 });
 			let mut r = (if loops == 2 { 2.15 } else { 2.8 });
 			for li in loops {
 				let mut start = a.lerp(b, (float(li) + 0.18) / float(loops));
@@ -537,7 +537,7 @@ impl Main {
 				pts.append(a.lerp(b, t3) + side * (r3 * sin(phi3) * env) + Vector3.UP * (r3 * (1.0 - cos(phi3)) * env));
 			}
 		}
-		"roll", "spin":;
+		"roll" | "spin" => {
 		for i in 1..12 {
 			let mut t4 = float(i) / 12.0;
 			let mut p4 = a.lerp(b, t4);
@@ -545,6 +545,7 @@ impl Main {
 			pts.append(p4);
 		}
 		span["turns"] = 1.0;
+		}
 		"stall" => {
 			for i in 1..12 {
 				let mut t5 = float(i) / 12.0;
@@ -591,19 +592,19 @@ impl Main {
 				pts.append(p9);
 			}
 		}
-		"dive_drop":;
+		"dive_drop" => {
 		for i in 1..14 {
 			let mut t10 = float(i) / 14.0;
 			let mut p10 = a.lerp(b, t10);
 			if t10 < 0.42 {
 				p10.y = lerpf(a.y, a.y + 2.6, t10 / 0.42);
 			} else if t10 < 0.72 {
-			}
 			p10.y = lerpf(a.y + 2.6, maxf(1.2, b.y - 1.0), (t10 - 0.42) / 0.30);
 		} else {
 		}
 		p10.y = lerpf(maxf(1.2, b.y - 1.0), b.y, (t10 - 0.72) / 0.28);
 		pts.append(p10);
+		}
 		"splash" => {
 			for i in 1..10 {
 				let mut t11 = float(i) / 10.0;
@@ -612,7 +613,7 @@ impl Main {
 				pts.append(p11);
 			}
 		}
-		_:;
+		_ => {
 		for i in 1..6 {
 			pts.append(a.lerp(b, float(i) / 6.0));
 		}
@@ -730,12 +731,11 @@ impl Main {
 		if rec["kind"] == "launch" {
 			launch_spans.append(rec);
 		} else if rec["kind"] == "tunnel" {
-		}
 		tunnel_spans.append(rec);
 	} else if rec["kind"] == "splash" {
 		splash_spans.append(rec);
 	}
-	if rec["kind"] in ["loop", "corkscrew", "pretzel", "interlocking", "cobra", "immelmann", "dive_loop", "roll", "stall", "spin"] {
+	if (["loop", "corkscrew", "pretzel", "interlocking", "cobra", "immelmann", "dive_loop", "roll", "stall", "spin"].contains(&rec["kind"])) {
 	}
 	inversion_spans.append(rec);
 	let mut step = 0.25;
@@ -812,9 +812,10 @@ impl Main {
 					}
 					roll += ang * (1.0 - smoothstep(0.62, 1.0, u));
 				}
-				"return":;
+				"return" => {
 				roll += ang * sin(u * std::f64::consts::PI);
-				_:;
+				}
+				_ => {
 				roll += ang * smoothstep(0.0, 1.0, u);
 			}
 		}
@@ -1014,7 +1015,6 @@ impl Main {
 		if arg.begins_with("--shot=") {
 			shot_mode = int(arg.trim_prefix("--shot="));
 		} else if arg.begins_with("--out=") {
-		}
 		shot_out = arg.trim_prefix("--out=");
 	} else if arg == "--autotest" {
 		autotest = true;
@@ -2043,6 +2043,7 @@ impl Main {
 		m.set_shader_parameter("seed_v", float(seed_v % 13) * 0.37);
 		m.set_shader_parameter("quilt", (if quilt { 1.0 } else { 0.0 }));
 		match kind {
+				}
 			"skin" => {
 				m.set_shader_parameter("mode", 1.0);
 				m.set_shader_parameter("tile_m", 0.09);

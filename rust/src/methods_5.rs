@@ -451,7 +451,7 @@ impl Main {
 	_apply_all_season_outfits();
 	for p in passengers {
 		if p.has("umbrella") {
-			p["umbrella"].visible = weather == "rain" && season_now != "winter" && p["phase"] in ["queue", "walk", "staged"];
+			p["umbrella"].visible = weather == "rain" && season_now != "winter" && (["queue", "walk", "staged"].contains(&p["phase"]));
 		}
 	}
 	let mut fol = gd_dict(vec![(("spring").to_variant(), ([Color::new(0.31, 0.52, 0.24), Color::new(0.41, 0.59, 0.28), Color::new(0.24, 0.47, 0.24)]).to_variant()), (("summer").to_variant(), ([Color::new(0.22, 0.45, 0.19), Color::new(0.29, 0.52, 0.21), Color::new(0.17, 0.40, 0.19)]).to_variant()), (("autumn").to_variant(), ([Color::new(0.65, 0.40, 0.18), Color::new(0.72, 0.50, 0.20), Color::new(0.56, 0.30, 0.16)]).to_variant()), (("winter").to_variant(), ([Color::new(0.72, 0.78, 0.76), Color::new(0.80, 0.84, 0.80), Color::new(0.62, 0.72, 0.68)]).to_variant())]);
@@ -466,7 +466,7 @@ impl Main {
 	if !MATS.has(fk) {
 		continue;
 	}
-	if MATS[is_type(&fk], "ShaderMaterial") {
+	if is_type(&MATS[fk], "ShaderMaterial") {
 		let mut fm = MATS[fk];
 		let mut table = (if fm.get_meta( "evergreen", false) { fol_evergreen } else { fol_season });
 		let mut fbase = fm.get_meta("base_tint", Color.WHITE);
@@ -479,7 +479,7 @@ impl Main {
 	}
 	// natural rock: winter snow rests on the top; the moss mats
 	// dull toward autumn and hide under the snow in winter
-	if MATS.has("rock") && MATS["rock"is_type(&], "ShaderMaterial") {
+	if MATS.has("rock") && is_type(&MATS["rock"], "ShaderMaterial") {
 		let mut rm = MATS["rock"];
 		rm.set_shader_parameter("snow_mix", (if season == "winter" { 0.85 } else { 0.0 }));
 		let mut moss_tints = gd_dict(vec![(("spring").to_variant(), (Color::new(0.92, 1.0, 0.86)).to_variant()), (("summer").to_variant(), (Color::new(0.86, 0.96, 0.80)).to_variant()), (("autumn").to_variant(), (Color::new(1.05, 0.92, 0.62)).to_variant()), (("winter").to_variant(), (Color::new(0.92, 1.0, 0.86)).to_variant())]);
@@ -492,7 +492,7 @@ impl Main {
 		if !MATS.has(gkey) {
 			continue;
 		}
-		if MATS[is_type(&gkey], "ShaderMaterial") {
+		if is_type(&MATS[gkey], "ShaderMaterial") {
 			let mut gm = MATS[gkey];
 			let mut base_tint = gm.get_meta("base_tint", Color.WHITE);
 			let mut mul = grass_season[season][0];
@@ -879,7 +879,7 @@ impl Main {
 	#[func]
 	pub fn _guests_remaining(&mut self) -> Variant {
 	for g in passengers {
-		if g["phase"] in ["queue", "walk", "staged", "ride", "exit"] {
+		if (["queue", "walk", "staged", "ride", "exit"].contains(&g["phase"])) {
 			return true;
 		}
 	}
@@ -1400,7 +1400,7 @@ impl Main {
 	let mut gim_data = parsed.get("c_gimmicks", []);
 	c_gimmicks = [[], []];
 	for slot in 0..2 {
-		if slot < gim_data.size() && gim_data[is_type(&slot], "Array") {
+		if slot < gim_data.size() && is_type(&gim_data[slot], "Array") {
 			for g in gim_data[slot] {
 				if typeof(g) == TYPE_DICTIONARY && !_gimmick_def(str(g.get("id", ""))).is_empty() {
 					c_gimmicks[slot].append(gd_dict(vec![(("id").to_variant(), (str(g["id"])).to_variant()), (("seg").to_variant(), (clampi(int(g.get("seg", 5)), 0, 23)).to_variant())]));
@@ -1413,7 +1413,6 @@ impl Main {
 		if slot < ccost_data.size() {
 			c_custom_cost[slot] = maxi(0, int(ccost_data[slot]));
 		} else if _course_is_custom(slot) {
-		}
 		c_custom_cost[slot] = int(_construction_quote(_custom_pts_of(slot), c_gimmicks[slot], c_material[slot])["price"]);
 	} else {
 		c_custom_cost[slot] = 0;
@@ -1819,7 +1818,7 @@ impl Main {
 	pub fn _finish_stroll(&mut self, p: Variant) -> () {
 	let mut slot = int(p.get("coaster", 0));
 	let mut then = str(p.get("stroll_then", "leave"));
-	if then in ["reride", "other"] && _circulation_allowed() {
+	if (["reride", "other"].contains(&then)) && _circulation_allowed() {
 		p["after_plan"] = then;
 		p["after_target"] =(if then == "reride" { slot } else { 1 - slot });
 		if c_lv[int(p["after_target"])] > 0 {
@@ -2586,7 +2585,6 @@ impl Main {
 			_pose_neutral(p);
 			node.rotation.y = std::f64::consts::PI;
 		} else if p.get("dest", "") == "seat" {
-		}
 		_seat_passenger(p);
 	} else if p.get("dest", "") == "requeue" {
 		_join_queue_after_roam(p);
@@ -2984,7 +2982,7 @@ impl Main {
 		if event.keycode == KEY_Y && _tutorial_active() {
 			_skip_tutorial();
 		}
-		if event.keycode == KEY_E && interact_kind in ["bar", "guide"] {
+		if event.keycode == KEY_E && (["bar", "guide"].contains(&interact_kind)) {
 			_do_interact();
 		}
 		if event.keycode == KEY_C {
@@ -2997,7 +2995,6 @@ impl Main {
 			if event.keycode == KEY_1 {
 				_resolve_complaint(0);
 			} else if event.keycode == KEY_2 {
-			}
 			_resolve_complaint(1);
 		} else if event.keycode == KEY_3 {
 		}
@@ -3013,7 +3010,6 @@ impl Main {
 		if phase == Phase.PREOPEN {
 			_open_park();
 		} else if phase == Phase.SUMMARY {
-		}
 		_to_management();
 	} else if phase == Phase.MANAGEMENT {
 		_next_day();
@@ -7954,7 +7950,6 @@ impl Main {
 		if movie_cycle == 0 {
 			_movie_next_phase(6);
 		} else if movie_cycle == 1 {
-		}
 		_movie_next_phase(7);
 	} else {
 		print("[movie] done frames=%d sec=%.1f" % [movie_frame, movie_frame / 30.0]);

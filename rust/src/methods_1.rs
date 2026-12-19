@@ -208,7 +208,6 @@ impl Main {
 		if edge == 0 {
 			my = r.randi_range(0, 34);
 		} else if edge == 1 {
-		}
 		my = r.randi_range(218, 249);
 	} else if edge == 2 {
 		mx = r.randi_range(0, 40);
@@ -481,7 +480,7 @@ impl Main {
 		Variant::nil()
 	}
 	#[func]
-	pub fn _metal_mat(&mut self, set_name: GString, tint: Color, tile_m: f64, rough_mul: Variant, metal_mul: Variant, wear_top: Variant, dir: Variant, local: Variant, emission: Variant, 0: Variant, 0): Variant, normal_mul: Variant) -> Variant {
+	pub fn _metal_mat(&mut self, set_name: GString, tint: Color, tile_m: f64, rough_mul: Variant, metal_mul: Variant, wear_top: Variant, dir: Variant, local: Variant, emission: Variant, _def_a: Variant, _def_b: Variant, normal_mul: Variant) -> Variant {
 	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
 	let mut suffix = (if geometry_merge_enabled || quality_tier == "low" { "_1k" } else { "" });
 	let mut base = "res://assets/" + dir + "/" + set_name;
@@ -894,7 +893,7 @@ impl Main {
 	for fk2 in ["iron_flange_a", "iron_flange_b"] {
 		if MATS[fk2] == Variant::nil() {
 			MATS[fk2] = MATS["steel_dark"];
-		} else if MATS[is_type(&fk2], "ShaderMaterial") {
+		} else if is_type(&MATS[fk2], "ShaderMaterial") {
 		}
 		let mut fsm = MATS[fk2];
 		fsm.set_shader_parameter("snow_mode", 3.0);
@@ -915,7 +914,7 @@ impl Main {
 	for pk3 in ["iron_pulley", "iron_sprocket"] {
 		if MATS[pk3] == Variant::nil() {
 			MATS[pk3] = MATS["steel_dark"];
-		} else if MATS[is_type(&pk3], "ShaderMaterial") {
+		} else if is_type(&MATS[pk3], "ShaderMaterial") {
 		}
 		let mut psm3 = MATS[pk3];
 		psm3.set_shader_parameter("snow_mode", 4.0);
@@ -990,7 +989,7 @@ impl Main {
 	// 048), so no new assets. Picks are hashed from position in
 	// _detail_building, never extra rng draws.
 	MATS["roof_membrane"] = _concrete_mat("concrete", "asphalt", Color::new(0.98, 0.95, 0.90), Vector2::new(3.0, 2.16), 0.85, 0.35, 0.31);
-	if MATS["roof_membrane"is_type(&], "ShaderMaterial") {
+	if is_type(&MATS["roof_membrane"], "ShaderMaterial") {
 		// skyline roof slab takes the aerial haze with its facade
 		(MATS["roof_membrane"]) .set_shader_parameter("haze_strength", 1.0);
 	}
@@ -1013,14 +1012,14 @@ impl Main {
 		MATS["roof_antenna"] = MATS["steel_dark"];
 	}
 	MATS["roof_box"] = _concrete_mat("facade", "facade3", Color::new(1.02, 1.00, 0.97), Vector2::new(2.6, 2.6), 0.8, 0.55, 0.41);
-	if MATS["roof_box"is_type(&], "ShaderMaterial") {
+	if is_type(&MATS["roof_box"], "ShaderMaterial") {
 		(MATS["roof_box"]) .set_shader_parameter("haze_strength", 1.0);
 	}
 	if MATS["roof_box"] == Variant::nil() {
 		MATS["roof_box"] = MATS["concrete_dark"];
 	}
 	MATS["roof_penthouse"] = _concrete_mat("facade", "facade3", Color::new(1.00, 0.91, 0.78), Vector2::new(2.2, 2.2), 0.0, 0.6, 0.73);
-	if MATS["roof_penthouse"is_type(&], "ShaderMaterial") {
+	if is_type(&MATS["roof_penthouse"], "ShaderMaterial") {
 		(MATS["roof_penthouse"]) .set_shader_parameter("haze_strength", 1.0);
 	}
 	if MATS["roof_penthouse"] == Variant::nil() {
@@ -1059,7 +1058,7 @@ impl Main {
 	MATS["stone_cap"] = _stone_mat("block", Color::new(1.38, 1.24, 1.02), 2.4, 0.55);
 	if MATS["stone_cap"] == Variant::nil() {
 		MATS["stone_cap"] = MATS["stone"];
-	} else if MATS["stone_cap"is_type(&], "ShaderMaterial") {
+	} else if is_type(&MATS["stone_cap"], "ShaderMaterial") {
 		(MATS["stone_cap"]).set_shader_parameter( "snow_strength", 1.0);
 	}
 	// promenade / path curbs (batch 71): same photographed stone
@@ -1069,7 +1068,7 @@ impl Main {
 	MATS["curb_stone"] = _stone_mat("block", Color::new(1.95, 1.86, 1.64), 2.4, 0.25);
 	if MATS["curb_stone"] == Variant::nil() {
 		MATS["curb_stone"] = MATS["stone_dark"];
-	} else if MATS["curb_stone"is_type(&], "ShaderMaterial") {
+	} else if is_type(&MATS["curb_stone"], "ShaderMaterial") {
 		(MATS["curb_stone"]).set_shader_parameter( "snow_strength", 0.9);
 	}
 	// natural boulders (Rock 051 + Moss 002 mats on top), split from
@@ -1238,7 +1237,7 @@ impl Main {
 	if MATS["rope_drum"] == Variant::nil() {
 		MATS["rope_drum"] = _pmat(Color::new(0.70, 0.60, 0.42), 0.95);
 	}
-	if MATS["rope_drum"is_type(&], "ShaderMaterial") {
+	if is_type(&MATS["rope_drum"], "ShaderMaterial") {
 		let mut rope_targets = [MATS["rope_drum"]];
 		if MATS["rope_drum"].has_meta("cyl_mat") {
 			rope_targets.append( MATS["rope_drum"].get_meta("cyl_mat"));
@@ -1268,7 +1267,7 @@ impl Main {
 	// rest on their top edge directly; the carved faces stay
 	// clear and the lettering readable (batch 50)
 	for sk in ["sign_stone", "sign_stone_dark"] {
-		if MATS[is_type(&sk], "ShaderMaterial") {
+		if is_type(&MATS[sk], "ShaderMaterial") {
 			(MATS[sk]).set_shader_parameter( "snow_strength", 0.9);
 		}
 	}
@@ -2823,10 +2822,8 @@ impl Main {
 			if pick.contains("rock_large") {
 				half = Vector2::new(0.393, 0.508);
 			} else if pick.contains("rock_small") {
-			}
 			half = Vector2::new(0.181, 0.181);
 		} else if pick.contains("rock-large") {
-		}
 		half = Vector2::new(0.835, 0.775);
 	} else if pick.contains("rock-a") {
 		half = Vector2::new(0.278, 0.311);
@@ -3051,7 +3048,6 @@ impl Main {
 				if m.resource_name.begins_with("Bark") {
 					mi.set_surface_override_material(si, MATS["bark_tree"]);
 				} else if m.resource_name.contains("Pine") {
-				}
 				mi.set_surface_override_material(si, MATS["tree_pine"]);
 			} else if m.resource_name.begins_with("Leaves") {
 			}
@@ -3412,7 +3408,7 @@ impl Main {
 	// --- ground variation: worn dirt, moss and grass patches everywhere
 	let mut patch_mats = [];
 	for patch_key in ["moss", "grass_park"] {
-		if MATS[is_type(&patch_key], "ShaderMaterial") {
+		if is_type(&MATS[patch_key], "ShaderMaterial") {
 			// grass PBR patch: already translucent via its alpha uniform;
 			// registered so the seasonal recolour reaches the duplicate
 			let mut sm = (MATS[patch_key]).duplicate();
@@ -3463,7 +3459,6 @@ impl Main {
 		if side == 0 {
 			pos = Vector3::new(r.randf_range(-110, 115), 0, r.randf_range(-92, -68));
 		} else if side == 1 {
-		}
 		pos = Vector3::new(r.randf_range(-110, 115), 0, r.randf_range(44, 68));
 	} else if side == 2 {
 		pos = Vector3::new(r.randf_range(-112, -86), 0, r.randf_range(-70, 46));

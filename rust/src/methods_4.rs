@@ -789,10 +789,10 @@ impl Main {
 	let mut cfg = ConfigFile::new_alloc();
 	cfg.load("user://graphics.cfg");
 	quality_pref = str(cfg.get_value("graphics", "quality", "auto"));
-	if quality_override in ["auto", "low", "medium", "high", "ultra"] {
+	if (["auto", "low", "medium", "high", "ultra"].contains(&quality_override)) {
 		quality_pref = quality_override;
 	}
-	if !quality_pref in ["auto", "low", "medium", "high", "ultra"] {
+	if !(["auto", "low", "medium", "high", "ultra"].contains(&quality_pref)) {
 		quality_pref = "auto";
 	}
 	quality_tier =(if quality_pref == "auto" { quality_auto_tier } else { quality_pref });
@@ -838,7 +838,7 @@ impl Main {
 	// 3D resolution scale only: CanvasLayer UI stays at native resolution
 	let mut vp = get_viewport();
 	// FSR1 needs Forward+; Compatibility/Web uses bilinear scaling
-	vp.scaling_3d_mode =(if quality_tier in ["low", "medium"] && RenderingServer.get_current_rendering_method() == "forward_plus" { Viewport.SCALING_3D_MODE_FSR } else { Viewport.SCALING_3D_MODE_BILINEAR });
+	vp.scaling_3d_mode =(if (["low", "medium"].contains(&quality_tier)) && RenderingServer.get_current_rendering_method() == "forward_plus" { Viewport.SCALING_3D_MODE_FSR } else { Viewport.SCALING_3D_MODE_BILINEAR });
 	vp.scaling_3d_scale = float(q["scale"]) * [1.0, 0.85, 0.72, 0.6][dyn_level];
 	vp.msaa_3d = int(q["msaa"]).MSAA;
 	vp.texture_mipmap_bias = float(q["mipmap_bias"]);
@@ -2043,7 +2043,7 @@ impl Main {
 		Variant::nil()
 	}
 	#[func]
-	pub fn _ov_label(&mut self, text: GString, size: i64, bold_color: Variant, 0.13: Variant, 0.10): Variant, parent: Gd<Node>) -> Variant {
+	pub fn _ov_label(&mut self, text: GString, size: i64, bold_color: Variant, _def_a: Variant, _def_b: Variant, parent: Gd<Node>) -> Variant {
 	let mut l = Label::new_alloc();
 	l.text = text;
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART;
@@ -2367,7 +2367,6 @@ impl Main {
 		if bool(d["owned"]) {
 			_make_button(row, _t("購入済み", "Owned"),|| { return pass; }, true, 44, 15);
 		} else if coins < int(d["price"]) {
-		}
 		_make_button(row, _t("%d コイン不足" % int(d["price"]), "%d - not enough" % int(d["price"])),|| { return _buy_upgrade(id); }, true, 44, 15);
 	} else {
 		_make_button(row, _t("%d で購入" % int(d["price"]), "Buy for %d" % int(d["price"])),|| { return _buy_upgrade(id); }, false, 44, 15);
@@ -2426,7 +2425,6 @@ impl Main {
 		if bool(c["hired"]) {
 			_make_button(row2, _t("雇用済み", "Hired"),|| { return pass; }, true, 40, 14);
 		} else if staff.size() >= _staff_capacity() {
-		}
 		_make_button(row2, _t("枠なし", "No slot"),|| { return pass; }, true, 40, 14);
 	} else {
 		_make_button(row2, _t("雇用する", "Hire"),|| { return _hire_candidate(captured2); }, false, 40, 14);
@@ -2499,7 +2497,6 @@ impl Main {
 		if !_fully_automated() {
 			_ov_label(_t("2台目は、1台目が完全自動化（モーター＋自動発車＋自動バー確認）したら解禁されます。" + "2台目は自作コースから始まります。担当エリアが東へ広がり、駅・待ち列・出口の店も付きます。", "Coaster 2 unlocks when coaster 1 is fully automated (motor + auto dispatch + auto bar check). " + "It starts as a custom course, with its own station, queue and exit shop to the east."), 13, Color::new(0.42, 0.38, 0.32));
 		} else if unlocked_lv < 6 {
-		}
 		_ov_label(_t("1台目は完全自動化済み。2台目は自作コースから始まるので、評判 Lv6 で自作が解禁されたら建設できます（現在 Lv%d）。" % unlocked_lv, "Coaster 1 is fully automated. Coaster 2 starts custom, so it can be built once custom courses unlock at reputation Lv6 (now Lv%d)." % unlocked_lv), 13, Color::new(0.42, 0.38, 0.32));
 	} else {
 		_ov_button(_t("2台目を自作コースで建設する（エディタ・%d コイン）" % _second_coaster_cost(), "Build coaster 2 as a custom course (editor, %d coins)" % _second_coaster_cost()),|| { return _editor_open(1); }, coins < _second_coaster_cost());
@@ -2511,7 +2508,6 @@ impl Main {
 		if demo_mode && lv >= 3 {
 			_ov_button(_t("既製 Lv%d　製品版で解放" % lv, "Prefab Lv%d - full version" % lv),|| { return _buy_prefab(captured_slot, captured_lv); }, true);
 		} else if c_lv[slot] == lv {
-		}
 		_ov_button(_t("既製 Lv%d（現在のコース）" % lv, "Prefab Lv%d (current)" % lv),|| { return pass; }, true);
 	} else if slot == 1 && c_lv[1] <= 0 {
 		_ov_button(_t("既製 Lv%d（2台目は自作から。建設後に建て替え可）" % lv, "Prefab Lv%d (coaster 2 starts custom)" % lv),|| { return _buy_prefab(captured_slot, captured_lv); }, true);

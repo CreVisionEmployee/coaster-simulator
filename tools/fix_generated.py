@@ -46,6 +46,70 @@ def reconstruct(lines):
         body.append((indent,s))
     return body
 
+
+def postprocess(text):
+    """Repair known converter breakage in generated Rust (syntax only).
+
+    Patterns fixed (CI compile errors, 2026-12-19):
+    - is_type insertion inside index/call: MATS[is_type(&fk], "T") and
+      MATS["key"is_type(&], "T") and p.get("k"is_type(&), "T")
+    - unconverted `x in [..]` / `!x in [..]` membership tests
+    - match arms left as `"a", "b":;` / `"a":;` / `_:;`
+    - numeric default-arg fragments in fn signatures
+    Returns (text, count).
+    """
+    n = 0
+    def sub(pat, rep, s):
+        nonlocal n
+        s2, k = re.subn(pat, rep, s)
+        n += k
+        return s2
+    # is_type: IDENT[is_type(&EXPR], "T") -> is_type(&IDENT[EXPR], "T")
+    text = sub(r'([A-Za-z_]\w*)\[is_type\(&([^\]]+)\], ("\w+")\)',
+               r'is_type(&\1[\2], \3)', text)
+    # is_type: IDENT["key"is_type(&], "T") -> is_type(&IDENT["key"], "T")
+    text = sub(r'([A-Za-z_]\w*)\[("[^"]*")is_type\(&\], ("\w+")\)',
+               r'is_type(&\1[\2], \3)', text)
+    # is_type: EXPR.get("key"is_type(&), "T") -> is_type(&EXPR.get("key"), "T")
+    text = sub(r'([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\("[^"]*")is_type\(&\), ("\w+")\)',
+               r'is_type(&\1), \2)', text)
+    # membership: !EXPR in [..] / EXPR in [..]
+    text = sub(r'!([A-Za-z_]\w*(?:\[[^\]]*\])?) in (\[[^\]]*\])',
+               r'!(\2.contains(&\1))', text)
+    text = sub(r'(?<!for )(?<![\w."])([A-Za-z_]\w*(?:\[[^\]]*\]|\([^()]*\))?) in (\[[^\]]*\])',
+               r'(\2.contains(&\1))', text)
+    text = sub(r'(str\(.+?\)) in (\[[^\]]*\])',
+               r'(\2.contains(&\1))', text)
+    # fn signature numeric default fragments
+    text = sub(r', [0-9.]+: Variant, [0-9.]+\)(?:: Variant)?,',
+               ', _def_a: Variant, _def_b: Variant,', text)
+    # match arms: "a", "b":; / "a":; / _:;  ->  pat => { ... }
+    lines = text.split('\n'); out = []; arm_indent = None
+    for line in lines:
+        m = re.match(r'^(\t*)((?:"[^"]*"(?:, "[^"]*")*)|_):;$', line)
+        if m:
+            if arm_indent is not None and len(m.group(1)) <= arm_indent:
+                out.append('\t' * arm_indent + '}')
+            pat = m.group(2).replace(', ', ' | ')
+            out.append(f"{m.group(1)}{pat} => {{")
+            arm_indent = len(m.group(1)); n += 1
+            continue
+        m2 = re.match(r'^(\t*)"[^"]*" => \{$', line)
+        if m2 and arm_indent is not None and len(m2.group(1)) <= arm_indent:
+            out.append('\t' * arm_indent + '}')
+            arm_indent = None
+        out.append(line)
+    # orphan else-if: `} else if c {` / `}` / body / `} else if ...`
+    # (converter closed the branch before its single-statement body)
+    lines = out; out = []; i = 0
+    while i < len(lines):
+        if (re.search(r'else if .+ \{$', lines[i]) and i + 3 < len(lines)
+                and lines[i+1].strip() == '}'
+                and re.match(r'^\t*\} else\b', lines[i+3])):
+            out.append(lines[i]); i += 2; n += 1; continue
+        out.append(lines[i]); i += 1
+    return '\n'.join(out), n
+
 def fix_file(path):
     lines=path.read_text().split('\n')
     out=[]; i=0; stats={'converted':0,'fallback':0}; funcs=0
@@ -79,6 +143,7 @@ def fix_file(path):
             out.append('\t\tVariant::nil()')
         out.append('\t}')
     text='\n'.join(out)
+    text,_=postprocess(text)
     # ensure helper imports
     if 'use crate::{gd_dict' not in text:
         text=text.replace('use crate::main_class::Main;',

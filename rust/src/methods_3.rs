@@ -783,7 +783,7 @@ impl Main {
 			let mut other = 1 - slot;
 			let mut wants_transfer = false;
 			for g4 in members {
-				if str(g4.get("personality", "")) in ["impatient", "thrill"] {
+				if (["impatient", "thrill"].contains(&str(g4.get("personality", "")))) {
 					wants_transfer = true;
 				}
 			}
@@ -1020,12 +1020,13 @@ impl Main {
 				spherem(root, Vector3::new(cos(a2) * 0.52, 1.05, sin(a2) * 0.52), 0.07, _flower_mat([Color::new(0.85, 0.45, 0.35), Color::new(0.92, 0.75, 0.32)][i % 2], i % 2));
 			}
 		}
-		"sign":;
+		"sign" => {
 		for px in [-0.55, 0.55] {
 			cylm(root, Vector3::new(px, 0.65, 0), 0.05, 0.07, 1.3, MATS["bark_sign_post_snow"]);
 		}
 		_sign_board(root, Vector3::new(0, 1.55, 0), 1.7, 0.72);
 		_sign_text(root, Vector3::new(0, 1.55, 0.10), "探検", "EXPEDITION", 0.48, 0.0, Variant::nil(), "", 1.45, 0.56);
+		}
 		"fountain" => {
 			cylm(root, Vector3::new(0, 0.35, 0), 1.55, 1.70, 0.70, MATS["stone"], Vector3.ZERO, 22);
 			let mut basin_water = cylm(root, Vector3::new(0, 0.66, 0), 1.38, 1.38, 0.08, MATS["water_fountain"], Vector3.ZERO, 22);
@@ -1465,9 +1466,10 @@ impl Main {
 						terrain_water[idx] = 0;
 					}
 				}
-				"water":;
+				"water" => {
 				terrain_heights[idx] = minf(old, -0.55);
 				terrain_water[idx] = 1;
+				}
 				"flat" => {
 					terrain_heights[idx] = move_toward(old, 0.0, 0.6 * fall);
 					terrain_water[idx] = 0;
@@ -2064,7 +2066,7 @@ impl Main {
 					c2_timer = 0.0;
 				}
 			}
-			"board":;
+			"board" => {
 			let mut seated = !c2_riders.is_empty();
 			for p in c2_riders {
 				if p["phase"] != "seated" {
@@ -2078,7 +2080,8 @@ impl Main {
 				c2_dwell = "bar";
 				c2_timer = 0.0;
 			}
-			"bar":;
+			}
+			"bar" => {
 			if c2_timer >= 0.32 {
 				c2_timer = 0.0;
 				let mut next_idx = -1;
@@ -2104,11 +2107,13 @@ impl Main {
 				_play_sfx("signal_buzzer", -13.0);
 				_play_sfx("announce", -14.0);
 			}
-			"signal":;
+			}
+			"signal" => {
 			if c2_timer >= 0.9 {
 				_c2_dispatch();
 			}
-			"wait":;
+			}
+			"wait" => {
 			if phase == Phase.OPEN && !queue2.is_empty() {
 				_c2_start_board();
 			}
@@ -2493,6 +2498,7 @@ impl Main {
 	pub fn _editor_preset(&mut self, kind: GString) -> () {
 	let mut base = _prefab_pts(3).slice(7);
 	match kind {
+			}
 		"hill" => {
 			base[3].y = 11.0;
 			base[6].y = 6.5;

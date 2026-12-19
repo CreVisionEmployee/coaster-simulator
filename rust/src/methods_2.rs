@@ -1216,7 +1216,6 @@ impl Main {
 			spherem(self, Vector3::new(gx2, 1.02, gz2), 0.17, _goods_plastic_mat(goods_cols[i % 6]), Vector3::new(1, 0.9, 1));
 			spherem(self, Vector3::new(gx2, 1.22, gz2), 0.11, _goods_plastic_mat(goods_cols[(i + 2) % 6]));
 		} else if i % 3 == 1 {
-		}
 		boxm(self, Vector3::new(gx2, 1.00, gz2), Vector3::new(0.30, 0.36, 0.30), _goods_box_mat(goods_cols[i % 6]));
 	} else {
 		cylm(self, Vector3::new(gx2, 1.02, gz2), 0.12, 0.14, 0.40, _can_mat(goods_cols[i % 6]), Vector3.ZERO, 14);
@@ -1941,7 +1940,7 @@ impl Main {
 					train2_timer = 0.0;
 				}
 			}
-			"board":;
+			"board" => {
 			let mut seated = !train2_riders.is_empty();
 			for p in train2_riders {
 				if p["phase"] != "seated" {
@@ -1955,7 +1954,8 @@ impl Main {
 				train2_dwell = "bar";
 				train2_timer = 0.0;
 			}
-			"bar":;
+			}
+			"bar" => {
 			if train2_timer >= 0.32 {
 				train2_timer = 0.0;
 				let mut next_idx = -1;
@@ -1982,11 +1982,13 @@ impl Main {
 				_play_sfx("signal_buzzer", -11.0);
 				_play_sfx("announce", -12.0);
 			}
-			"signal":;
+			}
+			"signal" => {
 			if train2_timer >= 0.9 {
 				_train2_dispatch();
 			}
-			"wait":;
+			}
+			"wait" => {
 			if phase == Phase.OPEN && !queue.is_empty() {
 				_train2_start_board();
 			} else if closing || phase != Phase.OPEN || (state == State.RUNNING && _dist_ahead(train_s, train2_s) < 30.0) {
@@ -2029,7 +2031,6 @@ impl Main {
 		if !train2_riders.is_empty() {
 			_train2_start_alight();
 		} else if !queue.is_empty() {
-		}
 		_train2_start_board();
 	} else {
 		train2_dwell = "wait";
@@ -2881,6 +2882,7 @@ impl Main {
 		let mut root = Node3D::new_alloc();
 		parent.add_child(root);
 		match season {
+			}
 			"spring" => {
 				// light cardigan front/sides + pastel scarf
 				if !quat {
@@ -2899,7 +2901,7 @@ impl Main {
 					boxm(root, Vector3::new(0.13, 1.34, 0.22), Vector3::new(0.13, 0.28, 0.03), trim_m);
 				}
 			}
-			"summer":;
+			"summer" => {
 			// bright short-sleeve tee panel, cap and sunglasses
 			if !quat {
 				boxm(root, Vector3::new(0, 1.18, 0.205), Vector3::new(0.56, 0.58, 0.035), main_m);
@@ -2915,6 +2917,7 @@ impl Main {
 			cylm(root, Vector3::new(0, 1.93, 0), 0.175, 0.195, 0.11, main_m, Vector3.ZERO, 16);
 			boxm(root, Vector3::new(0, 1.875, 0.25), Vector3::new(0.30, 0.025, 0.20), main_m);
 			boxm(root,  Vector3::new(0, (if quat { 1.72 } else { 1.76 }), (if quat { 0.145 } else { 0.205 })),  Vector3::new((if quat { 0.26 } else { 0.34 }),  0.06,  0.025),  _hand_item_mat(4, Color::new(0.07, 0.08, 0.10), float(absi(seed_v) % 7)));
+			}
 			"autumn" => {
 				// long jacket, scarf and sleeve cuffs
 				if !quat {
@@ -2933,7 +2936,7 @@ impl Main {
 					}
 				}
 			}
-			"winter":;
+			"winter" => {
 			// padded coat, knit hat, scarf and mittens
 			if !quat {
 				boxm(root, Vector3::new(0, 1.12, 0.225), Vector3::new(0.64, 0.82, 0.055), main_m);
