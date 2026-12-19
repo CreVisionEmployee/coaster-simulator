@@ -1,7 +1,351 @@
 name: Build Mochi Coaster Operator (Godot 4.8 + Rust GDExtension)
 # Rust版: 元ワークフローを維持し、Godot export前にRust GDExtensionをビルドして配置する。
 # ルートに置いてあるので、有効化するには .github/workflows/ へ移動すること。
+name: Build Mochi Coaster Operator (Godot 4.8 + Rust GDExtension)
+# Rust版: 元ワークフローを維持し、Godot export前にRust GDExtensionをビルドして配置する。
+# ルートに置いてあるので、有効化するには .github/workflows/ へ移動すること。
 
+on:
+  push:
+    branches:
+      - main
+      - rust-beta
+    tags:
+      - "beta*"
+    paths-ignore:
+      - "**/*.md"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "通常ビルドの対象（allで全機種、release_tag指定時は全機種）"
+        type: choice
+        default: all
+        options:
+          - all
+          - windows-x64
+          - windows-x86
+          - windows-arm64
+          - linux-x64
+          - linux-x86
+          - linux-arm64
+          - linux-arm32
+          - web
+          - android
+      release_tag:
+        description: "プレリリースのタグ（例: beta2）。空ならリリースを作らない通常ビルド"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}-${{ inputs.release_tag || inputs.target || 'all' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && inputs.release_tag == '' && !contains(github.event.head_commit.message, '[rea:') }}
+
+env:
+  GODOT_VERSION: "4.8.0"
+
+jobs:
+  desktop-web:
+    if: ${{ !(github.event_name == 'push' && contains(github.event.head_commit.message, '[skip]')) && ((github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/beta') || contains(github.event.head_commit.message, '[rea:'))) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || inputs.target != 'android') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        target: ${{ fromJSON(((github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/beta') || contains(github.event.head_commit.message, '[rea:'))) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || inputs.target == 'all' || inputs.target == '') && '["windows-x64","linux-x64","web","windows-x86","windows-arm64","linux-x86","linux-arm64","linux-arm32"]' || format('["{0}"]', inputs.target)) }}
+    name: Export ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          cache: true
+          include-templates: true
+      - name: Restore imported assets
+        uses: actions/cache@v4
+        with:
+          path: .godot/imported
+          key: godot-import-${{ runner.os }}-${{ env.GODOT_VERSION }}-${{ hashFiles('**/*.import', '**/*.otf', '**/*.ttf', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.svg', '**/*.glb', '**/*.gltf', '**/*.wav', '**/*.ogg', '**/*.mp3', 'project.godot') }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build Rust GDExtension
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          # matrix target -> Rust target triple / 配置先（coaster_rust.gdextension と対応）
+          case "$TARGET" in
+            windows-x64)   RUST_TARGET=x86_64-pc-windows-gnu;   LIB=coaster_rust.dll;     DEST=rust/target/release ;;
+            windows-x86)   RUST_TARGET=i686-pc-windows-gnu;     LIB=coaster_rust.dll;     DEST=rust/target/i686-pc-windows-gnu/release ;;
+            windows-arm64) RUST_TARGET=aarch64-pc-windows-msvc; LIB=coaster_rust.dll;     DEST=rust/target/aarch64-pc-windows-msvc/release ;;
+            linux-x64)     RUST_TARGET=x86_64-unknown-linux-gnu; LIB=libcoaster_rust.so;  DEST=rust/target/release ;;
+            linux-x86)     RUST_TARGET=i686-unknown-linux-gnu;   LIB=libcoaster_rust.so;  DEST=rust/target/i686-unknown-linux-gnu/release ;;
+            linux-arm64)   RUST_TARGET=aarch64-unknown-linux-gnu; LIB=libcoaster_rust.so; DEST=rust/target/aarch64-unknown-linux-gnu/release ;;
+            linux-arm32)   RUST_TARGET=armv7-unknown-linux-gnueabihf; LIB=libcoaster_rust.so; DEST=rust/target/armv7-unknown-linux-gnueabihf/release ;;
+            web)           RUST_TARGET=wasm32-unknown-emscripten; LIB=libcoaster_rust.wasm; DEST=rust/target/wasm32-unknown-emscripten/release ;;
+            *) echo "Unsupported target: $TARGET"; exit 1 ;;
+          esac
+          if [ "$TARGET" = web ]; then
+            # NOTE: godot-rust のWeb(wasm)対応は実験的で emsdk が必要。
+            # ビルドを試みるが、失敗してもexport自体は止めない（Web版はRust未対応の可能性あり）。
+            echo "::warning::Web版Rust GDExtensionは実験的対応です"
+            rustup target add "$RUST_TARGET" || true
+            (cd rust && cargo build --release --target "$RUST_TARGET") || echo "::warning::wasmビルド失敗。Web版は動作しない可能性があります"
+            exit 0
+          fi
+          rustup target add "$RUST_TARGET"
+          # クロスリンカ
+          case "$TARGET" in
+            windows-x64) sudo apt-get update -qq && sudo apt-get install -y -qq gcc-mingw-w64-x86-64 ;;
+            windows-x86) sudo apt-get update -qq && sudo apt-get install -y -qq gcc-mingw-w64-i686 ;;
+            windows-arm64)
+              # NOTE: aarch64-pc-windows-msvc は cargo-xwin 経由でビルドする（MSVC SDK取得に時間がかかる）
+              cargo install cargo-xwin --locked
+              ;;
+            linux-x86) sudo apt-get update -qq && sudo apt-get install -y -qq gcc-multilib ;;
+            linux-arm64) sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu ;;
+            linux-arm32) sudo apt-get update -qq && sudo apt-get install -y -qq gcc-arm-linux-gnueabihf ;;
+          esac
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+          export CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER=i686-w64-mingw32-gcc
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+          if [ "$TARGET" = windows-arm64 ]; then
+            (cd rust && cargo xwin build --release --target "$RUST_TARGET")
+          else
+            (cd rust && cargo build --release --target "$RUST_TARGET")
+          fi
+          # gdextension が指す場所へ配置（x86_64系は rust/target/release 直下）
+          mkdir -p "$DEST"
+          SRC="rust/target/$RUST_TARGET/release/$LIB"
+          if [ "$SRC" != "$DEST/$LIB" ]; then cp "$SRC" "$DEST/$LIB"; fi
+          test -s "$DEST/$LIB"
+          ls -lh "$DEST/$LIB"
+      - name: Export selected preset
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            windows-x64) PRESET="Windows Desktop (x86_64)"; FILE=MochiCoasterOperator.exe ;;
+            windows-x86) PRESET="Windows Desktop (x86_32)"; FILE=MochiCoasterOperator.exe ;;
+            windows-arm64) PRESET="Windows Desktop (arm64)"; FILE=MochiCoasterOperator.exe ;;
+            linux-x64) PRESET="Linux (x86_64)"; FILE=MochiCoasterOperator.x86_64 ;;
+            linux-x86) PRESET="Linux (x86_32)"; FILE=MochiCoasterOperator.x86_32 ;;
+            linux-arm64) PRESET="Linux (arm64)"; FILE=MochiCoasterOperator.arm64 ;;
+            linux-arm32) PRESET="Linux (arm32)"; FILE=MochiCoasterOperator.arm32 ;;
+            web) PRESET=Web; FILE=index.html ;;
+            *) echo "Unsupported target: $TARGET"; exit 1 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/export"
+          godot --headless --editor --import --quit
+          godot --headless --export-release "$PRESET" "$RUNNER_TEMP/export/$FILE"
+          test -s "$RUNNER_TEMP/export/$FILE"
+          if [ "$FILE" = index.html ]; then
+            test -s "$RUNNER_TEMP/export/index.wasm"
+            test -s "$RUNNER_TEMP/export/index.pck"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mochi-coaster-${{ matrix.target }}
+          path: ${{ runner.temp }}/export/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+
+  android:
+    if: ${{ !(github.event_name == 'push' && contains(github.event.head_commit.message, '[skip]')) && ((github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/beta') || contains(github.event.head_commit.message, '[rea:'))) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || inputs.target == '' || inputs.target == 'android' || inputs.target == 'all') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          cache: true
+          include-templates: true
+      - name: Restore imported assets
+        uses: actions/cache@v4
+        with:
+          path: .godot/imported
+          key: godot-import-${{ runner.os }}-${{ env.GODOT_VERSION }}-${{ hashFiles('**/*.import', '**/*.otf', '**/*.ttf', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.svg', '**/*.glb', '**/*.gltf', '**/*.wav', '**/*.ogg', '**/*.mp3', 'project.godot') }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android,i686-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build Rust GDExtension (Android)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: |
+          set -euo pipefail
+          # NDKが無ければ取得（setup-android は platform-tools のみ入れている）
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null || \
+            yes | sdkmanager "ndk;27.2.12479018"
+          fi
+          cargo install cargo-ndk --locked
+          # arm64 / x86_64 / x86(i686) / arm32(armv7) を保持（エミュレータ検証用にx86系を外さない）
+          (cd rust && cargo ndk \
+            -t aarch64-linux-android \
+            -t x86_64-linux-android \
+            -t i686-linux-android \
+            -t armv7-linux-androideabi \
+            build --release)
+          for d in aarch64-linux-android x86_64-linux-android i686-linux-android armv7-linux-androideabi; do
+            test -s "rust/target/$d/release/libcoaster_rust.so"
+          done
+      - name: Configure SDK
+        run: |
+          mkdir -p ~/.config/godot
+          cat <<EOF > ~/.config/godot/editor_settings-4.editor_settings
+          [export/android]
+          java_sdk_path = "$JAVA_HOME"
+          android_sdk_path = "$ANDROID_HOME"
+          EOF
+      - name: Decode Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
+      - name: Export Release APK
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ github.workspace }}/release.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/export"
+          godot --headless --editor --import --quit
+          godot --headless --export-release "Android" "$RUNNER_TEMP/export/MochiCoasterOperator.apk"
+          test -s "$RUNNER_TEMP/export/MochiCoasterOperator.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mochi-coaster-operator-android
+          path: ${{ runner.temp }}/export/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+
+  release:
+    name: Create Pre-release
+    needs:
+      - desktop-web
+      - android
+    if: ${{ !(github.event_name == 'push' && contains(github.event.head_commit.message, '[skip]')) && ((github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/beta') || contains(github.event.head_commit.message, '[rea:'))) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+      COMMIT_MSG: ${{ github.event.head_commit.message }}
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mochi-coaster-*
+          path: artifacts
+          merge-multiple: false
+
+      - name: Rename Assets
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find artifacts -type f | sort
+          cp "artifacts/mochi-coaster-windows-x64/MochiCoasterOperator.exe" "release-assets/MochiCoasterOperator-x86_64-windows-msvc.exe"
+          cp "artifacts/mochi-coaster-windows-x86/MochiCoasterOperator.exe" "release-assets/MochiCoasterOperator-x86_32-windows-msvc.exe"
+          cp "artifacts/mochi-coaster-windows-arm64/MochiCoasterOperator.exe" "release-assets/MochiCoasterOperator-aarch64-windows-msvc.exe"
+          cp "artifacts/mochi-coaster-linux-x64/MochiCoasterOperator.x86_64" "release-assets/MochiCoasterOperator-x86_64-linux-gnu"
+          cp "artifacts/mochi-coaster-linux-x86/MochiCoasterOperator.x86_32" "release-assets/MochiCoasterOperator-x86_32-linux-gnu"
+          cp "artifacts/mochi-coaster-linux-arm64/MochiCoasterOperator.arm64" "release-assets/MochiCoasterOperator-aarch64-linux-gnu"
+          cp "artifacts/mochi-coaster-linux-arm32/MochiCoasterOperator.arm32" "release-assets/MochiCoasterOperator-armv7a-linux-gnueabihf"
+          cp "artifacts/mochi-coaster-operator-android/MochiCoasterOperator.apk" "release-assets/MochiCoasterOperator-universal-linux-android.apk"
+          (cd artifacts/mochi-coaster-web && zip -q -r "$GITHUB_WORKSPACE/release-assets/MochiCoasterOperator-web.zip" .)
+          ls -lh release-assets
+
+      - name: Create or Update Release
+        run: |
+          set -euo pipefail
+
+          MSG_TAG=""
+          if [[ "$COMMIT_MSG" =~ \[rea:([^]]+)\] ]]; then
+            MSG_TAG="${BASH_REMATCH[1]}"
+          fi
+
+          if [ -n "$INPUT_RELEASE_TAG" ]; then
+            RELEASE_TAG="$INPUT_RELEASE_TAG"
+          elif [ -n "$MSG_TAG" ]; then
+            RELEASE_TAG="$MSG_TAG"
+          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            RELEASE_TAG="$GITHUB_REF_NAME"
+          else
+            echo "Release tag could not be determined"
+            exit 1
+          fi
+
+          [[ "$RELEASE_TAG" =~ ^beta[[:alnum:]._-]*$ ]] || { echo "Invalid beta tag: $RELEASE_TAG"; exit 1; }
+
+          if gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            TAG_SHA="$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)"
+            if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+              echo "Existing tag $RELEASE_TAG points to $TAG_SHA, not built commit $GITHUB_SHA"
+              exit 1
+            fi
+          fi
+
+          OLD_TAG="$(gh api "repos/$GH_REPO/tags?per_page=100" --jq "[.[] | select(.name != \"$RELEASE_TAG\")][0].name // empty")"
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+
+          if [ -n "$OLD_TAG" ]; then
+            COMPARE_LINE="## [変更点](https://github.com/${GITHUB_REPOSITORY}/compare/${OLD_TAG}...${RELEASE_TAG})"
+          else
+            COMPARE_LINE="## 変更点"
+          fi
+
+          cat > release-notes.md <<EOF
+          ${COMPARE_LINE}
+
+          ## 対応機種・ダウンロード
+
+          | | Linux | Windows | Android | Mac | iPhone |
+          |---|---|---|---|---|---|
+          | aarch64 | [○](${BASE_URL}/MochiCoasterOperator-aarch64-linux-gnu) | [○](${BASE_URL}/MochiCoasterOperator-aarch64-windows-msvc.exe) | [○](${BASE_URL}/MochiCoasterOperator-universal-linux-android.apk) | - | - |
+          | arm32 | [○](${BASE_URL}/MochiCoasterOperator-armv7a-linux-gnueabihf) | - | [○](${BASE_URL}/MochiCoasterOperator-universal-linux-android.apk) | - | - |
+          | x86_64 | [○](${BASE_URL}/MochiCoasterOperator-x86_64-linux-gnu) | [○](${BASE_URL}/MochiCoasterOperator-x86_64-windows-msvc.exe) | [○](${BASE_URL}/MochiCoasterOperator-universal-linux-android.apk) | - | - |
+          | x86_32 | [○](${BASE_URL}/MochiCoasterOperator-x86_32-linux-gnu) | [○](${BASE_URL}/MochiCoasterOperator-x86_32-windows-msvc.exe) | [○](${BASE_URL}/MochiCoasterOperator-universal-linux-android.apk) | - | - |
+
+          ※ ○をクリックするとダウンロードできます。
+
+          [Web版 ZIP](${BASE_URL}/MochiCoasterOperator-web.zip)
+          EOF
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+            gh release edit "$RELEASE_TAG" --notes-file release-notes.md
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --title "$RELEASE_TAG" \
+              --target "$GITHUB_SHA" \
+              --notes-file release-notes.md
+          fi
 on:
   push:
     branches:
