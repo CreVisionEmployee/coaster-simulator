@@ -333,7 +333,7 @@ impl Main {
 	pub fn _rock_at(&mut self, parent: Gd<Node>, pos: Vector3, r: f64) -> () {
 	if parent == self {
 		_rock(pos, r);
-	} else {
+	} if true {
 		// batch 82: mode-3 foot ring in the c2 post-base
 		// MultiMesh, matched to the ellipsoid footprint
 		_add_rock_base(pos, Vector3::new(r * 1.18 + 0.34, 0.28, r * 0.9 * 1.18 + 0.34), 0.0, true);
@@ -832,31 +832,31 @@ impl Main {
 		txt = "閉園";
 	}
 	match state {
-		State.WAIT_GATE => {
+		_ if state == State.WAIT_GATE => {
 	txt = _t("乗車案内", "Boarding guide");
 		}
-		State.BOARDING => {
+		_ if state == State.BOARDING => {
 	txt = _t("乗車中", "Boarding");
 		}
-		State.WAIT_CLOSE => {
+		_ if state == State.WAIT_CLOSE => {
 	txt = _t("ゲート閉", "Close gate");
 		}
-		State.BAR_CHECK => {
+		_ if state == State.BAR_CHECK => {
 	txt = _t("安全バー確認 %d/%d" % [done, _capacity()], "Bar check %d/%d" % [done, _capacity()]);
 		}
-		State.READY => {
+		_ if state == State.READY => {
 	txt =(if signal_done { _t("発車可能", "Ready") } else { _t("合図待ち", "Signal?") });
 		}
-		State.RUNNING => {
+		_ if state == State.RUNNING => {
 	txt =(if pedal_active { _t("巻き上げ中", "Winding") } else { ((if up_motor && in_lift { _t("モーター巻き上げ", "Motor lift") } else { _t("走行中", "Running") })) });
 		}
-		State.WAIT_ALIGHT_OPEN => {
+		_ if state == State.WAIT_ALIGHT_OPEN => {
 	txt = _t("降車案内", "Alighting");
 		}
-		State.ALIGHTING => {
+		_ if state == State.ALIGHTING => {
 	txt = _t("降車中", "Alighting");
 		}
-		State.WAIT_ALIGHT_CLOSE => {
+		_ if state == State.WAIT_ALIGHT_CLOSE => {
 	txt = _t("ゲート閉", "Close gate");
 		}
 	}
@@ -1217,7 +1217,7 @@ impl Main {
 			spherem(self, Vector3::new(gx2, 1.22, gz2), 0.11, _goods_plastic_mat(goods_cols[(i + 2) % 6]));
 		} else if i % 3 == 1 {
 		boxm(self, Vector3::new(gx2, 1.00, gz2), Vector3::new(0.30, 0.36, 0.30), _goods_box_mat(goods_cols[i % 6]));
-	} else {
+	} if true {
 		cylm(self, Vector3::new(gx2, 1.02, gz2), 0.12, 0.14, 0.40, _can_mat(goods_cols[i % 6]), Vector3.ZERO, 14);
 	}
 	let mut pb = Vector3::new(-14.15, 0, 13.55);
@@ -1235,6 +1235,7 @@ impl Main {
 	_sign_board(self, pb + Vector3::new(0.05, 2.42, 0), 1.7, 0.58, std::f64::consts::PI / 2, true);
 	_sign_text(self, pb + Vector3::new(0.16, 2.42, 0), "ライド写真", "RIDE PHOTO", 0.36, std::f64::consts::PI / 2, Variant::nil(), "", 1.45, 0.44);
 	shop_price_label = label3d(self, Vector3::new(-13.75, 2.25, 15.8), "", 56, Color::new(0.99, 0.93, 0.72), std::f64::consts::PI / 2, 3.4);
+	}
 	}
 	#[func]
 	pub fn _apply_upgrades_visual(&mut self) -> () {
@@ -1782,7 +1783,7 @@ impl Main {
 				_add_rep(4.0);
 				_play_sfx("bar_all", -8.0);
 				_show_message(_t("説明に納得してもらえました（評判 +4 pt）", "They accepted the explanation (rep +4 pt)"));
-			} else {
+			} if true {
 			}
 			day_sat_penalty += 4.0;
 			_add_rep(-3.0);
@@ -1934,7 +1935,7 @@ impl Main {
 					train2_riders = [];
 					if phase == Phase.OPEN && !queue.is_empty() {
 						_train2_start_board();
-					} else {
+					} if true {
 					}
 					train2_dwell = "wait";
 					train2_timer = 0.0;
@@ -1997,6 +1998,7 @@ impl Main {
 			train2_dwell = "";
 			train2_v = 0.5;
 		}
+		}
 		return;
 	}
 	// running: follow the main train under block working, stop at the station
@@ -2008,7 +2010,7 @@ impl Main {
 		target_v =(if up_motor { 2.5 } else { 1.7 });
 	} else if travelled2 < lift_a {
 		target_v = 3.2;
-	} else {
+	} if true {
 		let mut h = _sample(train2_s).y;
 		target_v = sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(0) + 0.2 - h) + 9.0)) * _speed_factor();
 	}
@@ -2032,7 +2034,7 @@ impl Main {
 			_train2_start_alight();
 		} else if !queue.is_empty() {
 		_train2_start_board();
-	} else {
+	} if true {
 		train2_dwell = "wait";
 		train2_timer = 0.0;
 	}
@@ -2043,6 +2045,8 @@ impl Main {
 	_fire_photo_flash(0);
 	train2_s = fmod(train2_s + train2_v * delta, track_length);
 	_place_train(train2_cars, train2_s);
+	}
+	}
 	}
 	#[func]
 	pub fn _car_variant(&mut self, slot: i64) -> Variant {
@@ -2112,8 +2116,6 @@ impl Main {
 				for pi in np + 1 {
 					boxm(car,  Vector3::new(sx * 1.02, wall_cy, z0 + 0.14 + float(pi) * 0.30),  Vector3::new(0.035, wall_h * 0.92, 0.24), (if pi % 2 == 0 { MATS["wood"] } else { MATS["wood_dark"] }));
 				}
-			}
-			else {
 			}
 			// photo car: wood-look inset panel low on the steel side
 			boxm(car, Vector3::new(sx * 1.02, 0.22, cz), Vector3::new(0.035, 0.42, len_z * 0.82), MATS["wood"]);
@@ -2490,7 +2492,7 @@ impl Main {
 	let mut model_name = Variant::nil();
 	if is_staff {
 		model_name =(if female { "Security_Female_01" } else { "Security_Male_01" });
-	} else {
+	} if true {
 		let mut pool = (if female { RB_FEMALE } else { RB_MALE });
 		model_name = pool[absi(style * 7 + int(shirt.g * 20.0)) % pool.size()];
 	}
@@ -2749,7 +2751,7 @@ impl Main {
 		let mut bar_seat = Variant::nil();
 		if slot == 1 {
 			bar_seat = int(b["car"]) * 2 + int(b["seat"]);
-		} else {
+		} if true {
 		}
 		bar_seat = (int(b["car"]) - ((if up_extra_car { 0 } else { 1 }))) * 2 + int(b["seat"]);
 	}
@@ -2882,7 +2884,6 @@ impl Main {
 		let mut root = Node3D::new_alloc();
 		parent.add_child(root);
 		match season {
-			}
 			"spring" => {
 				// light cardigan front/sides + pastel scarf
 				if !quat {
@@ -2964,6 +2965,7 @@ impl Main {
 				}
 			}
 		}
+		}
 		root.visible = season == _season();
 		_merge_subtree(root);
 		out[season] = root;
@@ -2971,4 +2973,3 @@ impl Main {
 	return out;
 		Variant::nil()
 	}
-}

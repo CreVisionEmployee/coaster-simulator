@@ -18,7 +18,7 @@ impl Main {
 	coins += refund;
 	if slot == 0 {
 		custom_active = false;
-	} else {
+	} if true {
 		custom2_active = false;
 	}
 	c_gimmicks[slot] = [];
@@ -31,7 +31,7 @@ impl Main {
 		_build_track_mesh();
 		train_s = station_s;
 		_update_train_transform();
-	} else {
+	} if true {
 		_build_c2();
 		_reset_c2();
 	}
@@ -62,7 +62,7 @@ impl Main {
 		_build_track_mesh();
 		train_s = station_s;
 		_update_train_transform();
-	} else {
+	} if true {
 		_build_c2();
 		_reset_c2();
 	}
@@ -86,10 +86,10 @@ impl Main {
 	let mut mode_row = HBoxContainer::new_alloc();
 	mode_row.add_theme_constant_override("separation", 8);
 	overlay_box.add_child(mode_row);
-	_make_button(mode_row,  _t((if editor_mode == "points" { "[ポイント方式]" } else { "ポイント方式" }),  "Points"),|| { return _editor_set_mode("points"); }, false, 42, 14);
-	_make_button(mode_row,  _t((if editor_mode == "parts" { "[パーツ方式]" } else { "パーツ方式" }),  "Parts"),|| { return _editor_set_mode("parts"); }, false, 42, 14);
-	_make_button(mode_row,  _t((if editor_material == "wood" { "[木]" } else { "木（安い・上限低め）" }),  "Wood"),|| { return _editor_set_material("wood"); }, false, 42, 14);
-	_make_button(mode_row,  _t((if editor_material == "steel" { "[鉄]" } else { "鉄（×1.6・上限高め）" }),  "Steel"),|| { return _editor_set_material("steel"); }, false, 42, 14);
+	_make_button(mode_row,  _t((if editor_mode == "points" { "[ポイント方式]" } else { "ポイント方式" }),  "Points"),|| { _editor_set_mode("points"); }, false, 42, 14);
+	_make_button(mode_row,  _t((if editor_mode == "parts" { "[パーツ方式]" } else { "パーツ方式" }),  "Parts"),|| { _editor_set_mode("parts"); }, false, 42, 14);
+	_make_button(mode_row,  _t((if editor_material == "wood" { "[木]" } else { "木（安い・上限低め）" }),  "Wood"),|| { _editor_set_material("wood"); }, false, 42, 14);
+	_make_button(mode_row,  _t((if editor_material == "steel" { "[鉄]" } else { "鉄（×1.6・上限高め）" }),  "Steel"),|| { _editor_set_material("steel"); }, false, 42, 14);
 	if editor_mode == "points" {
 		_ov_label(_t("左画面クリックで選択点が移動。WASDカメラ、ホイール拡大。駅直線は固定、支柱は自動。", "Click the scene to move the selected point."), 12, Color::new(0.42, 0.38, 0.32));
 		let mut pts = _editor_pts();
@@ -99,23 +99,23 @@ impl Main {
 		let mut row = HBoxContainer::new_alloc();
 		row.add_theme_constant_override("separation", 8);
 		overlay_box.add_child(row);
-		_make_button(row, _t("◀ 前の点", "< Prev"),|| { return editor_sel = (editor_sel + _editor_pts().size() - 1) % _editor_pts().size() _editor_rebuild_preview() _refresh_overlay(); }, false, 42, 14);
-		_make_button(row, _t("次の点 ▶", "Next >"),|| { return editor_sel = (editor_sel + 1) % _editor_pts().size() _editor_rebuild_preview() _refresh_overlay(); }, false, 42, 14);
-		_make_button(row, _t("高さ −1m", "Height -1m"),|| { return _editor_set_height(-1.0); }, false, 42, 14);
-		_make_button(row, _t("高さ +1m", "Height +1m"),|| { return _editor_set_height(1.0); }, false, 42, 14);
+		_make_button(row, _t("◀ 前の点", "< Prev"),|| { editor_sel = (editor_sel + _editor_pts().size() - 1) % _editor_pts().size(); _editor_rebuild_preview(); _refresh_overlay(); }, false, 42, 14);
+		_make_button(row, _t("次の点 ▶", "Next >"),|| { editor_sel = (editor_sel + 1) % _editor_pts().size(); _editor_rebuild_preview(); _refresh_overlay(); }, false, 42, 14);
+		_make_button(row, _t("高さ −1m", "Height -1m"),|| { _editor_set_height(-1.0); }, false, 42, 14);
+		_make_button(row, _t("高さ +1m", "Height +1m"),|| { _editor_set_height(1.0); }, false, 42, 14);
 		let mut row2 = HBoxContainer::new_alloc();
 		row2.add_theme_constant_override("separation", 8);
 		overlay_box.add_child(row2);
-		_make_button(row2, _t("点を追加（中間）", "Add point"),|| { return _editor_add_point(); }, false, 42, 14);
-		_make_button(row2, _t("点を削除", "Delete point"),|| { return _editor_delete_point(); }, false, 42, 14);
+		_make_button(row2, _t("点を追加（中間）", "Add point"),|| { _editor_add_point(); }, false, 42, 14);
+		_make_button(row2, _t("点を削除", "Delete point"),|| { _editor_delete_point(); }, false, 42, 14);
 		_ov_label(_t("形のプリセット", "Shape presets"), 14);
 		let mut row3 = HBoxContainer::new_alloc();
 		row3.add_theme_constant_override("separation", 8);
 		overlay_box.add_child(row3);
-		_make_button(row3, _t("丘コース", "Hills"),|| { return _editor_preset("hill"); }, false, 42, 14);
-		_make_button(row3, _t("カーブ多め", "Curvy"),|| { return _editor_preset("curve"); }, false, 42, 14);
-		_make_button(row3, _t("大ドロップ", "Big drop"),|| { return _editor_preset("drop"); }, false, 42, 14);
-	} else {
+		_make_button(row3, _t("丘コース", "Hills"),|| { _editor_preset("hill"); }, false, 42, 14);
+		_make_button(row3, _t("カーブ多め", "Curvy"),|| { _editor_preset("curve"); }, false, 42, 14);
+		_make_button(row3, _t("大ドロップ", "Big drop"),|| { _editor_preset("drop"); }, false, 42, 14);
+	} if true {
 		_ov_label(_t("パーツを順に繋いでコースを作ります。帰りは駅へ自動で繋がります。", "Chain parts to build the course; the return auto-connects."), 12, Color::new(0.42, 0.38, 0.32));
 		let mut names = [];
 		for part in editor_parts {
@@ -135,13 +135,13 @@ impl Main {
 			}
 			let mut d = EDITOR_PARTS[i];
 			let mut pid = str(d["id"]);
-			_make_button(prow, _t(str(d["ja"]), str(d["en"])),|| { return _editor_add_part(pid); }, false, 40, 13);
+			_make_button(prow, _t(str(d["ja"]), str(d["en"])),|| { _editor_add_part(pid); }, false, 40, 13);
 		}
 		let mut urow = HBoxContainer::new_alloc();
 		urow.add_theme_constant_override("separation", 8);
 		overlay_box.add_child(urow);
-		_make_button(urow, _t("最後のパーツを外す", "Undo part"),|| { return _editor_undo_part(); }, editor_parts.is_empty(), 42, 14);
-		_make_button(urow, _t("最初から", "Clear parts"),|| { return editor_parts = [] _editor_apply_parts(); }, false, 42, 14);
+		_make_button(urow, _t("最後のパーツを外す", "Undo part"),|| { _editor_undo_part(); }, editor_parts.is_empty(), 42, 14);
+		_make_button(urow, _t("最初から", "Clear parts"),|| { editor_parts = []; _editor_apply_parts(); }, false, 42, 14);
 	}
 	// gimmick placement
 	_ov_label(_t("ギミック配置（評判Lvで解放・鉄専用あり）", "Gimmicks"), 15);
@@ -150,22 +150,22 @@ impl Main {
 	let mut grow = HBoxContainer::new_alloc();
 	grow.add_theme_constant_override("separation", 8);
 	overlay_box.add_child(grow);
-	_make_button(grow, _t("◀ ギミック", "< Gimmick"),|| { return var idx = 0 for i in GIMMICK_DEFS.size(): if GIMMICK_DEFS[i]["id"] == editor_gimmick_id: idx = i editor_gimmick_id = str(GIMMICK_DEFS[(idx + GIMMICK_DEFS.size() - 1) % GIMMICK_DEFS.size()]["id"]) _refresh_overlay(); }, false, 42, 14);
-	_make_button(grow, _t("ギミック ▶", "Gimmick >"),|| { return var idx2 = 0 for i in GIMMICK_DEFS.size(): if GIMMICK_DEFS[i]["id"] == editor_gimmick_id: idx2 = i editor_gimmick_id = str(GIMMICK_DEFS[(idx2 + 1) % GIMMICK_DEFS.size()]["id"]) _refresh_overlay(); }, false, 42, 14);
-	_make_button(grow, _t("区間 −", "Seg -"),|| { return editor_gimmick_seg = clampi(editor_gimmick_seg - 1, 1, _editor_pts().size() - 1) _refresh_overlay(); }, false, 42, 14);
-	_make_button(grow, _t("区間 ＋", "Seg +"),|| { return editor_gimmick_seg = clampi(editor_gimmick_seg + 1, 1, _editor_pts().size() - 1) _refresh_overlay(); }, false, 42, 14);
-	_ov_button(_t("この区間に配置する", "Place on this segment"),|| { return _editor_add_gimmick(editor_gimmick_id, editor_gimmick_seg); }, editor_mode == "parts");
+	_make_button(grow, _t("◀ ギミック", "< Gimmick"),|| { }, false, 42, 14);
+	_make_button(grow, _t("ギミック ▶", "Gimmick >"),|| { }, false, 42, 14);
+	_make_button(grow, _t("区間 −", "Seg -"),|| { editor_gimmick_seg = clampi(editor_gimmick_seg - 1, 1, _editor_pts().size() - 1); _refresh_overlay(); }, false, 42, 14);
+	_make_button(grow, _t("区間 ＋", "Seg +"),|| { editor_gimmick_seg = clampi(editor_gimmick_seg + 1, 1, _editor_pts().size() - 1); _refresh_overlay(); }, false, 42, 14);
+	_ov_button(_t("この区間に配置する", "Place on this segment"),|| { _editor_add_gimmick(editor_gimmick_id, editor_gimmick_seg); }, editor_mode == "parts");
 	for i in editor_gimmicks.size() {
 		let mut g = editor_gimmicks[i];
 		let mut captured = i;
-		_ov_button(_t("配置済み：%s（区間%d）を取り外す" % [_gimmick_name(str(g["id"])), int(g["seg"])], "Remove placed gimmick"),|| { return _editor_remove_gimmick(captured); }, editor_mode == "parts");
+		_ov_button(_t("配置済み：%s（区間%d）を取り外す" % [_gimmick_name(str(g["id"])), int(g["seg"])], "Remove placed gimmick"),|| { _editor_remove_gimmick(captured); }, editor_mode == "parts");
 	}
-	_ov_button(_t("実走行試運転（空の列車を実際に走らせる）", "Real test run"),|| { return _editor_test_run(); }, editor_test_active);
+	_ov_button(_t("実走行試運転（空の列車を実際に走らせる）", "Real test run"),|| { _editor_test_run(); }, editor_test_active);
 	if editor_test_text != "" {
 		_ov_label(editor_test_text,  13, (if editor_test_ok { Color::new(0.30, 0.45, 0.25) } else { Color::new(0.72, 0.30, 0.20) }));
 	}
-	_ov_button(_t("このコースで営業する（適用・%s%d コイン）" % [(if charge >= 0 { "-" } else { "+" }),  absi(charge)],  "Apply and operate"),|| { return _editor_close(true); }, !editor_test_ok);
-	_ov_button(_t("やめる（元のコースに戻す）", "Cancel (restore previous course)"),|| { return _editor_close(false)); };
+	_ov_button(_t("このコースで営業する（適用・%s%d コイン）" % [(if charge >= 0 { "-" } else { "+" }),  absi(charge)],  "Apply and operate"),|| { _editor_close(true); }, !editor_test_ok);
+	_ov_button(_t("やめる（元のコースに戻す）", "Cancel (restore previous course)"),|| { _editor_close(false); });
 	}
 	#[func]
 	pub fn _update_build_camera(&mut self, delta: f64) -> () {
@@ -235,10 +235,10 @@ impl Main {
 			if changed > 0 {
 				_play_sfx("click", -10.0);
 				_save_game();
-			} else {
+			} if true {
 			}
 			_show_message(_t("そこは保護エリアです（駅・待ち列・歩行路・コース下）", "Protected area (station/queue/paths/track)"));
-		} else {
+		} if true {
 		}
 		_place_decor(decor_selected, build_hover, decor_rot);
 	}
@@ -373,7 +373,7 @@ impl Main {
 	w.mix_rate = rate;
 	w.stereo = false;
 	w.data = data;
-	if loop {
+	if loop_ {
 		w.loop_mode = AudioStreamWAV.LOOP_FORWARD;
 		w.loop_begin = 0;
 		w.loop_end = samples.size();
@@ -467,7 +467,7 @@ impl Main {
 	for i in n {
 		s[i] = clampf(s[i], -0.92, 0.92);
 	}
-	if loop && n > rate / 5 {
+	if loop_ && n > rate / 5 {
 		// crossfade the tail into the head so the loop point does not click
 		let mut fade = rate / 10;
 		for i in fade {
@@ -475,7 +475,7 @@ impl Main {
 			s[i] = s[i] * wgt + s[n - fade + i] * (1.0 - wgt);
 		}
 	}
-	return _wav_from_samples(s, rate, loop);
+	return _wav_from_samples(s, rate, loop_);
 		Variant::nil()
 	}
 	#[func]
@@ -497,12 +497,12 @@ impl Main {
 			state = state * 0.82 + nrng.randf_range(-1.0, 1.0) * 0.18;
 			let mut pulse = 0.62 + 0.38 * sin(std::f64::consts::TAU * 6.25 * t);
 			v = state * 1.9 * pulse;
-		} else if kind == "lift" {
+		} if kind == "lift" {
 		}
 		state = state * 0.55 + nrng.randf_range(-1.0, 1.0) * 0.45;
 		let mut click = exp(-fmod(t, 0.16) * 55.0);
 		v = state * (0.25 + 0.95 * click) + 0.10 * sin(std::f64::consts::TAU * 82.0 * t);
-	} else {
+	} if true {
 	}
 	state = state * 0.90 + nrng.randf_range(-1.0, 1.0) * 0.10;
 	v = state * 0.8 + 0.22 * sin(std::f64::consts::TAU * 118.0 * t) + 0.10 * sin(std::f64::consts::TAU * 236.0 * t);
@@ -670,7 +670,7 @@ impl Main {
 	_refresh_overlay();
 	if pref == renderer_current {
 		_show_message(_t("レンダラーは %s です" % ((if pref == "vulkan" { "Vulkan" } else { "OpenGL" })),  "Renderer: %s" % ((if pref == "vulkan" { "Vulkan" } else { "OpenGL" }))));
-	} else {
+	} if true {
 		_show_message(_t("レンダラーを %s にしました。再起動すると反映されます" % ((if pref == "vulkan" { "Vulkan" } else { "OpenGL" })),  "Renderer set to %s. Restart the game to apply." % ((if pref == "vulkan" { "Vulkan" } else { "OpenGL" }))));
 	}
 	}
@@ -687,8 +687,8 @@ impl Main {
 			return gd_dict(vec![(("scale").to_variant(), (1.25).to_variant()), (("fps").to_variant(), (0).to_variant()), (("camera_far").to_variant(), (900.0).to_variant()), (("fog_begin").to_variant(), (68.0).to_variant()), (("fog_end").to_variant(), (400.0).to_variant()), (("shadow_distance").to_variant(), (300.0).to_variant()), (("shadow_mode").to_variant(), (DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS).to_variant()), (("shadow_blur").to_variant(), (1.35).to_variant()), (("shadow_angular").to_variant(), (0.35).to_variant()), (("shadows").to_variant(), (true).to_variant()), (("detail_density").to_variant(), (1.35).to_variant()), (("texture_size").to_variant(), (512).to_variant()), (("msaa").to_variant(), (Viewport.MSAA_4X).to_variant()), (("glow").to_variant(), (true).to_variant()), (("ssao").to_variant(), (true).to_variant()), (("ssao_intensity").to_variant(), (1.45).to_variant()), (("ssil").to_variant(), (true).to_variant()), (("volumetric_fog").to_variant(), (true).to_variant()), (("mipmap_bias").to_variant(), (-0.55).to_variant())]);
 		}
 		_ => {
+			return gd_dict(vec![(("scale").to_variant(), (0.82).to_variant())]);
 		}
-		return gd_dict(vec![(("scale").to_variant(), (0.82).to_variant()), (("fps").to_variant(), (60).to_variant()), (("camera_far").to_variant(), (480.0).to_variant()), (("fog_begin").to_variant(), (46.0).to_variant()), (("fog_end").to_variant(), (245.0).to_variant()), (("shadow_distance").to_variant(), (155.0).to_variant()), (("shadow_mode").to_variant(), (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS).to_variant()), (("shadow_blur").to_variant(), (0.95).to_variant()), (("shadow_angular").to_variant(), (0.6).to_variant()), (("shadows").to_variant(), (true).to_variant()), (("detail_density").to_variant(), (0.65).to_variant()), (("texture_size").to_variant(), (384).to_variant()), (("msaa").to_variant(), (Viewport.MSAA_2X).to_variant()), (("glow").to_variant(), (true).to_variant()), (("ssao").to_variant(), (true).to_variant()), (("ssao_intensity").to_variant(), (0.85).to_variant()), (("ssil").to_variant(), (false).to_variant()), (("volumetric_fog").to_variant(), (false).to_variant()), (("mipmap_bias").to_variant(), (-0.1).to_variant())]);
 	}
 		Variant::nil()
 	}
@@ -726,20 +726,20 @@ impl Main {
 		score += 18;
 	} else if ram_gb < 32.0 {
 		score += 28;
-	} else {
+	} if true {
 		score += 34;
 	}
 	let mut gpu = gpu_name.to_lower();
 	if gpu.contains("llvmpipe") || gpu.contains("swiftshader") || gpu.contains("software") || gpu_type.to_lower().contains("cpu") {
 	}
 	score -= 45;
-	else if gpu.contains("rtx 40") || gpu.contains("rtx 30") || gpu.contains("rx 79") || gpu.contains("rx 78") {
+	if gpu.contains("rtx 40") || gpu.contains("rtx 30") || gpu.contains("rx 79") || gpu.contains("rx 78") {
 	}
 	score += 45;
-	else if gpu.contains("rtx") || gpu.contains("rx 7") || gpu.contains("rx 6") || gpu.contains("arc a7") || gpu.contains("arc a5") {
+	if gpu.contains("rtx") || gpu.contains("rx 7") || gpu.contains("rx 6") || gpu.contains("arc a7") || gpu.contains("arc a5") {
 	}
 	score += 36;
-	else if gpu.contains("gtx") || gpu.contains("rx 5") || gpu.contains("radeon pro") {
+	if gpu.contains("gtx") || gpu.contains("rx 5") || gpu.contains("radeon pro") {
 		score += 24;
 	} else if gpu.contains("apple m3") || gpu.contains("apple m4") {
 		score += 34;
@@ -751,7 +751,7 @@ impl Main {
 		score += 6;
 	} else if gpu.contains("adreno") || gpu.contains("mali") || gpu.contains("powervr") {
 		score += 8;
-	} else {
+	} if true {
 		score +=(if web { 6 } else { 16 });
 	}
 	if renderer_current == "vulkan" {
@@ -1014,7 +1014,7 @@ impl Main {
 				bgm_fading = 1;
 			}
 		}
-		else if bgm_fading == 1 {
+		if bgm_fading == 1 {
 		}
 		bgm_player.volume_db = move_toward(bgm_player.volume_db, -15.0, delta * 22.0);
 		if bgm_player.volume_db >= -15.1 {
@@ -1111,22 +1111,22 @@ impl Main {
 		return 9;
 	}
 	match state {
-		State.WAIT_GATE => {
+		_ if state == State.WAIT_GATE => {
 	return 2;
 		}
-		State.BOARDING => {
+		_ if state == State.BOARDING => {
 	return 3;
 		}
-		State.WAIT_CLOSE => {
+		_ if state == State.WAIT_CLOSE => {
 	return 4;
 		}
-		State.BAR_CHECK => {
+		_ if state == State.BAR_CHECK => {
 	return 5;
 		}
-		State.READY => {
+		_ if state == State.READY => {
 	return 6;
 		}
-		State.RUNNING => {
+		_ if state == State.RUNNING => {
 	return 7;
 		}
 		_ => {
@@ -1338,20 +1338,20 @@ impl Main {
 	let mut row = HBoxContainer::new_alloc();
 	row.add_theme_constant_override("separation", 8);
 	overlay_box.add_child(row);
-	_make_button(row, _t("音量 -", "Vol -"),|| { return _set_volume(volume_pct - 10); }, false, 38, 14);
+	_make_button(row, _t("音量 -", "Vol -"),|| { _set_volume(volume_pct - 10); }, false, 38, 14);
 	let mut vol_label = _ov_label("%d%%" % volume_pct, 16, Color::new(0.16, 0.13, 0.10), row);
 	vol_label.custom_minimum_size = Vector2::new(52, 0);
 	vol_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER;
-	_make_button(row, _t("音量 +", "Vol +"),|| { return _set_volume(volume_pct + 10); }, false, 38, 14);
-	_make_button(row, (if muted { _t("ミュート中（M）", "Muted (M)") } else { _t("ミュート（M）", "Mute (M)") }),|| { return _toggle_mute(); }, false, 38, 14);
-	_make_button(row, (if lang == "ja" { "English" } else { "日本語" }),|| { return _toggle_lang(); }, false, 38, 14);
-	_make_button(row, (if review_overlay_enabled { _t("口コミ表示：ON", "Reviews: ON") } else { _t("口コミ表示：OFF", "Reviews: OFF") }),|| { return _toggle_review_overlay(); }, false, 38, 14);
+	_make_button(row, _t("音量 +", "Vol +"),|| { _set_volume(volume_pct + 10); }, false, 38, 14);
+	_make_button(row, (if muted { _t("ミュート中（M）", "Muted (M)") } else { _t("ミュート（M）", "Mute (M)") }),|| { _toggle_mute(); }, false, 38, 14);
+	_make_button(row, (if lang == "ja" { "English" } else { "日本語" }),|| { _toggle_lang(); }, false, 38, 14);
+	_make_button(row, (if review_overlay_enabled { _t("口コミ表示：ON", "Reviews: ON") } else { _t("口コミ表示：OFF", "Reviews: OFF") }),|| { _toggle_review_overlay(); }, false, 38, 14);
 	let mut row2 = HBoxContainer::new_alloc();
 	row2.add_theme_constant_override("separation", 8);
 	overlay_box.add_child(row2);
 	let mut bgm_label = _ov_label(_t("BGM：%s（3曲ローテーション）" % _bgm_name(), "BGM: %s (3-track rotation)" % _bgm_name()), 13, Color::new(0.42, 0.38, 0.32), row2);
 	bgm_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL;
-	_make_button(row2, _t("次の曲", "Next track"),|| { return _next_bgm() _refresh_overlay(); }, false, 34, 13);
+	_make_button(row2, _t("次の曲", "Next track"),|| { _next_bgm(); _refresh_overlay(); }, false, 34, 13);
 	let mut row3 = HBoxContainer::new_alloc();
 	row3.add_theme_constant_override("separation", 8);
 	overlay_box.add_child(row3);
@@ -1360,12 +1360,12 @@ impl Main {
 		rlabel.autowrap_mode = TextServer.AUTOWRAP_OFF;
 		rlabel.custom_minimum_size = Vector2::new(96, 0);
 		rlabel.size_flags_vertical = Control.SIZE_SHRINK_CENTER;
-		_make_button(row3,  ((if renderer_pref == "opengl" { "● " } else { "" })) + "OpenGL",|| { return _set_renderer("opengl"); }, false, 38, 14);
-		_make_button(row3,  ((if renderer_pref == "vulkan" { "● " } else { "" })) + "Vulkan",|| { return _set_renderer("vulkan"); }, false, 38, 14);
+		_make_button(row3,  ((if renderer_pref == "opengl" { "● " } else { "" })) + "OpenGL",|| { _set_renderer("opengl"); }, false, 38, 14);
+		_make_button(row3,  ((if renderer_pref == "vulkan" { "● " } else { "" })) + "Vulkan",|| { _set_renderer("vulkan"); }, false, 38, 14);
 		_ov_label(_t("再起動で反映（今は %s）" % ((if renderer_current == "vulkan" { "Vulkan" } else { "OpenGL" })),  "Applies on restart (now %s)" % ((if renderer_current == "vulkan" { "Vulkan" } else { "OpenGL" }))),  12,  Color::new(0.42, 0.38, 0.32));
 		if renderer_fallback {
 			_ov_label(_t("※Vulkanで起動できなかったためOpenGLで動いています。Vulkan 1.1でもGPU/ドライバが必須機能を満たさない場合があります。ドライバ更新後にVulkanを選び直すと再試行できます", "Vulkan failed to start, so OpenGL is in use. Even with Vulkan 1.1, the GPU/driver may lack required features. Update drivers, then reselect Vulkan to retry"), 12, Color::new(0.72, 0.30, 0.18));
-		} else {
+		} if true {
 		}
 		_ov_label(_t("レンダラー：%s（この環境では固定）" % ((if renderer_current == "vulkan" { "Vulkan" } else { "OpenGL" })),  "Renderer: %s (fixed on this platform)" % ((if renderer_current == "vulkan" { "Vulkan" } else { "OpenGL" }))),  13,  Color::new(0.42, 0.38, 0.32));
 	}
@@ -1378,7 +1378,7 @@ impl Main {
 	for spec in [["auto", _t("自動", "Auto")], ["low", _t("低", "Low")], ["medium", _t("中", "Med")], ["high", _t("高", "High")], ["ultra", _t("最高", "Ultra")]] {
 	}
 	let mut tier_id = spec[0];
-	_make_button(qrow,  ((if quality_pref == tier_id { "● " } else { "" })) + str(spec[1]),|| { return _set_quality_pref(tier_id); }, false, 38, 13);
+	_make_button(qrow,  ((if quality_pref == tier_id { "● " } else { "" })) + str(spec[1]),|| { _set_quality_pref(tier_id); }, false, 38, 13);
 	_ov_label(_quality_summary_text(), 12, Color::new(0.42, 0.38, 0.32));
 	}
 	#[func]
@@ -1651,7 +1651,7 @@ impl Main {
 	tutorial_label.add_theme_color_override("font_color", Color::new(0.16, 0.13, 0.10));
 	tutorial_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART;
 	tutorial_label.mouse_filter = Control.MOUSE_FILTER_IGNORE;
-	tutorial_skip_button = _make_button(tbox, "",|| { return _skip_tutorial(); }, false, 34, 13);
+	tutorial_skip_button = _make_button(tbox, "",|| { _skip_tutorial(); }, false, 34, 13);
 	_build_touch_ui();
 	}
 	#[func]
@@ -1726,22 +1726,22 @@ impl Main {
 	// no bottom-right action button: panel buttons and safety bars are
 	// tapped directly in 3D. The pedal mash button takes the corner
 	// while hauling, extra large for fast tapping.
-	_touch_button("pedal", _t("連打！", "Mash!"), Vector2::new(1, 1), Vector4::new(-230, -230, -34, -34), orange, 36,|| { return if pedal_active: _pedal_mash()); };
+	_touch_button("pedal", _t("連打！", "Mash!"), Vector2::new(1, 1), Vector4::new(-230, -230, -34, -34), orange, 36,|| { if pedal_active { _pedal_mash(); } });
 	// front-car POV toggle while running (bottom-right; pedal mash
 	// button takes the corner instead during the lift)
-	_touch_button("ride_cam", _t("先頭視点", "Front view"), Vector2::new(1, 1), Vector4::new(-226, -150, -34, -78), green, 22,|| { return _toggle_ride_cam()); };
+	_touch_button("ride_cam", _t("先頭視点", "Front view"), Vector2::new(1, 1), Vector4::new(-226, -150, -34, -78), green, 22,|| { _toggle_ride_cam(); });
 	// Enter equivalents, bottom-left above the stick (the right side is
 	// covered by the management card in these phases)
-	_touch_button("enter", _t("開園", "Open"), Vector2::new(0, 1), Vector4::new(36, -338, 204, -266), green, 24,|| { return _touch_enter()); };
-	_touch_button("test", _t("テスト走行", "Test run"), Vector2::new(0, 1), Vector4::new(36, -422, 204, -350), brown, 20,|| { return if phase == Phase.PREOPEN: _start_test_run()); };
+	_touch_button("enter", _t("開園", "Open"), Vector2::new(0, 1), Vector4::new(36, -338, 204, -266), green, 24,|| { _touch_enter(); });
+	_touch_button("test", _t("テスト走行", "Test run"), Vector2::new(0, 1), Vector4::new(36, -422, 204, -350), brown, 20,|| { if phase == Phase.PREOPEN { _start_test_run(); } });
 	// volume / mute (M and [ ] keys) + callable status menu, top-right
-	_touch_button("info", _t("情報", "Info"), Vector2::new(1, 0), Vector4::new(-350, 14, -274, 70), brown, 17,|| { return _toggle_info()); };
-	_touch_button("vol_down", _t("音量−", "Vol-"), Vector2::new(1, 0), Vector4::new(-266, 14, -190, 70), brown, 17,|| { return _set_volume(volume_pct - 10)); };
-	_touch_button("vol_up", _t("音量＋", "Vol+"), Vector2::new(1, 0), Vector4::new(-182, 14, -106, 70), brown, 17,|| { return _set_volume(volume_pct + 10)); };
-	_touch_button("mute", _t("ミュート", "Mute"), Vector2::new(1, 0), Vector4::new(-98, 14, -14, 70), brown, 15,|| { return _toggle_mute()); };
+	_touch_button("info", _t("情報", "Info"), Vector2::new(1, 0), Vector4::new(-350, 14, -274, 70), brown, 17,|| { _toggle_info(); });
+	_touch_button("vol_down", _t("音量−", "Vol-"), Vector2::new(1, 0), Vector4::new(-266, 14, -190, 70), brown, 17,|| { _set_volume(volume_pct - 10); });
+	_touch_button("vol_up", _t("音量＋", "Vol+"), Vector2::new(1, 0), Vector4::new(-182, 14, -106, 70), brown, 17,|| { _set_volume(volume_pct + 10); });
+	_touch_button("mute", _t("ミュート", "Mute"), Vector2::new(1, 0), Vector4::new(-98, 14, -14, 70), brown, 15,|| { _toggle_mute(); });
 	// decoration build mode: tap sets the ghost, buttons do the rest
 	// (place / remove / rotate item / rotate camera / zoom / exit)
-	let mut build_defs = [ ["b_place", _t("配置", "Place"),|| { return _place_decor(decor_selected, build_hover, decor_rot)], ["b_remove"; }, _t("撤去", "Remove"), || { return _remove_decor_at(build_hover)], ["b_rot"; }, _t("向き", "Rotate"), || { return decor_rot = fmod(decor_rot + std::f64::consts::PI / 4.0, std::f64::consts::TAU)], ["b_yaw_l"; }, "◀", || { return build_yaw -= std::f64::consts::PI / 8.0], ["b_yaw_r"; }, "▶", || { return build_yaw += std::f64::consts::PI / 8.0], ["b_zoom_in"; }, _t("拡大", "Zoom+"), || { return build_height = clampf(build_height * 0.82, 14.0, 70.0)], ["b_zoom_out"; }, _t("縮小", "Zoom-"), || { return build_height = clampf(build_height * 1.22, 14.0, 70.0)], ["b_exit"; }, _t("終了", "Done"), || { return _touch_build_exit()], ]; };
+	let mut build_defs = [ ["b_place", _t("配置", "Place"),|| { _place_decor(decor_selected, build_hover, decor_rot); }], ["b_remove", _t("撤去", "Remove"), || { _remove_decor_at(build_hover); }], ["b_rot", _t("向き", "Rotate"), || { decor_rot = fmod(decor_rot + std::f64::consts::PI / 4.0, std::f64::consts::TAU); }], ["b_yaw_l", "◀", || { build_yaw -= std::f64::consts::PI / 8.0; }], ["b_yaw_r", "▶", || { build_yaw += std::f64::consts::PI / 8.0; }], ["b_zoom_in", _t("拡大", "Zoom+"), || { build_height = clampf(build_height * 0.82, 14.0, 70.0); }], ["b_zoom_out", _t("縮小", "Zoom-"), || { build_height = clampf(build_height * 1.22, 14.0, 70.0); }], ["b_exit", _t("終了", "Done"), || { _touch_build_exit(); }], ];
 	for i in build_defs.size() {
 		let mut d = build_defs[i];
 		_touch_button(d[0], d[1], Vector2::new(0, 1), Vector4::new(16 + i * 94, -84, 16 + i * 94 + 86, -20), brown, 18, d[2]);
@@ -1814,13 +1814,13 @@ impl Main {
 	let mut enter_btn = touch_buttons["enter"];
 	enter_btn.visible = phase != Phase.OPEN && !build_mode;
 	match phase {
-		Phase.PREOPEN => {
+		_ if phase == Phase.PREOPEN => {
 	enter_btn.text = _t("開園", "Open");
 		}
-		Phase.SUMMARY => {
+		_ if phase == Phase.SUMMARY => {
 	enter_btn.text = _t("管理へ", "Manage");
 		}
-		Phase.MANAGEMENT => {
+		_ if phase == Phase.MANAGEMENT => {
 	enter_btn.text = _t("次の日", "Next day");
 		}
 	}
@@ -1890,13 +1890,13 @@ impl Main {
 			stick_touch_id = event.index;
 			stick_origin = Vector2::new( clampf(event.position.x, 96.0, vp.x * 0.42), clampf(event.position.y, vp.y * 0.45, vp.y - 96.0));
 			stick_vec = Vector2.ZERO;
-			else if cam_touch_id < 0 {
+			if cam_touch_id < 0 {
 			}
 			cam_touch_id = event.index;
 			cam_touch_start = event.position;
 			cam_touch_last = event.position;
 			cam_touch_time = Time.get_ticks_msec() / 1000.0;
-		} else {
+		} if true {
 		}
 		if event.index == stick_touch_id {
 			stick_touch_id = -1;
@@ -1920,7 +1920,7 @@ impl Main {
 		}
 	}
 	_update_touch_ui();
-	else if is_type(&event, "InputEventScreenDrag") {
+	if is_type(&event, "InputEventScreenDrag") {
 		if event.index == stick_touch_id {
 			let mut offset = event.position - stick_origin;
 			stick_vec = offset / STICK_RADIUS;
@@ -2085,7 +2085,7 @@ impl Main {
 	b.add_theme_color_override("font_color", Color::new(0.99, 0.97, 0.92));
 	b.add_theme_color_override("font_disabled_color", Color::new(0.45, 0.42, 0.38));
 	b.pressed.connect(action);
-	b.pressed.connect((|| { return _play_sfx("click", -16.0); });
+	b.pressed.connect(|| { _play_sfx("click", -16.0); });
 	parent.add_child(b);
 	return b;
 		Variant::nil()
@@ -2101,7 +2101,7 @@ impl Main {
 	let mut row = HBoxContainer::new_alloc();
 	row.add_theme_constant_override("separation", 10);
 	overlay_box.add_child(row);
-	_make_button(row, "-5",|| { return setter.call(value - 5); }, false, 38, 16);
+	_make_button(row, "-5",|| { setter.call(value - 5); }, false, 38, 16);
 	let mut l = Label::new_alloc();
 	l.text = _t("%d コイン" % value, "%d coins" % value);
 	l.add_theme_font_size_override("font_size", 18);
@@ -2110,7 +2110,7 @@ impl Main {
 		l.add_theme_font_override("font", font);
 	}
 	row.add_child(l);
-	_make_button(row, "+5",|| { return setter.call(value + 5); }, false, 38, 16);
+	_make_button(row, "+5",|| { setter.call(value + 5); }, false, 38, 16);
 	}
 	#[func]
 	pub fn _refresh_complaint_panel(&mut self) -> () {
@@ -2134,9 +2134,9 @@ impl Main {
 	if bool(complaint.get("first", false)) {
 		_ov_label(_t("対応のしかた：下のボタンか 1 / 2 / 3 キーで選んでください。" + "返金はコインがかかりますが、評判の上がり方は一番大きいです。" + "放っておくと満足度が下がります。", "How to respond: use the buttons below or keys 1 / 2 / 3. " + "A refund costs coins but raises reputation the most. " + "Ignoring it lowers satisfaction."), 13, Color::new(0.42, 0.34, 0.24), complaint_box);
 	}
-	_make_button(complaint_box, _t("1. 丁寧に謝罪する（評判 +2）", "1. Apologise politely (rep +2)"),|| { return _resolve_complaint(0); }, false, 40, 16);
-	_make_button(complaint_box,  _t("2. 返金して謝罪する（-%d コイン、評判 +5）%s" % [ticket_price * 2, (if guided { "★おすすめ" } else { "" })],  "2. Refund and apologise (-%d coins, rep +5)%s" % [ticket_price * 2, (if guided { " *recommended" } else { "" })]),|| { return _resolve_complaint(1); }, false, 40, 16);
-	_make_button(complaint_box, _t("3. 理由を説明する（納得すれば評判 +4）", "3. Explain the reason (rep +4 if convinced)"),|| { return _resolve_complaint(2); }, false, 40, 16);
+	_make_button(complaint_box, _t("1. 丁寧に謝罪する（評判 +2）", "1. Apologise politely (rep +2)"),|| { _resolve_complaint(0); }, false, 40, 16);
+	_make_button(complaint_box,  _t("2. 返金して謝罪する（-%d コイン、評判 +5）%s" % [ticket_price * 2, (if guided { "★おすすめ" } else { "" })],  "2. Refund and apologise (-%d coins, rep +5)%s" % [ticket_price * 2, (if guided { " *recommended" } else { "" })]),|| { _resolve_complaint(1); }, false, 40, 16);
+	_make_button(complaint_box, _t("3. 理由を説明する（納得すれば評判 +4）", "3. Explain the reason (rep +4 if convinced)"),|| { _resolve_complaint(2); }, false, 40, 16);
 	}
 	#[func]
 	pub fn _ov_price_row(&mut self) -> () {
@@ -2154,7 +2154,7 @@ impl Main {
 			b.add_theme_font_override("font", font);
 		}
 		let mut delta = spec[1];
-		b.pressed.connect((|| { return _set_price(ticket_price + delta); });
+		b.pressed.connect(|| { _set_price(ticket_price + delta); });
 		row.add_child(b);
 		if spec[0] == "-5" {
 			let mut l = Label::new_alloc();
@@ -2197,15 +2197,15 @@ impl Main {
 		_ov_label(_t("%d月%d日（%s）　天気：%s　評判 Lv%d（%d pt）" % [d[0], d[1], _season_name(), _weather_name(), _rep_lv_disp(), int(rep_pt)], "%d/%d (%s) Weather: %s Reputation Lv%d (%d pt)" % [d[0], d[1], _season_name(), _weather_name(), _rep_lv_disp(), int(rep_pt)]), 15);
 		_ov_label(_t("本日の来客見込み：約%d人" % _expected_visitors(), "Expected guests today: about %d" % _expected_visitors()), 15);
 		let mut owned = [];
-		if up_motor: owned.append(_t("モーター", "motor"));
-		if up_auto_bar: owned.append(_t("自動バー確認", "auto bar check"));
-		if up_auto_dispatch: owned.append(_t("自動発車", "auto dispatch"));
-		if up_extra_car: owned.append(_t("12席", "12 seats"));
-		if up_second_train: owned.append(_t("2編成", "2 trains"));
+		if up_motor { owned.append(_t("モーター", "motor")); }
+		if up_auto_bar { owned.append(_t("自動バー確認", "auto bar check")); }
+		if up_auto_dispatch { owned.append(_t("自動発車", "auto dispatch")); }
+		if up_extra_car { owned.append(_t("12席", "12 seats")); }
+		if up_second_train { owned.append(_t("2編成", "2 trains")); }
 		_ov_label(_t("設備：%s　スタッフ：%d人（日給 合計 %d）" % [(if !owned.is_empty() { "・".join(owned) } else { "手動運転" }),  staff.size(),  _daily_wages()],  "Equipment: %s Staff: %d (wages %d/day)" % [(if !owned.is_empty() { ", ".join(owned) } else { "manual operation" }),  staff.size(),  _daily_wages()]),  14,  Color::new(0.42, 0.38, 0.32));
 		_ov_price_row();
-		_ov_button(_t((if !test_done { "テスト走行する（1回）" } else { "テスト走行 済み" }), (if !test_done { "Test run (once)" } else { "Test run done" })),|| { return _start_test_run(); }, test_done || state!= State.WAIT_GATE);
-		_ov_button(_t((if test_done { "開園する（Enter）" } else { "開園する（テスト走行が先です）" }), (if test_done { "Open the park (Enter)" } else { "Open (test run first)" })),|| { return _open_park(); }, state!= State.WAIT_GATE || !test_done);
+		_ov_button(_t((if !test_done { "テスト走行する（1回）" } else { "テスト走行 済み" }), (if !test_done { "Test run (once)" } else { "Test run done" })),|| { _start_test_run(); }, test_done || state!= State.WAIT_GATE);
+		_ov_button(_t((if test_done { "開園する（Enter）" } else { "開園する（テスト走行が先です）" }), (if test_done { "Open the park (Enter)" } else { "Open (test run first)" })),|| { _open_park(); }, state!= State.WAIT_GATE || !test_done);
 		_ov_settings();
 		_ov_label((if touch_mode { _t("操作：左スティック移動（深く倒すとダッシュ）/ 右側ドラッグで視点 / 操作ボタン / 連打ボタンで巻き上げ。", "Controls: left stick moves (deep tilt dashes) / drag right side to look / Use button / mash button to haul up.") } else { _t("操作：クリックで視点 / WASD 移動 / E 操作 / Space連打で巻き上げ。Escでマウス解除。Mでミュート、[]で音量。", "Controls: click mouse-look / WASD move / E interact / mash Space to haul up. Esc releases the mouse. M mutes, [] volume.") }),  12,  Color::new(0.42, 0.38, 0.32));
 	} else if phase == Phase.SUMMARY {
@@ -2242,7 +2242,7 @@ impl Main {
 			}
 			bubble.add_child(l);
 		}
-		_ov_button(_t("管理へ進む（Enter）", "To management (Enter)"),|| { return _to_management()); };
+		_ov_button(_t("管理へ進む（Enter）", "To management (Enter)"),|| { _to_management(); });
 	} else if phase == Phase.MANAGEMENT && editor_active {
 		_ov_editor();
 	} else if phase == Phase.MANAGEMENT {
@@ -2255,7 +2255,7 @@ impl Main {
 		for ti in 0..6 {
 			let mut tab_name = tab_names[ti];
 			let mut captured = ti;
-			let mut tb = _make_button(tab_row, (if mgmt_tab == ti { ("[%s]" % tab_name) } else { tab_name }),|| { return mgmt_tab = captured _refresh_overlay(); }, false, 40, 12);
+			let mut tb = _make_button(tab_row, (if mgmt_tab == ti { ("[%s]" % tab_name) } else { tab_name }),|| { mgmt_tab = captured; _refresh_overlay(); }, false, 40, 12);
 			tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL;
 			for style_name in ["normal", "hover", "pressed", "disabled"] {
 				let mut tsb2 = tb.get_theme_stylebox(style_name).duplicate();
@@ -2284,8 +2284,8 @@ impl Main {
 	_ov_mgmt_stats();
 			}
 		}
-		_ov_button(_t("次の日へ（Enter）", "Next day (Enter)"),|| { return _next_day()); };
-		_ov_button(_t((if newgame_armed { "ニューゲーム（もう一度押すと初期化）" } else { "ニューゲーム" }), (if newgame_armed { "New game (press again to reset)" } else { "New game" })),|| { return _request_newgame()); };
+		_ov_button(_t("次の日へ（Enter）", "Next day (Enter)"),|| { _next_day(); });
+		_ov_button(_t((if newgame_armed { "ニューゲーム（もう一度押すと初期化）" } else { "ニューゲーム" }), (if newgame_armed { "New game (press again to reset)" } else { "New game" })),|| { _request_newgame(); });
 		_ov_label(_t("1日の終わりに自動でセーブされています。", "Progress auto-saves at the end of each day."), 12, Color::new(0.42, 0.38, 0.32));
 	}
 	}
@@ -2297,7 +2297,7 @@ impl Main {
 		let mut row2 = HBoxContainer::new_alloc();
 		row2.add_theme_constant_override("separation", 10);
 		overlay_box.add_child(row2);
-		_make_button(row2, "-5",|| { return _set_price_of(1, c_price[1] - 5); }, false, 40, 16);
+		_make_button(row2, "-5",|| { _set_price_of(1, c_price[1] - 5); }, false, 40, 16);
 		let mut l2 = Label::new_alloc();
 		l2.text = _t("%d コイン（%s／標準 %d）" % [c_price[1], _price_label_disp(1), _standard_price_of(1)], "%d coins (%s / standard %d)" % [c_price[1], _price_label_disp(1), _standard_price_of(1)]);
 		l2.add_theme_font_size_override("font_size", 18);
@@ -2306,11 +2306,11 @@ impl Main {
 			l2.add_theme_font_override("font", font);
 		}
 		row2.add_child(l2);
-		_make_button(row2, "+5",|| { return _set_price_of(1, c_price[1] + 5); }, false, 40, 16);
+		_make_button(row2, "+5",|| { _set_price_of(1, c_price[1] + 5); }, false, 40, 16);
 		_ov_label(_t("客は評判・料金・行列の短さで台を選びます。", "Guests choose a coaster by reputation, fare and queue length."), 13, Color::new(0.42, 0.38, 0.32));
 	}
 	_ov_label(_t("優先パス：料金 +%d コイン（料金の半額）で待ち列を飛ばして乗車。" % _priority_surcharge(), "Priority pass: +%d coins (half the fare) to skip the queue." % _priority_surcharge()), 14, Color::new(0.42, 0.38, 0.32));
-	_ov_button(_t((if priority_enabled { "優先パス販売中（押すと停止）" } else { "優先パス停止中（押すと販売）" }), (if priority_enabled { "Priority pass on sale (press to stop)" } else { "Priority pass stopped (press to sell)" })),|| { return priority_enabled = !priority_enabled _save_game() _refresh_overlay()); };
+	_ov_button(_t((if priority_enabled { "優先パス販売中（押すと停止）" } else { "優先パス停止中（押すと販売）" }), (if priority_enabled { "Priority pass on sale (press to stop)" } else { "Priority pass stopped (press to sell)" })),|| { priority_enabled = !priority_enabled; _save_game(); _refresh_overlay(); });
 	// per-coaster merchandise (batch 2): each exit shop has its own
 	// goods item and prices
 	for slot in 0..2 {
@@ -2319,9 +2319,9 @@ impl Main {
 		}
 		let mut captured = slot;
 		_ov_label(_t("物販（%s の出口店）" % c_name[slot], "Shop (%s exit)" % c_name[slot]), 16);
-		_ov_button(_t("グッズ商品：%s（押すと次の商品）" % _goods_name(slot), "Goods item: %s (press for next)" % _goods_name(slot)),|| { return _set_goods_item(captured, (c_goods_item[captured] + 1) % GOODS_CATALOG.size())); };
-		_ov_price_stepper(_t("グッズ価格（%s）" % _goods_name(slot), "Goods price (%s)" % _goods_name(slot)), c_goods_price[slot],|v: Variant| { return _set_goods_price_of(captured, v)); };
-		_ov_price_stepper(_t("ライド写真価格（%s）" % c_name[slot], "Ride photo price (%s)" % c_name[slot]), c_photo_price[slot],|v: Variant| { return _set_photo_price_of(captured, v)); };
+		_ov_button(_t("グッズ商品：%s（押すと次の商品）" % _goods_name(slot), "Goods item: %s (press for next)" % _goods_name(slot)),|| { _set_goods_item(captured, (c_goods_item[captured] + 1) % GOODS_CATALOG.size()); });
+		_ov_price_stepper(_t("グッズ価格（%s）" % _goods_name(slot), "Goods price (%s)" % _goods_name(slot)), c_goods_price[slot],|v: Variant| { _set_goods_price_of(captured, v); });
+		_ov_price_stepper(_t("ライド写真価格（%s）" % c_name[slot], "Ride photo price (%s)" % c_name[slot]), c_photo_price[slot],|v: Variant| { _set_photo_price_of(captured, v); });
 	}
 	_ov_label(_t("安いほど買う人が増えます。物販効率 Lv%d で収入 +%d パーセント。" % [ up_shop_lv, int(round((_shop_factor() - 1.0) * 100.0))], "Cheaper means more buyers. Shop efficiency Lv%d gives +%d percent income." % [ up_shop_lv, int(round((_shop_factor() - 1.0) * 100.0))]), 13, Color::new(0.42, 0.38, 0.32));
 	_ov_label(_t("ライド写真は走行中に撮影し、出口店で表示・販売します。購入された写真は保存されます（保存済み %d 枚、最新20枚まで）。" % _saved_photo_count(), "Ride photos are taken during the ride, shown and sold at the exit shop. Bought photos are saved (%d saved, latest 20 kept)." % _saved_photo_count()), 13, Color::new(0.42, 0.38, 0.32));
@@ -2349,7 +2349,7 @@ impl Main {
 	for i in tasks.size() {
 		let mut done = closing_checks.has(i);
 		let mut captured = i;
-		_ov_button(((if done { "✓ " } else { "" })) + tasks[i],|| { return if !closing_checks.has(captured): closing_checks.append(captured) _play_sfx("click", -10.0) if closing_checks.size() >= 3 && closing_done_day != day: closing_done_day = day _add_rep(3.0) _show_message(_t("清掃・点検完了。評判 +3pt", "Checks complete. Rep +3pt")) _refresh_overlay(); }, done);
+		_ov_button(((if done { "✓ " } else { "" })) + tasks[i],|| { });
 	}
 	}
 	#[func]
@@ -2365,11 +2365,12 @@ impl Main {
 		_ov_label(str(d["desc"]), 12, Color::new(0.42, 0.38, 0.32), texts);
 		let mut id = d["id"];
 		if bool(d["owned"]) {
-			_make_button(row, _t("購入済み", "Owned"),|| { return pass; }, true, 44, 15);
+			_make_button(row, _t("購入済み", "Owned"),|| { pass; }, true, 44, 15);
 		} else if coins < int(d["price"]) {
-		_make_button(row, _t("%d コイン不足" % int(d["price"]), "%d - not enough" % int(d["price"])),|| { return _buy_upgrade(id); }, true, 44, 15);
-	} else {
-		_make_button(row, _t("%d で購入" % int(d["price"]), "Buy for %d" % int(d["price"])),|| { return _buy_upgrade(id); }, false, 44, 15);
+		_make_button(row, _t("%d コイン不足" % int(d["price"]), "%d - not enough" % int(d["price"])),|| { _buy_upgrade(id); }, true, 44, 15);
+	} if true {
+		_make_button(row, _t("%d で購入" % int(d["price"]), "Buy for %d" % int(d["price"])),|| { _buy_upgrade(id); }, false, 44, 15);
+	}
 	}
 	}
 	#[func]
@@ -2391,7 +2392,7 @@ impl Main {
 		_ov_label("%s　%s" % [st["name"], "★".repeat(int(st["stars"]))], 15, Color::new(0.16, 0.13, 0.10), texts);
 		_ov_label(_t("日給 %d　配置：%s" % [int(STAFF_WAGES[int(st["stars"])]), _post_name(str(st["post"]))], "Wage %d Post: %s" % [int(STAFF_WAGES[int(st["stars"])]), _post_name(str(st["post"]))]), 12, Color::new(0.42, 0.38, 0.32), texts);
 		let mut captured = i;
-		_make_button(row, _t("解雇", "Fire"),|| { return _fire_staff(captured); }, false, 40, 14);
+		_make_button(row, _t("解雇", "Fire"),|| { _fire_staff(captured); }, false, 40, 14);
 		// direct post assignment: one button per post, current one bracketed
 		let mut post_row = HBoxContainer::new_alloc();
 		post_row.add_theme_constant_override("separation", 4);
@@ -2403,7 +2404,7 @@ impl Main {
 			if str(st["post"]) == post {
 				label = "[%s]" % label;
 			}
-			let mut pb = _make_button(post_row, label,|| { return _set_post(captured, captured_post); }, false, 34, 12);
+			let mut pb = _make_button(post_row, label,|| { _set_post(captured, captured_post); }, false, 34, 12);
 			pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL;
 		}
 	}
@@ -2423,13 +2424,14 @@ impl Main {
 		_ov_label(_t("日給 %d コイン" % int(STAFF_WAGES[int(c["stars"])]), "Wage %d coins/day" % int(STAFF_WAGES[int(c["stars"])])), 12, Color::new(0.42, 0.38, 0.32), texts2);
 		let mut captured2 = i;
 		if bool(c["hired"]) {
-			_make_button(row2, _t("雇用済み", "Hired"),|| { return pass; }, true, 40, 14);
+			_make_button(row2, _t("雇用済み", "Hired"),|| { pass; }, true, 40, 14);
 		} else if staff.size() >= _staff_capacity() {
-		_make_button(row2, _t("枠なし", "No slot"),|| { return pass; }, true, 40, 14);
-	} else {
-		_make_button(row2, _t("雇用する", "Hire"),|| { return _hire_candidate(captured2); }, false, 40, 14);
+		_make_button(row2, _t("枠なし", "No slot"),|| { pass; }, true, 40, 14);
+	} if true {
+		_make_button(row2, _t("雇用する", "Hire"),|| { _hire_candidate(captured2); }, false, 40, 14);
 	}
 	_ov_label(_t("配置の効果：発車オペレーター＝安全バー確認＋合図＋発車を担当／案内係＝自動案内＋待ち客の忍耐アップ／" + "クレーム対応＝自動対応／清掃＝満足アップ／物販店員＝物販収入アップ／" + "整備＝未施錠イベント減・トラブル減（テスト走行は必須のまま）。配置は各スタッフの下のボタンで直接指定します。", "Post effects: operator checks bars, signals and dispatches / guide auto-guides groups and improves patience / " + "complaints auto-handled / cleaning raises satisfaction / shop boosts sales / " + "maintenance cuts unlatched bars and trouble (test run stays mandatory). Assign posts directly with the buttons under each staff member."), 12, Color::new(0.42, 0.38, 0.32));
+	}
 	}
 	#[func]
 	pub fn _ov_mgmt_decor(&mut self) -> () {
@@ -2448,17 +2450,17 @@ impl Main {
 	let mut trow = HBoxContainer::new_alloc();
 	trow.add_theme_constant_override("separation", 6);
 	overlay_box.add_child(trow);
-	_make_button(trow,  _t((if terrain_mode { "[地形モード]" } else { "地形モード" }),  "Terrain"),|| { return terrain_mode = !terrain_mode _refresh_overlay(); }, false, 42, 14);
+	_make_button(trow,  _t((if terrain_mode { "[地形モード]" } else { "地形モード" }),  "Terrain"),|| { terrain_mode = !terrain_mode; _refresh_overlay(); }, false, 42, 14);
 	for tool_def in [["raise", "盛り土", "Raise"], ["dig", "掘り下げ", "Dig"], ["hill", "丘", "Hill"], ["water", "水辺", "Water"], ["flat", "平らに", "Flatten"]] {
 	}
 	let mut tid = str(tool_def[0]);
-	_make_button(trow,  _t((if terrain_tool == tid { ("[%s]" % tool_def[1]) } else { str(tool_def[1]) }),  str(tool_def[2])),|| { return terrain_tool = tid terrain_mode = true _refresh_overlay(); }, false, 42, 14);
+	_make_button(trow,  _t((if terrain_tool == tid { ("[%s]" % tool_def[1]) } else { str(tool_def[1]) }),  str(tool_def[2])),|| { terrain_tool = tid; terrain_mode = true; _refresh_overlay(); }, false, 42, 14);
 	let mut brow = HBoxContainer::new_alloc();
 	brow.add_theme_constant_override("separation", 6);
 	overlay_box.add_child(brow);
-	_make_button(brow, _t("ブラシ −", "Brush -"),|| { return terrain_brush = clampf(terrain_brush - 1.0, 2.0, 9.0) _refresh_overlay(); }, false, 42, 14);
-	_make_button(brow, _t("ブラシ %.0fm" % terrain_brush, "Brush"),|| { return pass; }, true, 42, 14);
-	_make_button(brow, _t("ブラシ ＋", "Brush +"),|| { return terrain_brush = clampf(terrain_brush + 1.0, 2.0, 9.0) _refresh_overlay(); }, false, 42, 14);
+	_make_button(brow, _t("ブラシ −", "Brush -"),|| { terrain_brush = clampf(terrain_brush - 1.0, 2.0, 9.0); _refresh_overlay(); }, false, 42, 14);
+	_make_button(brow, _t("ブラシ %.0fm" % terrain_brush, "Brush"),|| { pass; }, true, 42, 14);
+	_make_button(brow, _t("ブラシ ＋", "Brush +"),|| { terrain_brush = clampf(terrain_brush + 1.0, 2.0, 9.0); _refresh_overlay(); }, false, 42, 14);
 	for d in _decor_defs() {
 		let mut row = HBoxContainer::new_alloc();
 		row.add_theme_constant_override("separation", 10);
@@ -2470,7 +2472,7 @@ impl Main {
 		_ov_label(str(d["desc"]), 12, Color::new(0.42, 0.38, 0.32), texts);
 		let mut id = d["id"];
 		let mut label = (if decor_selected == id { (_t("[選択中] %d", "[Selected] %d") % int(d["price"])) } else { (_t("%d で選ぶ", "Select %d") % int(d["price"])) });
-		_make_button(row, label,|| { return decor_selected = id _refresh_overlay(); }, coins < int(d["price"]), 44, 14);
+		_make_button(row, label,|| { decor_selected = id; _refresh_overlay(); }, coins < int(d["price"]), 44, 14);
 	}
 	_ov_label(_t("装飾レベル（台ごと、満足度 +2/Lv）", "Decoration level (per coaster, satisfaction +2/Lv)"), 16);
 	for slot in 0..2 {
@@ -2480,11 +2482,11 @@ impl Main {
 		}
 		let mut captured = slot;
 		if c_decor_lv[slot] >= 3 {
-			_ov_button(_t("%d台目 装飾 Lv3（最大）" % (slot + 1), "Coaster %d decor Lv3 (max)" % (slot + 1)),|| { return pass; }, true);
-		} else {
+			_ov_button(_t("%d台目 装飾 Lv3（最大）" % (slot + 1), "Coaster %d decor Lv3 (max)" % (slot + 1)),|| { pass; }, true);
+		} if true {
 		}
 		let mut price = _decor_lv_price(slot);
-		_ov_button(_t("%d台目 装飾 Lv%d へ（%d コイン）" % [slot + 1, c_decor_lv[slot] + 1, price], "Coaster %d decor to Lv%d (%d coins)" % [slot + 1, c_decor_lv[slot] + 1, price]),|| { return _buy_decor_lv(captured); }, coins < price);
+		_ov_button(_t("%d台目 装飾 Lv%d へ（%d コイン）" % [slot + 1, c_decor_lv[slot] + 1, price], "Coaster %d decor to Lv%d (%d coins)" % [slot + 1, c_decor_lv[slot] + 1, price]),|| { _buy_decor_lv(captured); }, coins < price);
 	}
 	}
 	#[func]
@@ -2498,25 +2500,25 @@ impl Main {
 			_ov_label(_t("2台目は、1台目が完全自動化（モーター＋自動発車＋自動バー確認）したら解禁されます。" + "2台目は自作コースから始まります。担当エリアが東へ広がり、駅・待ち列・出口の店も付きます。", "Coaster 2 unlocks when coaster 1 is fully automated (motor + auto dispatch + auto bar check). " + "It starts as a custom course, with its own station, queue and exit shop to the east."), 13, Color::new(0.42, 0.38, 0.32));
 		} else if unlocked_lv < 6 {
 		_ov_label(_t("1台目は完全自動化済み。2台目は自作コースから始まるので、評判 Lv6 で自作が解禁されたら建設できます（現在 Lv%d）。" % unlocked_lv, "Coaster 1 is fully automated. Coaster 2 starts custom, so it can be built once custom courses unlock at reputation Lv6 (now Lv%d)." % unlocked_lv), 13, Color::new(0.42, 0.38, 0.32));
-	} else {
-		_ov_button(_t("2台目を自作コースで建設する（エディタ・%d コイン）" % _second_coaster_cost(), "Build coaster 2 as a custom course (editor, %d coins)" % _second_coaster_cost()),|| { return _editor_open(1); }, coins < _second_coaster_cost());
+	} if true {
+		_ov_button(_t("2台目を自作コースで建設する（エディタ・%d コイン）" % _second_coaster_cost(), "Build coaster 2 as a custom course (editor, %d coins)" % _second_coaster_cost()),|| { _editor_open(1); }, coins < _second_coaster_cost());
 	}
 	// prefab purchase / rebuild buttons
 	for lv in 1..6 {
 		let mut captured_lv = lv;
 		let mut captured_slot = slot;
 		if demo_mode && lv >= 3 {
-			_ov_button(_t("既製 Lv%d　製品版で解放" % lv, "Prefab Lv%d - full version" % lv),|| { return _buy_prefab(captured_slot, captured_lv); }, true);
+			_ov_button(_t("既製 Lv%d　製品版で解放" % lv, "Prefab Lv%d - full version" % lv),|| { _buy_prefab(captured_slot, captured_lv); }, true);
 		} else if c_lv[slot] == lv {
-		_ov_button(_t("既製 Lv%d（現在のコース）" % lv, "Prefab Lv%d (current)" % lv),|| { return pass; }, true);
+		_ov_button(_t("既製 Lv%d（現在のコース）" % lv, "Prefab Lv%d (current)" % lv),|| { pass; }, true);
 	} else if slot == 1 && c_lv[1] <= 0 {
-		_ov_button(_t("既製 Lv%d（2台目は自作から。建設後に建て替え可）" % lv, "Prefab Lv%d (coaster 2 starts custom)" % lv),|| { return _buy_prefab(captured_slot, captured_lv); }, true);
+		_ov_button(_t("既製 Lv%d（2台目は自作から。建設後に建て替え可）" % lv, "Prefab Lv%d (coaster 2 starts custom)" % lv),|| { _buy_prefab(captured_slot, captured_lv); }, true);
 	} else if unlocked_lv < _prefab_rep_required(lv) {
-		_ov_button(_t("既製 Lv%d　評判 Lv%d で解放（現在 Lv%d）" % [lv, _prefab_rep_required(lv), unlocked_lv], "Prefab Lv%d - reputation Lv%d (now Lv%d)" % [lv, _prefab_rep_required(lv), unlocked_lv]),|| { return _buy_prefab(captured_slot, captured_lv); }, true);
-	} else {
+		_ov_button(_t("既製 Lv%d　評判 Lv%d で解放（現在 Lv%d）" % [lv, _prefab_rep_required(lv), unlocked_lv], "Prefab Lv%d - reputation Lv%d (now Lv%d)" % [lv, _prefab_rep_required(lv), unlocked_lv]),|| { _buy_prefab(captured_slot, captured_lv); }, true);
+	} if true {
 		let mut net = _prefab_net_price(slot, lv);
 		let mut gim2 = PREFAB_GIMMICKS[lv];
-		_ov_button(_t("既製 Lv%d %s（%d コイン・評判 Lv%d 解放済み%s）" % [lv, (if !gim2.is_empty() { "・".join(gim2) } else { "" }),  net,  _prefab_rep_required(lv), (if c_lv[slot] > 0 { "・旧コース下取り込み" } else { "" })],  "Prefab Lv%d (%d coins, rep Lv%d met%s)" % [lv,  net,  _prefab_rep_required(lv), (if c_lv[slot] > 0 { " incl. trade-in" } else { "" })]),|| { return _buy_prefab(captured_slot, captured_lv); }, coins < net);
+		_ov_button(_t("既製 Lv%d %s（%d コイン・評判 Lv%d 解放済み%s）" % [lv, (if !gim2.is_empty() { "・".join(gim2) } else { "" }),  net,  _prefab_rep_required(lv), (if c_lv[slot] > 0 { "・旧コース下取り込み" } else { "" })],  "Prefab Lv%d (%d coins, rep Lv%d met%s)" % [lv,  net,  _prefab_rep_required(lv), (if c_lv[slot] > 0 { " incl. trade-in" } else { "" })]),|| { _buy_prefab(captured_slot, captured_lv); }, coins < net);
 	}
 	if c_lv[slot] <= 0 {
 		return;
@@ -2535,8 +2537,8 @@ impl Main {
 	}
 	name_row.add_child(edit);
 	let mut captured2 = slot;
-	_make_button(name_row, _t("名前変更", "Rename"),|| { return _set_coaster_name(captured2, edit.text); }, false, 40, 14);
-	_make_button(name_row, _t("候補", "Preset"),|| { return _cycle_coaster_name(captured2); }, false, 40, 14);
+	_make_button(name_row, _t("名前変更", "Rename"),|| { _set_coaster_name(captured2, edit.text); }, false, 40, 14);
+	_make_button(name_row, _t("候補", "Preset"),|| { _cycle_coaster_name(captured2); }, false, 40, 14);
 	let mut color_row = HBoxContainer::new_alloc();
 	color_row.add_theme_constant_override("separation", 6);
 	overlay_box.add_child(color_row);
@@ -2544,14 +2546,16 @@ impl Main {
 	color_label.custom_minimum_size = Vector2::new(52, 0);
 	for ci in CAR_COLOR_NAMES.size() {
 		let mut captured_ci = ci;
-		_make_button(color_row, (if c_color[slot] == ci { ("[%s]" % _color_name(ci)) } else { _color_name(ci) }),|| { return _set_car_color(captured2, captured_ci); }, false, 36, 13);
+		_make_button(color_row, (if c_color[slot] == ci { ("[%s]" % _color_name(ci)) } else { _color_name(ci) }),|| { _set_car_color(captured2, captured_ci); }, false, 36, 13);
 	}
 	if slot == 1 {
 		if remove_armed == 1 {
-			_ov_button(_t("本当に撤去する（売却返金 +%d コイン）" % (c_cost[1] / 2), "Really remove it (refund +%d coins)" % (c_cost[1] / 2)),|| { return _remove_coaster(1)); };
-		} else {
+			_ov_button(_t("本当に撤去する（売却返金 +%d コイン）" % (c_cost[1] / 2), "Really remove it (refund +%d coins)" % (c_cost[1] / 2)),|| { _remove_coaster(1); });
+		} if true {
 		}
-		_ov_button(_t("2台目を撤去する（建設費の50パーセント返金）", "Remove coaster 2 (50 percent refund)"),|| { return remove_armed = 1 _refresh_overlay()); };
+		_ov_button(_t("2台目を撤去する（建設費の50パーセント返金）", "Remove coaster 2 (50 percent refund)"),|| { remove_armed = 1; _refresh_overlay(); });
+	}
+	}
 	}
 	}
 	#[func]
@@ -2559,9 +2563,9 @@ impl Main {
 	_ov_coaster_slot(0);
 	_ov_coaster_slot(1);
 	_ov_label(_t("自作コースエディタ：評判 Lv6 で解放（現在 Lv%d）%s" % [unlocked_lv, (if custom_active { "・1台目自作営業中" } else { "" })],  "Custom coaster editor: unlocks at reputation Lv6 (now Lv%d)" % unlocked_lv),  13,  Color::new(0.42, 0.38, 0.32));
-	_ov_button(_t("1台目の自作コースエディタを開く", "Open coaster 1 custom editor"),|| { return _editor_open(0); }, unlocked_lv < 6);
+	_ov_button(_t("1台目の自作コースエディタを開く", "Open coaster 1 custom editor"),|| { _editor_open(0); }, unlocked_lv < 6);
 	if c_lv[1] > 0 {
-		_ov_button(_t("2台目の自作コースエディタを開く", "Open coaster 2 custom editor"),|| { return _editor_open(1); }, unlocked_lv < 6);
+		_ov_button(_t("2台目の自作コースエディタを開く", "Open coaster 2 custom editor"),|| { _editor_open(1); }, unlocked_lv < 6);
 	}
 	for slot in 0..2 {
 		if _course_is_custom(slot) {
@@ -2569,22 +2573,22 @@ impl Main {
 			_ov_label(_t("%d台目 自作コース（%s・ギミック%d個・建設費基準 %d）" % [ slot + 1, _material_name(c_material[slot]), c_gimmicks[slot].size(), c_custom_cost[slot]], "Custom course"), 13);
 			for gi in c_gimmicks[slot].size() {
 				let mut captured_gi = gi;
-				_ov_button(_t("　%s（区間%d）を撤去（50パーセント返金）" % [ _gimmick_name(str(c_gimmicks[slot][gi]["id"])), int(c_gimmicks[slot][gi]["seg"])], "Remove gimmick"),|| { return _remove_custom_gimmick(captured_slot, captured_gi)); };
+				_ov_button(_t("　%s（区間%d）を撤去（50パーセント返金）" % [ _gimmick_name(str(c_gimmicks[slot][gi]["id"])), int(c_gimmicks[slot][gi]["seg"])], "Remove gimmick"),|| { _remove_custom_gimmick(captured_slot, captured_gi); });
 			}
 			if remove_custom_armed == slot {
-				_ov_button(_t("本当に自作コースを撤去する（返金 +%d コイン）" % (c_custom_cost[slot] / 2), "Really remove custom course"),|| { return _remove_custom_course(captured_slot)); };
-			} else {
+				_ov_button(_t("本当に自作コースを撤去する（返金 +%d コイン）" % (c_custom_cost[slot] / 2), "Really remove custom course"),|| { _remove_custom_course(captured_slot); });
+			} if true {
 			}
-			_ov_button(_t("%d台目の自作コースを撤去（50パーセント返金・既製に戻る）" % (slot + 1), "Remove custom course (50 percent refund)"),|| { return remove_custom_armed = captured_slot _refresh_overlay()); };
+			_ov_button(_t("%d台目の自作コースを撤去（50パーセント返金・既製に戻る）" % (slot + 1), "Remove custom course (50 percent refund)"),|| { remove_custom_armed = captured_slot; _refresh_overlay(); });
 		}
 	}
 	if custom_active {
-		_ov_button(_t("1台目を既製コースに戻す", "Coaster 1 back to prefab course"),|| { return custom_active = false _build_track_curve() _build_track_mesh() train_s = station_s _update_train_transform() _save_game() _refresh_overlay()); };
+		_ov_button(_t("1台目を既製コースに戻す", "Coaster 1 back to prefab course"),|| { custom_active = false; _build_track_curve(); _build_track_mesh(); train_s = station_s; _update_train_transform(); _save_game(); _refresh_overlay(); });
 	}
 	if custom2_active && c_lv[1] > 0 {
-		_ov_button(_t("2台目を既製コースに戻す", "Coaster 2 back to prefab course"),|| { return custom2_active = false _build_c2() _reset_c2() _save_game() _refresh_overlay()); };
+		_ov_button(_t("2台目を既製コースに戻す", "Coaster 2 back to prefab course"),|| { custom2_active = false; _build_c2(); _reset_c2(); _save_game(); _refresh_overlay(); });
 	}
-	_ov_button(_t("体験版モード：%s（既製 Lv3 以上は製品版で解放）" % ((if demo_mode { "ON" } else { "OFF" })),  "Demo mode: %s (prefab Lv3+ needs the full version)" % ((if demo_mode { "ON" } else { "OFF" }))),|| { return demo_mode = !demo_mode _save_game() _refresh_overlay()); };
+	_ov_button(_t("体験版モード：%s（既製 Lv3 以上は製品版で解放）" % ((if demo_mode { "ON" } else { "OFF" })),  "Demo mode: %s (prefab Lv3+ needs the full version)" % ((if demo_mode { "ON" } else { "OFF" }))),|| { demo_mode = !demo_mode; _save_game(); _refresh_overlay(); });
 	}
 	#[func]
 	pub fn _show_message(&mut self, text: GString) -> () {

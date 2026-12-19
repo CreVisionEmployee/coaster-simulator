@@ -449,7 +449,7 @@ impl Main {
 			pts.append(pt);
 		}
 	}
-	else if _course_is_custom(slot) && _custom_pts_of(slot).size() >= 8 {
+	if _course_is_custom(slot) && _custom_pts_of(slot).size() >= 8 {
 		pts = _prefab_pts(1).slice(0, 7);
 		for pt in _custom_pts_of(slot) {
 			pts.append(pt);
@@ -522,7 +522,7 @@ impl Main {
 			span["turns"] = 0.5;
 			if kind == "immelmann" {
 				span["roll_from"] = 0.45;
-			} else {
+			} if true {
 			}
 			span["roll_to"] = 0.55;
 		}
@@ -600,10 +600,11 @@ impl Main {
 				p10.y = lerpf(a.y, a.y + 2.6, t10 / 0.42);
 			} else if t10 < 0.72 {
 			p10.y = lerpf(a.y + 2.6, maxf(1.2, b.y - 1.0), (t10 - 0.42) / 0.30);
-		} else {
+		} if true {
 		}
 		p10.y = lerpf(maxf(1.2, b.y - 1.0), b.y, (t10 - 0.72) / 0.28);
 		pts.append(p10);
+		}
 		}
 		"splash" => {
 			for i in 1..10 {
@@ -616,6 +617,7 @@ impl Main {
 		_ => {
 		for i in 1..6 {
 			pts.append(a.lerp(b, float(i) / 6.0));
+		}
 		}
 	}
 	return gd_dict(vec![(("pts").to_variant(), (pts).to_variant()), (("span").to_variant(), (span).to_variant())]);
@@ -738,6 +740,7 @@ impl Main {
 	if (["loop", "corkscrew", "pretzel", "interlocking", "cobra", "immelmann", "dive_loop", "roll", "stall", "spin"].contains(&rec["kind"])) {
 	}
 	inversion_spans.append(rec);
+	}
 	let mut step = 0.25;
 	let mut count = maxi(8, int(length / step));
 	let mut pos_arr = [];
@@ -807,9 +810,6 @@ impl Main {
 						} else if u < 0.62 {
 						}
 						roll += ang;
-					}
-					else {
-					}
 					roll += ang * (1.0 - smoothstep(0.62, 1.0, u));
 				}
 				"return" => {
@@ -839,6 +839,7 @@ impl Main {
 	track_frames[slot] = frames;
 	return frames;
 		Variant::nil()
+	}
 	}
 	#[func]
 	pub fn _frame_at(&mut self, slot: i64, s: f64) -> Variant {
@@ -1099,7 +1100,7 @@ impl Main {
 		if newgame_armed {
 			_delete_save();
 			newgame_armed = false;
-		} else {
+		} if true {
 		}
 		_load_game();
 	}
@@ -1141,6 +1142,7 @@ impl Main {
 		movie_look = Vector3::new(-1.0, PLATFORM_Y + 1.0, 1.5);
 		camera.look_at(movie_look);
 		print("[movie] start, track length=", track_length);
+	}
 	}
 	}
 	#[func]
@@ -1646,7 +1648,7 @@ impl Main {
 		sm.set_shader_parameter("tint", tint);
 		sm.set_shader_parameter("emission_color", tint);
 		sm.set_shader_parameter("emission_energy", emission_energy);
-	} else {
+	} if true {
 		let mut pm = m;
 		if pm {
 			pm.albedo_color = tint;
@@ -1713,7 +1715,7 @@ impl Main {
 	for axis in 0..3 {
 		let mut others = [0, 1, 2];
 		others.erase(axis);
-		let mut u_axis = (if long_axis in others { long_axis } else { ((if dims[others[0]] >= dims[others[1]] { others[0] } else { others[1] })) });
+		let mut u_axis = (if others.contains(&long_axis) { long_axis } else { ((if dims[others[0]] >= dims[others[1]] { others[0] } else { others[1] })) });
 		let mut v_axis = (if others[1] == u_axis { others[0] } else { others[1] });
 		for sign_v in [-1.0, 1.0] {
 			let mut n = Vector3.ZERO;
@@ -2026,7 +2028,7 @@ impl Main {
 		let mut fb = _pmat(tint, fb_rough);
 		fb.set_meta("base_tint", tint);
 		result = fb;
-	} else {
+	} if true {
 		if _person_shader == Variant::nil() {
 			_person_shader = Shader::new_alloc();
 			_person_shader.code = PERSON_SHADER;
@@ -2043,7 +2045,6 @@ impl Main {
 		m.set_shader_parameter("seed_v", float(seed_v % 13) * 0.37);
 		m.set_shader_parameter("quilt", (if quilt { 1.0 } else { 0.0 }));
 		match kind {
-				}
 			"skin" => {
 				m.set_shader_parameter("mode", 1.0);
 				m.set_shader_parameter("tile_m", 0.09);
@@ -2098,7 +2099,7 @@ impl Main {
 		let mut fb = _pmat(tint, fb_rough);
 		fb.set_meta("base_tint", tint);
 		result = fb;
-	} else {
+	} if true {
 		if _hand_item_shader == Variant::nil() {
 			_hand_item_shader = Shader::new_alloc();
 			_hand_item_shader.code = HAND_ITEM_SHADER;
@@ -2139,7 +2140,7 @@ impl Main {
 		let mut fb = _pmat(col, 0.85);
 		fb.set_meta("base_tint", col);
 		m = fb;
-	} else {
+	} if true {
 		if _flower_shader == Variant::nil() {
 			_flower_shader = Shader::new_alloc();
 			_flower_shader.code = FLOWER_SHADER;
@@ -2322,7 +2323,7 @@ impl Main {
 				ang = atan2(p.z, p.x) / std::f64::consts::TAU + 0.5;
 				cut = clampf((n.y - 0.30) / 0.50, 0.0, 1.0);
 				axis = p.y / 0.2065;
-			} else {
+			} if true {
 			}
 			let mut c = Vector2::new(p.x - 0.008, p.y - 0.087);
 			r = c.length() / 0.095;
@@ -2453,7 +2454,7 @@ impl Main {
 	let mut m = Variant::nil();
 	if !ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
 		m = _pmat(tint, 0.85);
-	} else {
+	} if true {
 		if _prop_shader == Variant::nil() {
 			_prop_shader = Shader::new_alloc();
 			_prop_shader.code = PROP_SHADER;
@@ -2513,7 +2514,7 @@ impl Main {
 		let mut fb = _pmat(tint, 0.4, 0.4);
 		fb.set_meta("base_tint", tint);
 		m = fb;
-	} else {
+	} if true {
 		if _can_shader == Variant::nil() {
 			_can_shader = Shader::new_alloc();
 			_can_shader.code = CAN_SHADER;
@@ -2625,4 +2626,5 @@ impl Main {
 	return m;
 		Variant::nil()
 	}
+}
 }

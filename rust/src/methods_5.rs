@@ -45,7 +45,7 @@ impl Main {
 		_season_cache = "summer";
 	} else if m >= 9 && m <= 11 {
 		_season_cache = "autumn";
-	} else {
+	} if true {
 		_season_cache = "winter";
 	}
 	return _season_cache;
@@ -86,10 +86,10 @@ impl Main {
 		return forced_day_t;
 	}
 	match phase {
-		Phase.PREOPEN => {
+		_ if phase == Phase.PREOPEN => {
 			return 0.0;
 		}
-		Phase.OPEN => {
+		_ if phase == Phase.OPEN => {
 			return clampf(day_elapsed / maxf(day_length, 1.0), 0.0, 1.0);
 		}
 		_ => {
@@ -500,7 +500,7 @@ impl Main {
 			gm.set_shader_parameter("season_color", grass_c[season]);
 			gm.set_shader_parameter("season_mix", grass_season[season][1]);
 			gm.set_shader_parameter("snow_amount", (if season == "winter" { 1.0 } else { 0.0 }));
-		} else {
+		} if true {
 		}
 		(MATS[gkey]).albedo_color =(if gkey == "grass_park" { grass_c[season].lightened(0.08) } else { grass_c[season] });
 	}
@@ -797,13 +797,13 @@ impl Main {
 			tutorial_step = 0;
 		}
 	}
-	else if day > 1 {
+	if day > 1 {
 		tutorial_step = -1;
 	}
 	tutorial_cache = "";
 	if _staff_stars("maintenance") > 0 {
 		_show_message(_t("%d日目 開園前。整備スタッフ立会いでテスト走行をしてから開園しましょう" % day, "Day %d, before opening. Test run with maintenance staff, then open" % day));
-	} else {
+	} if true {
 		_show_message(_t("%d日目 開園前。テスト走行してから開園しましょう" % day, "Day %d, before opening. Do a test run, then open" % day));
 	}
 	}
@@ -1165,7 +1165,7 @@ impl Main {
 	}
 	if day_riders == 0 {
 		out.append(_t("見学客 %s「今日は乗れなかった。また来るね」" % star_txt, "Visitor %s \"Couldn't ride today. I'll come back.\"" % star_txt));
-	} else {
+	} if true {
 		if sat >= 80.0 {
 			out.append(_t("カップル %s「小さなトロッコなのに大満足！遺跡の雰囲気が最高」" % star_txt, "Couple %s \"Such a small trolley, yet so satisfying! The ruins are wonderful.\"" % star_txt));
 			out.append(_t("子ども連れ %s「坂を登るドキドキがたまらない。また乗りたい！」" % star_txt, "Family %s \"The climb is thrilling. We want to ride again!\"" % star_txt));
@@ -1173,7 +1173,7 @@ impl Main {
 		}
 		out.append(_t("友達同士 %s「のんびり楽しめた。もう少しスリルがほしいかも」" % star_txt, "Friends %s \"Relaxing fun. A bit more thrill would be nice.\"" % star_txt));
 		out.append(_t("家族 %s「待ち時間もほどほどで、子どもが喜んでた」" % star_txt, "Family %s \"The wait was fine and the kids loved it.\"" % star_txt));
-	} else {
+	} if true {
 		out.append(_t("学生 %s「悪くないけど、もっと工夫がほしいところ」" % star_txt, "Student %s \"Not bad, but it could use more polish.\"" % star_txt));
 	}
 	if _price_label() == "安め" {
@@ -1245,7 +1245,7 @@ impl Main {
 			terrain_data.append([idx, snappedf(terrain_heights[idx], 0.001), int(terrain_water[idx])]);
 		}
 	}
-	let mut data = gd_dict(vec![(("version").to_variant(), (8).to_variant()), (("day").to_variant(), (save_day).to_variant()), (("coins").to_variant(), (coins).to_variant()), (("rep_pt").to_variant(), (rep_pt).to_variant()), (("c_rep_pt").to_variant(), (c_rep_pt).to_variant()), (("unlocked_lv").to_variant(), (unlocked_lv).to_variant()), (("ticket_price").to_variant(), (ticket_price).to_variant()), (("custom_active").to_variant(), (custom_active).to_variant()), (("custom_pts").to_variant(), (custom_pts.map((|pt: Variant| { return [pt.x, pt.y, pt.z]; })).to_variant()), (("custom2_active").to_variant(), (custom2_active).to_variant()), (("custom2_pts").to_variant(), (custom2_pts.map((|pt: Variant| { return [pt.x, pt.y, pt.z]; })).to_variant()), (("c_material").to_variant(), (c_material).to_variant()), (("c_gimmicks").to_variant(), (c_gimmicks).to_variant()), (("c_custom_cost").to_variant(), (c_custom_cost).to_variant()), (("terrain").to_variant(), (terrain_data).to_variant()), (("up_motor").to_variant(), (up_motor).to_variant()), (("up_auto_dispatch").to_variant(), (up_auto_dispatch).to_variant()), (("up_auto_bar").to_variant(), (up_auto_bar).to_variant()), (("up_extra_car").to_variant(), (up_extra_car).to_variant()), (("up_second_train").to_variant(), (up_second_train).to_variant()), (("up_attract_lv").to_variant(), (up_attract_lv).to_variant()), (("up_shop_lv").to_variant(), (up_shop_lv).to_variant()), (("up_speed_lv").to_variant(), (up_speed_lv).to_variant()), (("up_training_lv").to_variant(), (up_training_lv).to_variant()), (("goods_price").to_variant(), (goods_price).to_variant()), (("photo_price").to_variant(), (photo_price).to_variant()), (("c_goods_item").to_variant(), (c_goods_item).to_variant()), (("c_goods_price").to_variant(), (c_goods_price).to_variant()), (("c_photo_price").to_variant(), (c_photo_price).to_variant()), (("photos_saved").to_variant(), (photos_saved).to_variant()), (("priority_enabled").to_variant(), (priority_enabled).to_variant()), (("staff").to_variant(), (staff_data).to_variant()), (("candidates").to_variant(), (cand_data).to_variant()), (("candidate_day").to_variant(), (candidate_day).to_variant()), (("look_counter").to_variant(), (look_counter).to_variant()), (("complaints_seen").to_variant(), (complaints_seen).to_variant()), (("demo_mode").to_variant(), (demo_mode).to_variant()), (("c_lv").to_variant(), (c_lv).to_variant()), (("c_name").to_variant(), (c_name).to_variant()), (("c_color").to_variant(), (c_color).to_variant()), (("c_price").to_variant(), (c_price).to_variant()), (("c_decor_lv").to_variant(), (c_decor_lv).to_variant()), (("c_cost").to_variant(), (c_cost).to_variant()), (("decor").to_variant(), (decor_data).to_variant()), (("lang").to_variant(), (lang).to_variant()), (("volume_pct").to_variant(), (volume_pct).to_variant()), (("muted").to_variant(), (muted).to_variant()), (("review_overlay_enabled").to_variant(), (review_overlay_enabled).to_variant()), (("tutorial_done").to_variant(), (tutorial_done).to_variant()), (("stats_history").to_variant(), (stats_history).to_variant()), (("total_income").to_variant(), (total_income).to_variant()), (("total_visitors").to_variant(), (total_visitors).to_variant()), (("total_riders").to_variant(), (total_riders).to_variant()), (("total_days").to_variant(), (total_days).to_variant())]);
+	let mut data = gd_dict(vec![(("version").to_variant(), (8).to_variant()), (("day").to_variant(), (save_day).to_variant()), (("coins").to_variant(), (coins).to_variant()), (("rep_pt").to_variant(), (rep_pt).to_variant()), (("c_rep_pt").to_variant(), (c_rep_pt).to_variant()), (("unlocked_lv").to_variant(), (unlocked_lv).to_variant()), (("ticket_price").to_variant(), (ticket_price).to_variant()), (("custom_active").to_variant(), (custom_active).to_variant()), (("custom_pts").to_variant(), (custom_pts.map(|pt: Variant| { [pt.x, pt.y, pt.z] }).to_variant())), (("custom2_active").to_variant(), (custom2_active).to_variant()), (("custom2_pts").to_variant(), (custom2_pts.map(|pt: Variant| { [pt.x, pt.y, pt.z] }).to_variant())), (("c_material").to_variant(), (c_material).to_variant()), (("c_gimmicks").to_variant(), (c_gimmicks).to_variant()), (("c_custom_cost").to_variant(), (c_custom_cost).to_variant()), (("terrain").to_variant(), (terrain_data).to_variant()), (("up_motor").to_variant(), (up_motor).to_variant()), (("up_auto_dispatch").to_variant(), (up_auto_dispatch).to_variant()), (("up_auto_bar").to_variant(), (up_auto_bar).to_variant()), (("up_extra_car").to_variant(), (up_extra_car).to_variant()), (("up_second_train").to_variant(), (up_second_train).to_variant()), (("up_attract_lv").to_variant(), (up_attract_lv).to_variant()), (("up_shop_lv").to_variant(), (up_shop_lv).to_variant()), (("up_speed_lv").to_variant(), (up_speed_lv).to_variant()), (("up_training_lv").to_variant(), (up_training_lv).to_variant()), (("goods_price").to_variant(), (goods_price).to_variant()), (("photo_price").to_variant(), (photo_price).to_variant()), (("c_goods_item").to_variant(), (c_goods_item).to_variant()), (("c_goods_price").to_variant(), (c_goods_price).to_variant()), (("c_photo_price").to_variant(), (c_photo_price).to_variant()), (("photos_saved").to_variant(), (photos_saved).to_variant()), (("priority_enabled").to_variant(), (priority_enabled).to_variant()), (("staff").to_variant(), (staff_data).to_variant()), (("candidates").to_variant(), (cand_data).to_variant()), (("candidate_day").to_variant(), (candidate_day).to_variant()), (("look_counter").to_variant(), (look_counter).to_variant()), (("complaints_seen").to_variant(), (complaints_seen).to_variant()), (("demo_mode").to_variant(), (demo_mode).to_variant()), (("c_lv").to_variant(), (c_lv).to_variant()), (("c_name").to_variant(), (c_name).to_variant()), (("c_color").to_variant(), (c_color).to_variant()), (("c_price").to_variant(), (c_price).to_variant()), (("c_decor_lv").to_variant(), (c_decor_lv).to_variant()), (("c_cost").to_variant(), (c_cost).to_variant()), (("decor").to_variant(), (decor_data).to_variant()), (("lang").to_variant(), (lang).to_variant()), (("volume_pct").to_variant(), (volume_pct).to_variant()), (("muted").to_variant(), (muted).to_variant()), (("review_overlay_enabled").to_variant(), (review_overlay_enabled).to_variant()), (("tutorial_done").to_variant(), (tutorial_done).to_variant()), (("stats_history").to_variant(), (stats_history).to_variant()), (("total_income").to_variant(), (total_income).to_variant()), (("total_visitors").to_variant(), (total_visitors).to_variant()), (("total_riders").to_variant(), (total_riders).to_variant()), (("total_days").to_variant(), (total_days).to_variant())]);
 	let mut f = FileAccess.open(save_path, FileAccess.WRITE);
 	if f {
 		f.store_string(JSON.stringify(data));
@@ -1286,7 +1286,7 @@ impl Main {
 	let mut crep_data = parsed.get("c_rep_pt", []);
 	if crep_data.size() >= 2 {
 		c_rep_pt = [maxf(0.0, float(crep_data[0])), maxf(0.0, float(crep_data[1]))];
-	} else {
+	} if true {
 		c_rep_pt = [rep_pt, 0.0];
 	}
 	custom2_active = bool(parsed.get("custom2_active", false));
@@ -1414,7 +1414,7 @@ impl Main {
 			c_custom_cost[slot] = maxi(0, int(ccost_data[slot]));
 		} else if _course_is_custom(slot) {
 		c_custom_cost[slot] = int(_construction_quote(_custom_pts_of(slot), c_gimmicks[slot], c_material[slot])["price"]);
-	} else {
+	} if true {
 		c_custom_cost[slot] = 0;
 	}
 	_terrain_init();
@@ -1456,6 +1456,7 @@ impl Main {
 	total_riders = int(parsed.get("total_riders", 0));
 	total_days = int(parsed.get("total_days", 0));
 	_apply_volume();
+	}
 	}
 	#[func]
 	pub fn _delete_save(&mut self) -> () {
@@ -1669,7 +1670,7 @@ impl Main {
 	let mut total = riders1 + riders2;
 	if total <= 0 || c_lv[1] <= 0 {
 		_add_rep(gain, 0);
-	} else {
+	} if true {
 		_add_rep(gain * float(riders1) / float(total), 0);
 		_add_rep(gain * float(riders2) / float(total), 1);
 	}
@@ -1807,7 +1808,7 @@ impl Main {
 			insert_at += 1;
 		}
 		q.insert(insert_at, p);
-	} else {
+	} if true {
 		q.append(p);
 	}
 	day_circulations += 1;
@@ -1891,10 +1892,10 @@ impl Main {
 			_maybe_post_ride_reviews(riders, 0);
 			if int(merch[0]) + int(merch[1]) > 0 {
 				_show_message(_t("降車中… 物販 +%d コイン（グッズ %d / 写真 %d）" % [ int(merch[0]) + int(merch[1]), int(merch[0]), int(merch[1])], "Alighting... Shop +%d coins (goods %d / photos %d)" % [ int(merch[0]) + int(merch[1]), int(merch[0]), int(merch[1])]));
-			} else {
+			} if true {
 			}
 			_show_message(_t("降り場のゲートを開けました。降車中…", "Alighting gate open. Guests leaving..."));
-		} else {
+		} if true {
 		}
 		_show_message(_t("降り場のゲートを開けました。降車中…", "Alighting gate open. Guests leaving..."));
 	}
@@ -1944,7 +1945,7 @@ impl Main {
 	ride_priority_count = prio_n;
 	if prio_n > 0 {
 		_show_message(_t("ゲートを開けました。乗車中…（%d人・優先パス %d人）" % [n, prio_n], "Gate open. Boarding... (%d guests, %d priority)" % [n, prio_n]));
-	} else {
+	} if true {
 		_show_message(_t("ゲートを開けました。乗車中…（%d人）" % n, "Gate open. Boarding... (%d guests)" % n));
 	}
 	for p in riders {
@@ -2004,7 +2005,7 @@ impl Main {
 	} else if _staff_stars("operator") > 0 {
 		auto_bar_timer = 0.8;
 		_show_message(_t("ゲートを閉めました。発車オペレーターが安全バーを確認中…", "Gate closed. The dispatch operator is checking the bars..."));
-	} else {
+	} if true {
 		_show_message(_t("ゲートを閉めました。お客さんが降ろした安全バーを確認してください", "Gate closed. Please pull-check the bars guests lowered"));
 	}
 	}
@@ -2024,7 +2025,7 @@ impl Main {
 		}
 		auto_dispatch_timer = [3.5, 2.5, 1.5][_staff_stars("operator") - 1] / _training_factor();
 		_show_message(_t("全席確認OK。オペレーターが合図→発車します", "All bars OK. The operator will signal and dispatch"));
-	} else {
+	} if true {
 		auto_dispatch_timer = -1.0;
 		_show_message(_t("全席確認OK。操作盤で合図ボタンを押してください", "All bars OK. Press the Signal button on the panel"));
 	}
@@ -2065,7 +2066,7 @@ impl Main {
 		b["lamp_mat"].albedo_color = Color::new(0.95, 0.62, 0.12);
 		b["lamp_mat"].emission = Color::new(0.95, 0.62, 0.12);
 		_play_sfx("bar_rattle", -7.0);
-	} else {
+	} if true {
 		b["lamp_mat"].albedo_color = Color::new(0.25, 0.85, 0.35);
 		b["lamp_mat"].emission = Color::new(0.25, 0.85, 0.35);
 		let mut done = _bars_done(bars);
@@ -2093,7 +2094,7 @@ impl Main {
 	if b.get("unlatched", false) {
 		_fix_unlatched(b, true);
 		_show_message(_t("未施錠の安全バーを見つけて直しました", "Found and fixed an unlatched safety bar"));
-	} else {
+	} if true {
 		b["lamp_mat"].albedo_color = Color::new(0.25, 0.85, 0.35);
 		b["lamp_mat"].emission = Color::new(0.25, 0.85, 0.35);
 		_play_sfx("bar_check", -9.0, 0.9 + 0.4 * float(_bars_done(bars)) / float(maxi(1, _capacity())));
@@ -2166,7 +2167,7 @@ impl Main {
 	if !riders.is_empty() {
 		let mut income = _collect_fare(riders);
 		_show_message(_t("発車！ 料金 +%d コイン。%s" % [income, lift_hint], "Dispatch! Fares +%d coins. %s" % [income, lift_hint]));
-	} else {
+	} if true {
 		_show_message(_t("発車！ %s" % lift_hint, "Dispatch! %s" % lift_hint));
 	}
 	}
@@ -2191,10 +2192,10 @@ impl Main {
 		day_stop_count += ride_stop_count;
 		if unlocked_lv > lv_before {
 			_show_message(_t("到着！ 満足度%d 評判 +%d pt、評判 Lv%d に上がりました！" % [int(sat), int(round(gain)), _rep_lv_disp()], "Arrived! Satisfaction %d, rep +%d pt, reputation Lv%d!" % [int(sat), int(round(gain)), _rep_lv_disp()]));
-		} else {
+		} if true {
 		}
 		_show_message(_t("到着！ 満足度%d 評判 +%d pt。ゲートを開けて降車案内" % [int(sat), int(round(gain))], "Arrived! Satisfaction %d, rep +%d pt. Open the gate" % [int(sat), int(round(gain))]));
-	} else {
+	} if true {
 		_show_message(_t("到着しました。操作盤でゲートを開けて降車案内してください", "Arrived. Open the gate at the panel for alighting"));
 	}
 	}
@@ -2213,7 +2214,7 @@ impl Main {
 		p["stand"].visible = true;
 		p["sit"].visible = false;
 		_play_person(p, "drive");
-	} else {
+	} if true {
 		// procedural fallback has no animation: show its seated rig,
 		// otherwise guests stand inside the car
 		p["stand"].visible = false;
@@ -2426,7 +2427,7 @@ impl Main {
 				let mut tug_t = 1.0 - float(b["tug"]) / 0.22;
 				let mut pop = (if b.get("unlatched", false) { 0.10 } else { 0.045 });
 				piv.rotation.x = base_ang - sin(tug_t * std::f64::consts::PI) * pop;
-			} else {
+			} if true {
 			}
 			piv.rotation.x = move_toward(piv.rotation.x, base_ang, delta * 2.6);
 		} else if b["lowering"] {
@@ -2444,7 +2445,7 @@ impl Main {
 			_play_sfx("bar_ratchet", -10.0, 0.82);
 		}
 	}
-	else if b["lowered"] {
+	if b["lowered"] {
 		piv.rotation.x = move_toward(piv.rotation.x,  BAR_CLOSED + ((if b.get("unlatched", false) { UNLATCH_ANGLE } else { 0.0 })),  delta * 2.6);
 	} else if float(b["lower_delay"]) >= 0.0 {
 		b["lower_delay"] = float(b["lower_delay"]) - delta;
@@ -2478,7 +2479,7 @@ impl Main {
 			if !signal_done {
 				_do_signal();
 				auto_dispatch_timer = 0.9;
-			} else {
+			} if true {
 			}
 			_dispatch();
 		}
@@ -2590,7 +2591,7 @@ impl Main {
 		_join_queue_after_roam(p);
 	} else if p.get("dest", "") == "stroll" {
 		_finish_stroll(p);
-	} else {
+	} if true {
 		p["phase"] = "gone";
 		node.visible = false;
 	}
@@ -2631,6 +2632,7 @@ impl Main {
 	let mut stand = p["stand"];
 	stand.position.y = absf(gait_cos) * 0.035 / maxf(node.global_basis.y.length(), 0.001);
 	node.rotation.y = atan2(dir.x, dir.z);
+	}
 	}
 	#[func]
 	pub fn _update_train(&mut self, delta: f64) -> () {
@@ -2732,12 +2734,12 @@ impl Main {
 	} else if travelled < lift_a {
 		// auto-run from the station to the foot of the slope
 		train_v = move_toward(train_v, 3.2 * _speed_factor(), delta * 1.5);
-	} else {
+	} if true {
 		let mut h = _sample(train_s).y;
 		let mut target_v = sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(0) + 0.2 - h) + 9.0)) * _speed_factor();
 		if remaining < 16.0 {
 			target_v = minf(target_v, maxf(0.9, remaining * 0.30));
-		} else {
+		} if true {
 		}
 		target_v = _span_speed_adjust(0, train_s, target_v);
 	}
@@ -2891,7 +2893,7 @@ impl Main {
 		let mut cand = player_pos;
 		if axis == 0 {
 			cand.x += step.x;
-		} else {
+		} if true {
 		}
 		cand.z += step.z;
 	}
@@ -3017,6 +3019,8 @@ impl Main {
 	if event.keycode == KEY_Z || event.keycode == KEY_X {
 		// _set_price itself refuses during opening hours
 		_set_price(ticket_price + ((if event.keycode == KEY_X { 5 } else { -5 })));
+	}
+	}
 	}
 	}
 	#[func]
@@ -3159,16 +3163,16 @@ impl Main {
 	let mut d = _date_parts();
 	let mut phase_txt = "";
 	match phase {
-		Phase.PREOPEN => {
+		_ if phase == Phase.PREOPEN => {
 	phase_txt = _t("開園前", "Pre-open");
 		}
-		Phase.OPEN => {
+		_ if phase == Phase.OPEN => {
 	phase_txt =(if !closing { _t("営業中", "Open") } else { _t("閉園間近", "Closing soon") });
 		}
-		Phase.SUMMARY => {
+		_ if phase == Phase.SUMMARY => {
 	phase_txt = _t("閉園", "Closed");
 		}
-		Phase.MANAGEMENT => {
+		_ if phase == Phase.MANAGEMENT => {
 	phase_txt = _t("管理", "Manage");
 		}
 	}
@@ -3186,7 +3190,7 @@ impl Main {
 	if phase == Phase.PREOPEN {
 		if touch_mode {
 			obj =(if !test_done { _t("テスト走行ボタン → 開園ボタン", "Test run button, then Open") } else { _t("開園ボタンで営業開始", "Tap Open to start the day") });
-		} else {
+		} if true {
 		}
 		obj =(if !test_done { _t("テスト走行（T）→ 開園（Enter）", "Test run (T) then Open (Enter)") } else { _t("開園（Enter）", "Open (Enter)") });
 	} else if phase == Phase.SUMMARY {
@@ -3194,21 +3198,19 @@ impl Main {
 	} else if phase == Phase.MANAGEMENT {
 		if touch_mode {
 			obj =(if !build_mode { _t("装飾タブで俯瞰配置／コースタータブで購入・撤去／次の日ボタン", "Decor tab: overhead placement / Coasters tab: buy & remove / Next day button") } else { _t("タップで場所指定／ドラッグ移動／ピンチ拡大／配置・撤去ボタン", "Tap to aim / drag to pan / pinch to zoom / Place & Remove buttons") });
-		} else {
+		} if true {
 		}
 		obj =(if !build_mode { _t("装飾タブで俯瞰配置／コースタータブで購入・撤去／次の日（Enter）", "Decor tab: overhead placement / Coasters tab: buy & remove / Next day (Enter)") } else { _t("左クリック配置／右クリック撤去／WASD移動／ホイール拡大", "Left-click place / right-click remove / WASD move / wheel zoom") });
 	} else if !complaint.is_empty() {
 		obj =(if touch_mode { _t("クレーム対応：下のボタンで選んでください", "Complaint: choose with the buttons") } else { _t("クレーム対応：1 謝罪 / 2 返金 / 3 説明", "Complaint: 1 Apologise / 2 Refund / 3 Explain") });
-	} else {
+	} if true {
 		match state {
-			State.WAIT_GATE => {
+			_ if state == State.WAIT_GATE => {
 				if staged_seats[0].is_empty() && !queue.is_empty() {
 					obj = _t("待ち列のグループに照準を合わせてEキーで号車へ案内（待ち %d人）" % queue.size(), "Aim at a waiting group and press E to guide them to a car (%d waiting)" % queue.size());
 				} else if !queue.is_empty() {
 				}
 				obj = _t("操作盤でゲートを開けて乗車案内（ゲート前 %d人・待ち %d人）" % [staged_seats[0].size(), queue.size()], "Open the gate at the panel (%d at gate, %d waiting)" % [staged_seats[0].size(), queue.size()]);
-			}
-			else {
 			}
 			obj = _t("お客さまの到着を待つ", "Waiting for guests");
 		}
@@ -3218,7 +3220,7 @@ impl Main {
 		let mut done = _bars_done(bars);
 		if up_auto_bar || _staff_stars("operator") > 0 {
 			obj = _t("安全バーを確認中 %d / %d" % [done, _capacity()], "Checking safety bars %d / %d" % [done, _capacity()]);
-		} else {
+		} if true {
 		}
 		obj = _t("お客さんが降ろしたバーを引っ張って確認 %d / %d（浮いたバー・橙ランプはもう一度押して施錠）" % [done, _capacity()], "Pull-check the bars guests lowered %d / %d (a raised bar / amber lamp: press again to latch it)" % [done, _capacity()]);
 		State.READY:;
@@ -3227,22 +3229,20 @@ impl Main {
 		} else if up_auto_dispatch || auto_dispatch_timer >= 0.0 {
 		}
 		obj = _t("自動で合図→発車します", "Auto signal, then dispatch");
-		else {
-		}
 		obj = _t("操作盤で合図ボタン → 発車ボタン", "Signal button, then Dispatch, at the panel");
 	}
 	State.RUNNING:;
 	if up_second_train && train2_dwell != "" && _dist_ahead(train_s, train2_s) < _gap_min() + 2.5 {
 	}
 	obj = _t("2編成目の発車待ち（閉塞）", "Waiting for the second train (block)");
-	else if pedal_active {
+	if pedal_active {
 	}
 	obj =(if touch_mode { _t("連打ボタンで巻き上げ！", "Mash the button to haul up!") } else { _t("Space連打で巻き上げ！", "Mash Space to haul up!") });
-	else if up_motor && in_lift {
+	if up_motor && in_lift {
 		obj = _t("モーターで自動巻き上げ中", "Motorised lift climbing");
 	} else if up_motor {
 		obj = _t("走行中（モーター化済み）　[C] 先頭車両視点", "Running (motorised)  [C] front-car view");
-	} else {
+	} if true {
 		obj = _t("走行中　坂に来たら自転車で巻き上げ　[C] 先頭車両視点", "Running - pedal at the slope  [C] front-car view");
 	}
 	State.ALIGHTING: obj = _t("降車が終わるまで待つ", "Wait for alighting to finish");
@@ -3279,8 +3279,6 @@ impl Main {
 			} else if state == State.READY && !signal_done {
 			}
 			prompt = key + _t("発車する（先に合図ボタン）", "Dispatch (Signal button first)");
-		}
-		else {
 		}
 		prompt = key + _t("発車する", "Dispatch") + ((if _panel_button_enabled("dispatch") { "" } else { _t("（今は押せません）", " (not now)") }));
 	}
@@ -3327,7 +3325,7 @@ impl Main {
 			b["occupied"] = true;
 			b["lowered"] = true;
 			b["pivot"].rotation.x = BAR_CLOSED;
-		} else {
+		} if true {
 		}
 		b["pivot"].rotation.x = BAR_OPEN;
 	}
@@ -3452,7 +3450,7 @@ impl Main {
 				if i % 2 == 0 {
 					p["node"].global_position = Vector3::new(cx, PLATFORM_Y, 2.72);
 					_pose_walk(p, 0.9 + float(i) * 0.7);
-				} else {
+				} if true {
 				}
 				p["node"].global_position = Vector3::new(cx - 0.10, PLATFORM_Y, 3.85);
 				_pose_walk(p, 2.4 + float(i) * 0.7);
@@ -3534,8 +3532,6 @@ impl Main {
 				mash_timer = 0.0;
 				_show_message(_t("坂だ！ Space連打でペダルを漕いで巻き上げろ！", "The slope! Mash Space to pedal the train up!"));
 			}
-		}
-		else {
 		}
 		train_v = 0.0;
 		mash_timer = 99.0;
@@ -3634,7 +3630,7 @@ impl Main {
 		g["bag"].visible = i < 6;
 		if i < 4 {
 			_pose_neutral(g);
-		} else {
+		} if true {
 		}
 		_pose_walk(g, 0.8 + float(i));
 	}
@@ -3929,7 +3925,7 @@ impl Main {
 		if i % 2 == 0 {
 			p["node"].global_position = Vector3::new(cx, PLATFORM_Y, 2.72);
 			_pose_walk(p, 0.9 + float(i) * 0.7);
-		} else {
+		} if true {
 		}
 		p["node"].global_position = Vector3::new(cx - 0.10, PLATFORM_Y, 3.85);
 		_pose_walk(p, 2.4 + float(i) * 0.7);
@@ -5996,8 +5992,6 @@ impl Main {
 				_detail_part("box", spos + Vector3::new(0.08, ssc + ssc * 0.36, -0.05), Vector3.ONE * ssc * 0.72, _prop_mat(0), Vector3::new(0, -0.2, 0), true, 100.0);
 			}
 		}
-		else {
-		}
 		feet.append([spos, Vector3::new(0.58, 0.30, 0.58), 0.0, 2]);
 		_detail_part("cyl", spos + Vector3::new(0, 0.42, 0), Vector3::new(0.66, 0.84, 0.66), _prop_mat(1), Vector3.ZERO, true, 100.0);
 		_detail_part("cyl", spos + Vector3::new(0, 0.68, 0), Vector3::new(0.69, 0.06, 0.69), MATS["steel_dark"], Vector3.ZERO, false, 100.0);
@@ -6942,14 +6936,14 @@ impl Main {
 			}
 		}
 	}
-	else if phase == Phase.OPEN && state == State.BAR_CHECK {
+	if phase == Phase.OPEN && state == State.BAR_CHECK {
 		for k in _active_bar_indices(bars) {
 			if bars[k]["lowered"] && !bars[k]["checked"] {
 				_check_bar(k);
 			}
 		}
 	}
-	else if phase == Phase.OPEN && state == State.READY {
+	if phase == Phase.OPEN && state == State.READY {
 		_press_panel_button("signal");
 		_press_panel_button("dispatch");
 	} else if phase == Phase.OPEN && state == State.WAIT_ALIGHT_OPEN {
@@ -7465,7 +7459,7 @@ impl Main {
 			}
 		}
 	}
-	else if phase == Phase.OPEN && state == State.READY {
+	if phase == Phase.OPEN && state == State.READY {
 		_press_panel_button("signal");
 		_press_panel_button("dispatch");
 	}
@@ -7808,7 +7802,7 @@ impl Main {
 		camera.global_position = desired_pos;
 		movie_look = desired_look;
 		movie_snap = false;
-	} else {
+	} if true {
 		let mut a = 1.0 - exp(-speed / 30.0);
 		camera.global_position = camera.global_position.lerp(desired_pos, a);
 		movie_look = movie_look.lerp(desired_look, a);
@@ -7924,7 +7918,7 @@ impl Main {
 	} else if k < 0.70 {
 		ride_cam = false;
 		_movie_cam(Vector3::new(25.0, 12.5, 23.0).lerp(Vector3::new(20.5, 9.5, 16.5), k), tp + Vector3::new(0, 0.8, 0), 1.8);
-	} else {
+	} if true {
 		ride_cam = false;
 		// return leg passes behind the station roof from the east
 		// camera, so cut to a north-west elevated shot for it
@@ -7951,7 +7945,7 @@ impl Main {
 			_movie_next_phase(6);
 		} else if movie_cycle == 1 {
 		_movie_next_phase(7);
-	} else {
+	} if true {
 		print("[movie] done frames=%d sec=%.1f" % [movie_frame, movie_frame / 30.0]);
 		get_tree().quit();
 	}
@@ -8010,4 +8004,5 @@ impl Main {
 		get_tree().quit(1);
 	}
 	}
+}
 }

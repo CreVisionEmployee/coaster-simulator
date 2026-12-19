@@ -224,7 +224,7 @@ impl Main {
 	g["group"] = group_id;
 	if group_priority >= 0 {
 		g["priority"] = group_priority == 1;
-	} else {
+	} if true {
 		let mut prio_rate = (0.12 + minf(0.10, float(q.size()) * 0.004)) * _personality_factor(g, "priority");
 		g["priority"] = priority_enabled && (force_priority_next || rng.randf() < prio_rate);
 		force_priority_next = false;
@@ -235,7 +235,7 @@ impl Main {
 		g["queue_d"] =(if at_slot { maxf(0.0, _path_total(_fastpass_path(slot)) - 3.0) } else { 0.0 });
 	} else if at_slot {
 		g["queue_d"] = _queue_slot_d(q.size());
-	} else {
+	} if true {
 		g["queue_d"] = 0.0;
 	}
 	_pose_neutral(g);
@@ -254,7 +254,7 @@ impl Main {
 			insert_at += 1;
 		}
 		q.insert(insert_at, g);
-	} else {
+	} if true {
 		q.append(g);
 	}
 	spawned_visitors += 1;
@@ -623,9 +623,9 @@ impl Main {
 		let mut ci = car_idx;
 		let mut members_copy = guide_members.duplicate();
 		let mut slot_copy = guide_slot;
-		_make_button(guide_box, label,|| { return _guide_group_to_car(members_copy, slot_copy, ci); }, !fits, (if touch_mode { 46 } else { 40 }), 17);
+		_make_button(guide_box, label,|| { _guide_group_to_car(members_copy, slot_copy, ci); }, !fits, (if touch_mode { 46 } else { 40 }), 17);
 	}
-	_make_button(guide_box, _t("やめる（案内モード終了）", "Cancel (exit guide mode)"),|| { return _close_guide_panel(); }, false, 40, 15);
+	_make_button(guide_box, _t("やめる（案内モード終了）", "Cancel (exit guide mode)"),|| { _close_guide_panel(); }, false, 40, 15);
 	}
 	#[func]
 	pub fn _take_staged(&mut self, slot: i64) -> Variant {
@@ -702,7 +702,7 @@ impl Main {
 		g["queue_offset"] = side_off;
 		if g["priority"] {
 			target = maxf(0.0, path_total - 3.0 - float(row_info.get("row", 0)) * 1.05);
-		} else {
+		} if true {
 		}
 		target = _queue_slot_d(int(row_info.get("row", 0)));
 		// merge rule: while priority guests are waiting, normal
@@ -790,8 +790,6 @@ impl Main {
 			if _circulation_allowed() && c_lv[other] > 0 && wants_transfer && int(members[0].get("roam_count", 0)) < 1 && _queue_of(other).size() + 4 <= q.size() {
 			}
 			_transfer_group(members, slot);
-			else {
-			}
 			day_gave_up += members.size();
 			_add_rep(-1.0, slot);
 			for g4 in members {
@@ -941,7 +939,7 @@ impl Main {
 				if is_type(&m, "ShaderMaterial") {
 					(m).set_shader_parameter( "tint", CAR_COLORS[c_color[slot]]);
 					m.set_meta("base_tint", CAR_COLORS[c_color[slot]]);
-				} else {
+				} if true {
 				}
 				(m).albedo_color = CAR_COLORS[c_color[slot]];
 			}
@@ -1316,7 +1314,7 @@ impl Main {
 	c_cost[slot] = _prefab_price(lv);
 	if slot == 0 {
 		custom_active = false;
-	} else {
+	} if true {
 		custom2_active = false;
 	}
 	c_gimmicks[slot] = [];
@@ -1330,7 +1328,7 @@ impl Main {
 		train_v = 0.0;
 		_reset_train2();
 		_update_train_transform();
-	} else {
+	} if true {
 		_build_c2();
 		_reset_c2();
 	}
@@ -1770,7 +1768,7 @@ impl Main {
 		}
 	}
 	name_signs = kept;
-	dynamic_signs = dynamic_signs.filter((|e: Variant| { return str(e.get("group", "")) != "c2"; });
+	dynamic_signs = dynamic_signs.filter((|e: Variant| { return str(e.get("group", "")) != "c2"; }));
 	c2_gate_pivots = [];
 	c2_post_base_spots = [];
 	wait2_sign_root = Variant::nil();
@@ -2060,7 +2058,7 @@ impl Main {
 					c2_riders = [];
 					if phase == Phase.OPEN && !queue2.is_empty() {
 						_c2_start_board();
-					} else {
+					} if true {
 					}
 					c2_dwell = "wait";
 					c2_timer = 0.0;
@@ -2118,6 +2116,7 @@ impl Main {
 				_c2_start_board();
 			}
 		}
+		}
 		return;
 	}
 	// running (automatic: motor lift, gravity return, stop at its station)
@@ -2129,7 +2128,7 @@ impl Main {
 		target_v = 2.6;
 	} else if travelled2 < lift_a {
 		target_v = 3.2;
-	} else {
+	} if true {
 		let mut h = _sample_c(curve2, track2_length, c2_s).y;
 		target_v = sqrt(maxf(9.0, 2.0 * 9.8 * 0.55 * (_lift_top_y(1) + 0.2 - h) + 9.0)) * _speed_factor();
 	}
@@ -2146,7 +2145,7 @@ impl Main {
 		_place_c2_train();
 		if !c2_riders.is_empty() {
 			_c2_start_alight();
-		} else {
+		} if true {
 		}
 		if phase == Phase.PREOPEN && !c2_test_done {
 			c2_test_done = true;
@@ -2154,7 +2153,7 @@ impl Main {
 		}
 		if phase == Phase.OPEN && !queue2.is_empty() {
 			_c2_start_board();
-		} else {
+		} if true {
 		}
 		c2_dwell = "wait";
 		c2_timer = 0.0;
@@ -2167,6 +2166,7 @@ impl Main {
 	c2_s = fmod(c2_s + c2_v * delta, track2_length);
 	_place_c2_train();
 	}
+	}
 	#[func]
 	pub fn _editor_pts(&mut self) -> Variant {
 	return (if editor_slot == 1 { custom2_pts } else { custom_pts });
@@ -2176,7 +2176,7 @@ impl Main {
 	pub fn _editor_set_pts(&mut self, pts: Variant) -> () {
 	if editor_slot == 1 {
 		custom2_pts = pts;
-	} else {
+	} if true {
 		custom_pts = pts;
 	}
 	}
@@ -2305,7 +2305,7 @@ impl Main {
 			_build_c2();
 			_reset_c2();
 			_show_message(_t("2台目を%sしました（%s%d コイン）。次の日から営業できます" % [(if was_new { "自作コースで建設" } else { "自作コースに改修" }), (if charge >= 0 { "-" } else { "+" }),  absi(charge)],  "Coaster 2 custom course applied; it runs from tomorrow"));
-		} else {
+		} if true {
 		}
 		custom_active = true;
 		editor_active = false;
@@ -2320,7 +2320,7 @@ impl Main {
 	}
 	_play_sfx("purchase", -3.0);
 	_save_game();
-	else {
+	if true {
 		editor_active = false;
 		build_mode = false;
 		_editor_set_pts(editor_backup_pts);
@@ -2331,7 +2331,7 @@ impl Main {
 			custom2_active = editor_backup_active;
 			_build_c2();
 			_reset_c2();
-		} else {
+		} if true {
 		}
 		custom_active = editor_backup_active;
 		_build_track_curve();
@@ -2359,7 +2359,7 @@ impl Main {
 		_build_c2();
 		custom2_active = was2;
 		_reset_c2();
-	} else {
+	} if true {
 		let mut was_active = custom_active;
 		custom_active = true;
 		_build_track_curve();
@@ -2498,7 +2498,6 @@ impl Main {
 	pub fn _editor_preset(&mut self, kind: GString) -> () {
 	let mut base = _prefab_pts(3).slice(7);
 	match kind {
-			}
 		"hill" => {
 			base[3].y = 11.0;
 			base[6].y = 6.5;
@@ -2536,7 +2535,7 @@ impl Main {
 		// get clamped into a kink; bend the heading back toward centre
 		let mut to_centre = (Vector2::new(0, -14) - Vector2::new(pos.x, pos.z)).normalized();
 		let mut predicted = Vector2::new(pos.x, pos.z) + dir * 10.0;
-		if part !in ["curve_l", "curve_r", "bank"] && (predicted.x > 23.5 || predicted.x < -23.5 || predicted.y < -30.0 || predicted.y > -4.5) {
+		if !(["curve_l", "curve_r", "bank"].contains(&part)) && (predicted.x > 23.5 || predicted.x < -23.5 || predicted.y < -30.0 || predicted.y > -4.5) {
 		}
 		dir = dir.lerp(to_centre, 0.75).normalized();
 		match part {
@@ -2632,7 +2631,7 @@ impl Main {
 			editor_parts = ["up", "up", "curve_l", "drop", "hill", "curve_l", "straight"];
 		}
 		_editor_apply_parts();
-	} else {
+	} if true {
 		_editor_invalidate_test();
 		_editor_rebuild_preview();
 		_refresh_overlay();
@@ -2763,11 +2762,11 @@ impl Main {
 		target_v = 3.2;
 	} else if editor_test_travelled < lf_b {
 		target_v = 2.6;
-	} else {
+	} if true {
 		target_v = sqrt(maxf(0.0, 2.0 * 9.8 * 0.55 * (top_y + 0.2 - h) + 9.0));
 		if remaining < 16.0 {
 			target_v = minf(target_v, maxf(0.9, remaining * 0.30));
-		} else {
+		} if true {
 		}
 		target_v = _span_speed_adjust(slot, editor_test_s, target_v);
 	}
@@ -2804,7 +2803,7 @@ impl Main {
 	if slot == 0 {
 		train_s = editor_test_s;
 		_update_train_transform();
-	} else {
+	} if true {
 		c2_s = editor_test_s;
 		_place_c2_train();
 	}
@@ -2845,4 +2844,3 @@ impl Main {
 	_play_sfx((if ok { "purchase" } else { "denied" }),  -8.0);
 	_refresh_overlay();
 	}
-}

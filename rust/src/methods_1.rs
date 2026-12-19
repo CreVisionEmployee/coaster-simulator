@@ -211,13 +211,14 @@ impl Main {
 		my = r.randi_range(218, 249);
 	} else if edge == 2 {
 		mx = r.randi_range(0, 40);
-	} else {
+	} if true {
 		mx = r.randi_range(468, 505);
 	}
 	let mut g = r.randf_range(0.22, 0.36);
 	img.fill_rect(Rect2i::new(mx, my, r.randi_range(2, 6), r.randi_range(2, 5)), Color::new(g * 0.62, g, g * 0.45));
 	return ImageTexture.create_from_image(img);
 		Variant::nil()
+	}
 	}
 	#[func]
 	pub fn _carved_text_width(&mut self, text: GString, height: f64) -> Variant {
@@ -1327,7 +1328,7 @@ impl Main {
 		let mut wm = _wood_box_mesh(size, pos);
 		wm.surface_set_material(0, material);
 		mi.mesh = wm;
-	} else {
+	} if true {
 		let mut bm = BoxMesh::new_alloc();
 		bm.size = size;
 		bm.material = material;
@@ -1576,18 +1577,16 @@ impl Main {
 					colors[i] = colors[i] * albedo;
 				}
 			}
-			else {
-			}
 			for i in start..start + count {
 				colors[i] = albedo;
 			}
 		}
 		arrays[Mesh.ARRAY_COLOR] = colors;
-		let mut final = ArrayMesh::new_alloc();
-		final.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
-		final.surface_set_material(0, g["mat"]);
+		let mut final_ = ArrayMesh::new_alloc();
+		final_.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
+		final_.surface_set_material(0, g["mat"]);
 		let mut merged = MeshInstance3D::new_alloc();
-		merged.mesh = final;
+		merged.mesh = final_;
 		merged.cast_shadow = g["cast"].ShadowCastingSetting;
 		merged.set_meta("merged_vc", true);
 		root.add_child(merged);
@@ -1830,7 +1829,7 @@ impl Main {
 		bm.size = sl_size;
 		bm.material = MATS["steel_dark"];
 		sl_mesh = bm;
-	} else {
+	} if true {
 		let mut am = _wood_box_mesh(sl_size, Vector3::new(0.31, 0.17, 0.53));
 		am.surface_set_material(0, MATS["sleeper"]);
 		sl_mesh = am;
@@ -2328,7 +2327,7 @@ impl Main {
 				cols.append(Color::new(shade, shade, shade));
 				norms.append(Vector3.UP);
 				norms.append(Vector3.UP);
-			} else {
+			} if true {
 			}
 			verts.append(c);
 			uvs.append(Vector2::new(0.5, vf));
@@ -2398,7 +2397,7 @@ impl Main {
 			let mut b = Vector3::new(sx, p1.y, p1.x);
 			if sx < 0.0 {
 				quad.call(c0, b, a, a);
-			} else {
+			} if true {
 			}
 			quad.call(c0, a, b, b);
 		}
@@ -2434,7 +2433,7 @@ impl Main {
 			norms.append(Vector3.UP);
 			uvs.append(Vector2::new(0.5, vf));
 			cols.append(Color.WHITE);
-		} else {
+		} if true {
 		}
 		for sx in [-1.0, 0.0, 1.0] {
 			let mut lift = (if sx != 0.0 { 0.05 } else { 0.0 });
@@ -2788,7 +2787,7 @@ impl Main {
 		let mut pick = (if is_tree { trees[r.randi_range(0, trees.size() - 1)] } else { small[r.randi_range(0, small.size() - 1)] });
 		if is_tree {
 			_oss_tree(pos, r.randf_range(0.7, 1.15), r);
-		} else {
+		} if true {
 		}
 		let mut kscl = r.randf_range(1.4, 2.6);
 		let mut krot = r.randf() * std::f64::consts::TAU;
@@ -2811,7 +2810,7 @@ impl Main {
 			bhalf = Vector2::new(0.187, 0.168);
 		}
 		_add_bush_base(pos, Vector3::new( bhalf.x * kscl * 1.15 + 0.26, 0.28, bhalf.y * kscl * 1.15 + 0.26), krot);
-	} else if pick.contains("mushroom") {
+	} if pick.contains("mushroom") {
 		_kenney_mushroom_apply(kinst);
 	} else if pick.contains("rock") {
 		_kenney_rock_apply(kinst);
@@ -2831,7 +2830,7 @@ impl Main {
 		half = Vector2::new(0.601, 0.674);
 	}
 	_add_rock_base(pos, Vector3::new( half.x * kscl * 1.15 + 0.30, 0.28, half.y * kscl * 1.15 + 0.30), krot);
-	else if pick.contains("stump") || pick.ends_with("/log") {
+	if pick.contains("stump") || pick.ends_with("/log") {
 		_kenney_deadwood_apply(kinst, (if pick.ends_with("/log") { 1 } else { 0 }));
 		if kinst != Variant::nil() {
 			// batch 84: mode-6 foot ring sized from the
@@ -2867,6 +2866,8 @@ impl Main {
 	}
 	print("[kenney] nature placed=", placed, " density=", density);
 	}
+	}
+	}
 	#[func]
 	pub fn _building(&mut self, pos: Vector3, w: f64, h: f64, d: f64) -> () {
 	let mut keys = ["facade1", "facade2", "facade3", "brick"];
@@ -2878,7 +2879,7 @@ impl Main {
 		let mut sm = base.duplicate();
 		if base == MATS["brick"] {
 			sm.uv1_scale = Vector3::new(maxf(1.0, w / 3.5), maxf(1.0, h / 3.5), 1);
-		} else {
+		} if true {
 		}
 		sm.uv1_scale = Vector3::new(maxf(1.0, w / 17.0), maxf(1.0, h / 17.0), 1);
 	}
@@ -3058,6 +3059,7 @@ impl Main {
 		_override_tree_foliage(c);
 	}
 	}
+	}
 	#[func]
 	pub fn _tree(&mut self, pos: Vector3, scale_v: f64) -> () {
 	_oss_tree(pos, scale_v * 0.85, rng);
@@ -3098,7 +3100,7 @@ impl Main {
 			}
 			if rng.randf() < 0.45 {
 				_palm(Vector3::new(tx, 0, tz), rng.randf_range(0.8, 1.15));
-			} else {
+			} if true {
 			}
 			_tree(Vector3::new(tx, 0, tz), rng.randf_range(0.6, 0.95));
 		}
@@ -3106,7 +3108,7 @@ impl Main {
 		continue;
 		if rng.randf() < 0.30 {
 			_palm(Vector3::new(tx, 0, tz), rng.randf_range(0.9, 1.35));
-		} else {
+		} if true {
 		}
 		_tree(Vector3::new(tx, 0, tz), rng.randf_range(0.9, 1.55));
 	}
@@ -3318,7 +3320,7 @@ impl Main {
 		let mut hv = absi(int((pos.x + off.x) * 37.0 + (pos.z + off.z) * 91.0 + float(i) * 17.0));
 		if r.randf() < 0.35 {
 			_detail_part("cyl", pos + off + Vector3::new(0, h + 1.05, 0), Vector3::new(1.5, 1.5, 1.5), tank_mats[hv % tank_mats.size()], Vector3.ZERO, true, 190.0);
-		} else {
+		} if true {
 		}
 		_detail_part("box", pos + off + Vector3::new(0, h + 0.95, 0), Vector3::new(r.randf_range(1.2, 2.6), r.randf_range(0.8, 1.7), r.randf_range(1.2, 2.4)), box_mats[hv % box_mats.size()], Vector3::new(0, rot_y, 0), true, 190.0);
 	}
@@ -3415,7 +3417,7 @@ impl Main {
 			sm.set_meta("base_tint", MATS[patch_key].get_meta("base_tint"));
 			_grass_patch_mats.append(sm);
 			patch_mats.append(sm);
-		} else {
+		} if true {
 		}
 		let mut pm = (MATS[patch_key]).duplicate();
 		pm.albedo_color.a = 0.42;
@@ -3453,7 +3455,7 @@ impl Main {
 		}
 		pos = Vector3::new(r.randf_range(-84, 94), 0, r.randf_range(-66, 42));
 		sc = r.randf_range(0.9, 1.65);
-	} else {
+	} if true {
 		// backdrop ring
 		let mut side = r.randi_range(0, 3);
 		if side == 0 {
@@ -3462,7 +3464,7 @@ impl Main {
 		pos = Vector3::new(r.randf_range(-110, 115), 0, r.randf_range(44, 68));
 	} else if side == 2 {
 		pos = Vector3::new(r.randf_range(-112, -86), 0, r.randf_range(-70, 46));
-	} else {
+	} if true {
 		pos = Vector3::new(r.randf_range(96, 120), 0, r.randf_range(-70, 46));
 	}
 	sc = r.randf_range(1.25, 2.05);
@@ -3471,7 +3473,7 @@ impl Main {
 	}
 	if r.randf() < 0.26 {
 		_detail_palm(r, pos, sc);
-	} else {
+	} if true {
 		_detail_tree(r, pos, sc);
 	}
 	placed += 1;
@@ -3489,7 +3491,7 @@ impl Main {
 		}
 		if r.randf() < 0.68 {
 			_detail_bush(r, pos, r.randf_range(0.75, 1.45));
-		} else {
+		} if true {
 		}
 		_detail_rock(r, pos, r.randf_range(0.32, 0.95));
 	}
@@ -3567,8 +3569,6 @@ impl Main {
 				_detail_part("box", pos + Vector3::new(0.08, sc + sc * 0.36, -0.05), Vector3.ONE * sc * 0.72, _prop_mat(0), Vector3::new(0, r.randf() * std::f64::consts::TAU, 0), true, 100.0);
 			}
 		}
-		else {
-		}
 		// batch 80: compacted dirt ring (mode 2) under the
 		// barrel, like the lantern-post feet (73)
 		prop_base_spots.append([pos, Vector3::new(0.58, 0.30, 0.58), 0.0, 2]);
@@ -3590,6 +3590,7 @@ impl Main {
 		_detail_building(r, Vector3::new(r.randf_range(104, 120), 0, -58.0 + i * 17.0), r.randf_range(10, 15), r.randf_range(9, 22), r.randf_range(10, 14), -0.05);
 	}
 	print("[render] PC detail layer built density=", density);
+	}
 	}
 	#[func]
 	pub fn _fence_segment(&mut self, x1: f64, x2: f64, z: f64, parent: Gd<Node>) -> () {
@@ -3786,7 +3787,7 @@ impl Main {
 		spherem(self, pos + Vector3::new(0.1, 0.5 + h, 0), 0.34, MATS["moss"], Vector3::new(1.1, 0.5, 1.1));
 		let mut fallen = cylm(self, pos + Vector3::new(1.15, 0.42, 0.5), 0.40, 0.44, 1.7, MATS["stone"], Vector3::new(std::f64::consts::PI / 2, 0, 0.5), 16);
 		fallen.rotation.y = 0.6;
-	} else {
+	} if true {
 		boxm(self, pos + Vector3::new(0, 0.62 + h, 0), Vector3::new(1.05, 0.36, 1.05), MATS["stone_dark"]);
 	}
 	}
