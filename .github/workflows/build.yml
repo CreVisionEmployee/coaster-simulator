@@ -1,5 +1,7 @@
 name: Build Mochi Coaster Operator (Godot 4.8 + Rust GDExtension)
 # Rust版: 元ワークフローを維持し、Godot export前にRust GDExtensionをビルドして配置する。
+# 注意: godot-rust(gdext)は64bit専用（32bit/wasm32ではgodot-coreのVariantサイズ静的アサーションで失敗）。
+# そのため windows-x86 / linux-x86 / linux-arm32 / web / Android i686・armv7 は対象外。Android x86_64は保持。
 # ルートに置いてあるので、有効化するには .github/workflows/ へ移動すること。
 
 on:
@@ -20,13 +22,9 @@ on:
         options:
           - all
           - windows-x64
-          - windows-x86
           - windows-arm64
           - linux-x64
-          - linux-x86
           - linux-arm64
-          - linux-arm32
-          - web
           - android
       release_tag:
         description: "プレリリースのタグ（例: beta2）。空ならリリースを作らない通常ビルド"
@@ -53,7 +51,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        target: ${{ fromJSON(((github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/beta') || contains(github.event.head_commit.message, '[rea:'))) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || inputs.target == 'all' || inputs.target == '') && '["windows-x64","linux-x64","web","windows-x86","windows-arm64","linux-x86","linux-arm64","linux-arm32"]' || format('["{0}"]', inputs.target)) }}
+        target: ${{ fromJSON(((github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/beta') || contains(github.event.head_commit.message, '[rea:'))) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || inputs.target == 'all' || inputs.target == '') && '["windows-x64","linux-x64","windows-arm64","linux-arm64"]' || format('["{0}"]', inputs.target)) }}
     name: Export ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
@@ -183,7 +181,7 @@ jobs:
           key: godot-import-${{ runner.os }}-${{ env.GODOT_VERSION }}-${{ hashFiles('**/*.import', '**/*.otf', '**/*.ttf', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.svg', '**/*.glb', '**/*.gltf', '**/*.wav', '**/*.ogg', '**/*.mp3', 'project.godot') }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,x86_64-linux-android,i686-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
@@ -203,14 +201,12 @@ jobs:
             test -d "$ANDROID_NDK_HOME"
           fi
           cargo install cargo-ndk --locked
-          # arm64 / x86_64 / x86(i686) / arm32(armv7) を保持（エミュレータ検証用にx86系を外さない）
+          # arm64 / x86_64 を保持（エミュレータ検証用x86_64は外さない。i686/armv7はgdextが64bit専用のため不可）
           (cd rust && cargo ndk \
             -t aarch64-linux-android \
             -t x86_64-linux-android \
-            -t i686-linux-android \
-            -t armv7-linux-androideabi \
             build --release)
-          for d in aarch64-linux-android x86_64-linux-android i686-linux-android armv7-linux-androideabi; do
+          for d in aarch64-linux-android x86_64-linux-android; do
             test -s "rust/target/$d/release/libcoaster_rust.so"
           done
       - name: Configure SDK
@@ -273,14 +269,10 @@ jobs:
           mkdir -p release-assets
           find artifacts -type f | sort
           cp "artifacts/mochi-coaster-windows-x64/MochiCoasterOperator.exe" "release-assets/MochiCoasterOperator-x86_64-windows-msvc.exe"
-          cp "artifacts/mochi-coaster-windows-x86/MochiCoasterOperator.exe" "release-assets/MochiCoasterOperator-x86_32-windows-msvc.exe"
           cp "artifacts/mochi-coaster-windows-arm64/MochiCoasterOperator.exe" "release-assets/MochiCoasterOperator-aarch64-windows-msvc.exe"
           cp "artifacts/mochi-coaster-linux-x64/MochiCoasterOperator.x86_64" "release-assets/MochiCoasterOperator-x86_64-linux-gnu"
-          cp "artifacts/mochi-coaster-linux-x86/MochiCoasterOperator.x86_32" "release-assets/MochiCoasterOperator-x86_32-linux-gnu"
           cp "artifacts/mochi-coaster-linux-arm64/MochiCoasterOperator.arm64" "release-assets/MochiCoasterOperator-aarch64-linux-gnu"
-          cp "artifacts/mochi-coaster-linux-arm32/MochiCoasterOperator.arm32" "release-assets/MochiCoasterOperator-armv7a-linux-gnueabihf"
           cp "artifacts/mochi-coaster-operator-android/MochiCoasterOperator.apk" "release-assets/MochiCoasterOperator-universal-linux-android.apk"
-          (cd artifacts/mochi-coaster-web && zip -q -r "$GITHUB_WORKSPACE/release-assets/MochiCoasterOperator-web.zip" .)
           ls -lh release-assets
 
       - name: Create or Update Release
@@ -330,13 +322,10 @@ jobs:
           | | Linux | Windows | Android | Mac | iPhone |
           |---|---|---|---|---|---|
           | aarch64 | [○](${BASE_URL}/MochiCoasterOperator-aarch64-linux-gnu) | [○](${BASE_URL}/MochiCoasterOperator-aarch64-windows-msvc.exe) | [○](${BASE_URL}/MochiCoasterOperator-universal-linux-android.apk) | - | - |
-          | arm32 | [○](${BASE_URL}/MochiCoasterOperator-armv7a-linux-gnueabihf) | - | [○](${BASE_URL}/MochiCoasterOperator-universal-linux-android.apk) | - | - |
           | x86_64 | [○](${BASE_URL}/MochiCoasterOperator-x86_64-linux-gnu) | [○](${BASE_URL}/MochiCoasterOperator-x86_64-windows-msvc.exe) | [○](${BASE_URL}/MochiCoasterOperator-universal-linux-android.apk) | - | - |
-          | x86_32 | [○](${BASE_URL}/MochiCoasterOperator-x86_32-linux-gnu) | [○](${BASE_URL}/MochiCoasterOperator-x86_32-windows-msvc.exe) | [○](${BASE_URL}/MochiCoasterOperator-universal-linux-android.apk) | - | - |
 
           ※ ○をクリックするとダウンロードできます。
 
-          [Web版 ZIP](${BASE_URL}/MochiCoasterOperator-web.zip)
           EOF
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
