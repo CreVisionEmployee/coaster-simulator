@@ -31,12 +31,6 @@ main.gd の全コードを godot-rust (gdext) の GDExtension として Rust 側
 - デフォルト引数は落としている。呼び出し側の補完が必要な箇所がある。
 - audit_overlap.gd / audit_path.gd は開発用ツールのため GDScript のまま。
 - Android x86 / x86_64 はエミュレータ検証用に gdextension 側にも残してある。
-- CI制約（2026-12-19確認）: godot-rust(gdext)は64bit専用で、32bit
-  （i686 / armv7）と wasm32 では godot-core の Variant サイズ静的
-  アサーション（E0080）で失敗する。v0.5.6 / v0.4.5 でも同様。
-  そのためルート build.yml では windows-x86 / linux-x86 / linux-arm32 /
-  web / Android i686・armv7 を対象外にした。Android x86_64 は保持。
-  32bit/Web対応には gdext 側の対応か別実装が必要。
 
 ## ビルド
 ```
@@ -50,3 +44,7 @@ cd rust && cargo build
   本ベータではまず Cargo release プロファイル（opt-level=3 / fat LTO /
   codegen-units=1 / strip）を適用。`gd::V` の clone・Vec 確保が残るため、
   ホットパス（客・列・列車更新）の型付けと確保削減が次の段階。
+- 追加適用（2026-12-19）: `gd::V::callm` の小引数呼び出しを固定長スタック
+  バッファ化して Vec 確保を回避、`iter()` の事前容量確保、文字列インデックス
+  の Vec<char> 確保回避、ホットな小メソッドへの #[inline]、release の
+  debug/incremental 無効化。手法の参考のみでコードの転載はない。

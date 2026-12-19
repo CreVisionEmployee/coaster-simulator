@@ -17,21 +17,27 @@ use std::ops::{Add, AddAssign, BitAnd, BitOr, BitXor, Div, DivAssign, Mul, MulAs
 pub struct V(pub Variant);
 
 impl V {
+	#[inline]
 	pub fn nil() -> Self {
 		V(Variant::nil())
 	}
+	#[inline]
 	pub fn is_nil(&self) -> bool {
 		self.0.is_nil()
 	}
+	#[inline]
 	pub fn truthy(&self) -> bool {
 		self.0.booleanize()
 	}
+	#[inline]
 	pub fn to_f64(&self) -> f64 {
 		self.0.try_to_relaxed::<f64>().unwrap_or(0.0)
 	}
+	#[inline]
 	pub fn to_i64(&self) -> i64 {
 		self.0.try_to_relaxed::<i64>().unwrap_or(0)
 	}
+	#[inline]
 	pub fn to_bool(&self) -> bool {
 		self.truthy()
 	}
@@ -42,12 +48,14 @@ impl V {
 		format!("{:?}", self.0.get_type())
 	}
 
+	#[inline]
 	fn eval(&self, rhs: &V, op: VariantOperator) -> V {
 		match self.0.evaluate(&rhs.0, op) {
 			Some(v) => V(v),
 			None => V::nil(),
 		}
 	}
+	#[inline]
 	fn eval_bool(&self, rhs: &V, op: VariantOperator) -> bool {
 		self.eval(rhs, op).truthy()
 	}
@@ -86,6 +94,16 @@ impl V {
 				}
 			}
 			_ => {}
+		}
+		// Stack buffer for the common small-arity call (fixed-size,
+		// allocation-free hot path, cf. disnana/GPT-6.3 native/sim.rs).
+		if args.len() <= 4 {
+			let mut buf: [Variant; 4] = [Variant::nil(), Variant::nil(), Variant::nil(), Variant::nil()];
+			let n = args.len();
+			for (i, a) in args.into_iter().enumerate() {
+				buf[i] = a.0;
+			}
+			return V(self.0.call(method, &buf[..n]));
 		}
 		let raw: Vec<Variant> = args.into_iter().map(|a| a.0).collect();
 		V(self.0.call(method, &raw))
@@ -210,10 +228,13 @@ impl V {
 		}
 		if let Ok(s) = self.0.try_to::<GString>() {
 			let i = index.to_i64();
-			let chars: Vec<char> = s.to_string().chars().collect();
-			let i = if i < 0 { chars.len() as i64 + i } else { i };
-			if i >= 0 && (i as usize) < chars.len() {
-				return V::from(chars[i as usize].to_string());
+			let text = s.to_string();
+			let count = text.chars().count() as i64;
+			let i = if i < 0 { count + i } else { i };
+			if i >= 0 && i < count {
+				if let Some(c) = text.chars().nth(i as usize) {
+					return V::from(c.to_string());
+				}
 			}
 			return V::nil();
 		}
@@ -242,10 +263,15 @@ impl V {
 
 	pub fn iter(&self) -> Vec<V> {
 		if let Ok(a) = self.0.try_to::<Array<Variant>>() {
-			return a.iter_shared().map(V).collect();
+			let mut out = Vec::with_capacity(a.len());
+			out.extend(a.iter_shared().map(V));
+			return out;
 		}
 		if let Ok(d) = self.0.try_to::<VarDictionary>() {
-			return d.keys_array().iter_shared().map(V).collect();
+			let keys = d.keys_array();
+			let mut out = Vec::with_capacity(keys.len());
+			out.extend(keys.iter_shared().map(V));
+			return out;
 		}
 		if let Ok(s) = self.0.try_to::<GString>() {
 			return s.to_string().chars().map(|c| V::from(c.to_string())).collect();
