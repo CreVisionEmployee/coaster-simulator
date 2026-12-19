@@ -8,3 +8,12 @@ crate-type = ["cdylib"]
 
 [dependencies]
 godot = { git = "https://github.com/godot-rust/gdext", branch = "master" }
+
+# Release tuning (inspired by fixed-size, allocation-free simulation cores
+# such as disnana/GPT-6.3 native/sim.rs: keep the hot path lean and let the
+# optimizer inline across the whole crate).
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

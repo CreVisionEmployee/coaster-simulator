@@ -20,9 +20,9 @@ main.gd の全コードを godot-rust (gdext) の GDExtension として Rust 側
     型付け・API 適合は未検証）
 
 ## 未変換・未検証事項
-- コンパイル未検証（開発環境に cargo / rustc / Godot が無い）。
-  型は多くが Variant になっており、Godot API 呼び出し・Dictionary/Array 操作等は
-  手作業での型付けと書き換えが必要。そのままではビルドは通らない見込み。
+- `cargo check` 通過済み（2026-12-19、エラー0 / 警告多数）。型は `gd::V`
+  （Variant ラッパー、rust/src/gd.rs）中心で、GDScript の動的セマンティクスを
+  保ったまま型検査を通す形。実行時挙動・CI・実機は未検証。
 - 複数行文字列（シェーダーソース）5 箇所は v1 変換時に本文が失われており、
   空の raw string プレースホルダになっている。再生成時は変換器 v2 が
   複数行文字列を保持する。
@@ -37,3 +37,10 @@ main.gd の全コードを godot-rust (gdext) の GDExtension として Rust 側
 cd rust && cargo build
 ```
 生成されたライブラリを `coaster_rust.gdextension` のパスに合わせて配置する。
+
+## 軽量化メモ
+- disnana/GPT-6.3（starfall-rework）native/sim.rs の手法を参考にした:
+  固定長配列・ヒープ確保なし・Copy な値型・f32 中心のシミュレーション核。
+  本ベータではまず Cargo release プロファイル（opt-level=3 / fat LTO /
+  codegen-units=1 / strip）を適用。`gd::V` の clone・Vec 確保が残るため、
+  ホットパス（客・列・列車更新）の型付けと確保削減が次の段階。

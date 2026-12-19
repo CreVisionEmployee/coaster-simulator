@@ -1,0 +1,887 @@
+//! Dynamic GDScript-value layer.
+//!
+//! The generated code was mechanically converted from GDScript, where every
+//! value is dynamically typed. `V` wraps a Godot `Variant` and provides the
+//! operations GDScript allows on any value (arithmetic via
+//! `Variant::evaluate`, method calls via `Variant::call`, property/index
+//! access, truthiness), so converted code keeps its original semantics
+//! while satisfying the Rust type checker. Typed hot paths can be carved
+//! out of this layer incrementally.
+
+use godot::builtin::VariantOperator;
+use godot::classes::{ClassDb, Object};
+use godot::prelude::*;
+use std::ops::{Add, AddAssign, BitAnd, BitOr, BitXor, Div, DivAssign, Mul, MulAssign, Neg, Not, Rem, RemAssign, Sub, SubAssign};
+
+#[derive(Clone, Debug)]
+pub struct V(pub Variant);
+
+impl V {
+	pub fn nil() -> Self {
+		V(Variant::nil())
+	}
+	pub fn is_nil(&self) -> bool {
+		self.0.is_nil()
+	}
+	pub fn truthy(&self) -> bool {
+		self.0.booleanize()
+	}
+	pub fn to_f64(&self) -> f64 {
+		self.0.try_to_relaxed::<f64>().unwrap_or(0.0)
+	}
+	pub fn to_i64(&self) -> i64 {
+		self.0.try_to_relaxed::<i64>().unwrap_or(0)
+	}
+	pub fn to_bool(&self) -> bool {
+		self.truthy()
+	}
+	pub fn to_gstring(&self) -> GString {
+		self.0.stringify()
+	}
+	pub fn type_name(&self) -> String {
+		format!("{:?}", self.0.get_type())
+	}
+
+	fn eval(&self, rhs: &V, op: VariantOperator) -> V {
+		match self.0.evaluate(&rhs.0, op) {
+			Some(v) => V(v),
+			None => V::nil(),
+		}
+	}
+	fn eval_bool(&self, rhs: &V, op: VariantOperator) -> bool {
+		self.eval(rhs, op).truthy()
+	}
+
+	/// GDScript method call on any value: `x.foo(a, b)`.
+	pub fn callm(&self, method: &str, args: Vec<V>) -> V {
+		// VarDictionary/Array/String/Object all dispatch through Variant::call.
+		// A few GDScript builtins differ in name or are missing there.
+		match method {
+			"size" | "length" => {
+				if let Ok(a) = self.0.try_to::<Array<Variant>>() {
+					return V::from(a.len() as i64);
+				}
+				if let Ok(d) = self.0.try_to::<VarDictionary>() {
+					return V::from(d.len() as i64);
+				}
+				if let Ok(s) = self.0.try_to::<GString>() {
+					return V::from(s.len() as i64);
+				}
+			}
+			"is_empty" => {
+				return V::from(self.callm("size", vec![]).to_i64() == 0);
+			}
+			"has" if args.len() == 1 => {
+				if let Ok(d) = self.0.try_to::<VarDictionary>() {
+					return V::from(d.contains_key(&args[0].0));
+				}
+			}
+			"get" if args.len() == 2 => {
+				// VarDictionary.get(key, default)
+				if let Ok(d) = self.0.try_to::<VarDictionary>() {
+					return match d.get(&args[0].0) {
+						Some(v) => V(v),
+						None => args[1].clone(),
+					};
+				}
+			}
+			_ => {}
+		}
+		let raw: Vec<Variant> = args.into_iter().map(|a| a.0).collect();
+		V(self.0.call(method, &raw))
+	}
+
+	/// GDScript property read: `x.foo`.
+	pub fn prop(&self, name: &str) -> V {
+		// Builtin value types first (Vector3.x, Color.r, ...).
+		match name {
+			"x" | "y" | "z" | "w" => {
+				if let Ok(v) = self.0.try_to::<Vector3>() {
+					return V::from(match name { "x" => v.x, "y" => v.y, _ => v.z } as f64);
+				}
+				if let Ok(v) = self.0.try_to::<Vector2>() {
+					return V::from(match name { "x" => v.x, _ => v.y } as f64);
+				}
+				if let Ok(v) = self.0.try_to::<Vector4>() {
+					return V::from(match name { "x" => v.x, "y" => v.y, "z" => v.z, _ => v.w } as f64);
+				}
+				if let Ok(v) = self.0.try_to::<Basis>() {
+					return V::from(match name { "x" => v.rows[0], "y" => v.rows[1], _ => v.rows[2] });
+				}
+			}
+			"r" | "g" | "b" | "a" => {
+				if let Ok(c) = self.0.try_to::<Color>() {
+					return V::from(match name { "r" => c.r, "g" => c.g, "b" => c.b, _ => c.a } as f64);
+				}
+			}
+			"origin" => {
+				if let Ok(t) = self.0.try_to::<Transform3D>() {
+					return V::from(t.origin);
+				}
+			}
+			"basis" => {
+				if let Ok(t) = self.0.try_to::<Transform3D>() {
+					return V::from(t.basis);
+				}
+			}
+			"position" | "size" | "end" => {
+				if let Ok(r) = self.0.try_to::<Rect2>() {
+					return V::from(match name { "position" => r.position, "size" => r.size, _ => r.end() });
+				}
+				if let Ok(a) = self.0.try_to::<Aabb>() {
+					return V::from(match name { "position" => a.position, "size" => a.size, _ => a.end() });
+				}
+			}
+			_ => {}
+		}
+		if let Ok(d) = self.0.try_to::<VarDictionary>() {
+			if let Some(v) = d.get(name) {
+				return V(v);
+			}
+		}
+		if let Ok(obj) = self.0.try_to::<Gd<Object>>() {
+			return V(obj.get(name));
+		}
+		V::nil()
+	}
+
+	/// GDScript property write: `x.foo = v`. Returns the (possibly rebuilt)
+	/// value so callers can store it back for value types.
+	pub fn set_prop(&self, name: &str, value: V) -> V {
+		if let Ok(mut obj) = self.0.try_to::<Gd<Object>>() {
+			obj.set(name, &value.0);
+			return self.clone();
+		}
+		if let Ok(mut d) = self.0.try_to::<VarDictionary>() {
+			d.set(name, &value.0);
+			return V(d.to_variant());
+		}
+		// Value types: rebuild with the component replaced.
+		match name {
+			"x" | "y" | "z" => {
+				if let Ok(mut v) = self.0.try_to::<Vector3>() {
+					match name { "x" => v.x = value.to_f64() as f32, "y" => v.y = value.to_f64() as f32, _ => v.z = value.to_f64() as f32 }
+					return V::from(v);
+				}
+				if let Ok(mut v) = self.0.try_to::<Vector2>() {
+					match name { "x" => v.x = value.to_f64() as f32, _ => v.y = value.to_f64() as f32 }
+					return V::from(v);
+				}
+			}
+			"r" | "g" | "b" | "a" => {
+				if let Ok(mut c) = self.0.try_to::<Color>() {
+					match name { "r" => c.r = value.to_f64() as f32, "g" => c.g = value.to_f64() as f32, "b" => c.b = value.to_f64() as f32, _ => c.a = value.to_f64() as f32 }
+					return V::from(c);
+				}
+			}
+			"origin" => {
+				if let Ok(mut t) = self.0.try_to::<Transform3D>() {
+					if let Ok(o) = value.0.try_to::<Vector3>() {
+						t.origin = o;
+					}
+					return V::from(t);
+				}
+			}
+			"basis" => {
+				if let Ok(mut t) = self.0.try_to::<Transform3D>() {
+					if let Ok(b) = value.0.try_to::<Basis>() {
+						t.basis = b;
+					}
+					return V::from(t);
+				}
+			}
+			_ => {}
+		}
+		self.clone()
+	}
+
+	/// GDScript index read: `x[i]`.
+	pub fn idx(&self, index: V) -> V {
+		if let Ok(d) = self.0.try_to::<VarDictionary>() {
+			return d.get(&index.0).map(V).unwrap_or_else(V::nil);
+		}
+		if let Ok(a) = self.0.try_to::<Array<Variant>>() {
+			let i = index.to_i64();
+			let i = if i < 0 { a.len() as i64 + i } else { i };
+			if i >= 0 && (i as usize) < a.len() {
+				return V(a.get(i as usize).unwrap_or_else(Variant::nil));
+			}
+			return V::nil();
+		}
+		if let Ok(s) = self.0.try_to::<GString>() {
+			let i = index.to_i64();
+			let chars: Vec<char> = s.to_string().chars().collect();
+			let i = if i < 0 { chars.len() as i64 + i } else { i };
+			if i >= 0 && (i as usize) < chars.len() {
+				return V::from(chars[i as usize].to_string());
+			}
+			return V::nil();
+		}
+		// Packed arrays and other indexable builtins via call.
+		self.callm("get", vec![index])
+	}
+
+	/// GDScript index write: `x[i] = v`. Returns rebuilt value for containers
+	/// that are copied by value in Rust bindings.
+	pub fn set_idx(&self, index: V, value: V) -> V {
+		if let Ok(mut d) = self.0.try_to::<VarDictionary>() {
+			d.set(&index.0, &value.0);
+			return V(d.to_variant());
+		}
+		if let Ok(mut a) = self.0.try_to::<Array<Variant>>() {
+			let i = index.to_i64();
+			let i = if i < 0 { a.len() as i64 + i } else { i };
+			if i >= 0 && (i as usize) < a.len() {
+				a.set(i as usize, &value.0);
+			}
+			return V(a.to_variant());
+		}
+		let _ = self.callm("set", vec![index, value]);
+		self.clone()
+	}
+
+	pub fn iter(&self) -> Vec<V> {
+		if let Ok(a) = self.0.try_to::<Array<Variant>>() {
+			return a.iter_shared().map(V).collect();
+		}
+		if let Ok(d) = self.0.try_to::<VarDictionary>() {
+			return d.keys_array().iter_shared().map(V).collect();
+		}
+		if let Ok(s) = self.0.try_to::<GString>() {
+			return s.to_string().chars().map(|c| V::from(c.to_string())).collect();
+		}
+		// Packed arrays: size/get through Variant call.
+		let n = self.callm("size", vec![]).to_i64();
+		if n > 0 && n < 10_000_000 {
+			return (0..n).map(|i| self.idx(V::from(i))).collect();
+		}
+		Vec::new()
+	}
+
+	pub fn array(items: Vec<V>) -> V {
+		let mut a = Array::<Variant>::new();
+		for it in items {
+			a.push(&it.0);
+		}
+		V(a.to_variant())
+	}
+
+	pub fn new_class(class: &str) -> V {
+		let v = ClassDb::singleton().instantiate(class);
+		V(v)
+	}
+
+	pub fn singleton(class: &str) -> V {
+		// Engine singletons are Objects registered by name.
+		let obj = godot::classes::Engine::singleton().get_singleton(class);
+		match obj {
+			Some(o) => V(o.to_variant()),
+			None => V::nil(),
+		}
+	}
+}
+
+impl Default for V {
+	fn default() -> Self {
+		V::nil()
+	}
+}
+
+impl std::fmt::Display for V {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(f, "{}", self.0.stringify())
+	}
+}
+
+// --- conversions -----------------------------------------------------------
+macro_rules! from_impl {
+	($($t:ty),*) => {$(
+		impl From<$t> for V {
+			fn from(v: $t) -> Self {
+				V(v.to_variant())
+			}
+		}
+	)*};
+}
+from_impl!(bool, i8, i16, i32, i64, u8, u16, u32, f32, f64,
+	GString, StringName, NodePath, Vector2, Vector2i, Vector3, Vector3i,
+	Vector4, Vector4i, Color, Rect2, Rect2i, Transform2D, Transform3D,
+	Basis, Quaternion, Aabb, Plane, VarDictionary, Callable, Rid,
+	PackedByteArray, PackedInt32Array, PackedInt64Array, PackedFloat32Array,
+	PackedFloat64Array, PackedStringArray, PackedVector2Array,
+	PackedVector3Array, PackedColorArray, PackedVector4Array);
+
+impl From<u64> for V { fn from(v: u64) -> Self { V((v as i64).to_variant()) } }
+impl From<usize> for V { fn from(v: usize) -> Self { V((v as i64).to_variant()) } }
+impl From<&V> for V {
+	fn from(v: &V) -> Self {
+		v.clone()
+	}
+}
+impl From<Variant> for V {
+	fn from(v: Variant) -> Self {
+		V(v)
+	}
+}
+impl From<&Variant> for V {
+	fn from(v: &Variant) -> Self {
+		V(v.clone())
+	}
+}
+impl From<&str> for V {
+	fn from(v: &str) -> Self {
+		V(GString::from(v).to_variant())
+	}
+}
+impl From<String> for V {
+	fn from(v: String) -> Self {
+		V(GString::from(&v).to_variant())
+	}
+}
+impl From<&String> for V {
+	fn from(v: &String) -> Self {
+		V(GString::from(v).to_variant())
+	}
+}
+impl From<Vec<V>> for V {
+	fn from(v: Vec<V>) -> Self {
+		V::array(v)
+	}
+}
+impl<T: GodotClass> From<Gd<T>> for V {
+	fn from(v: Gd<T>) -> Self {
+		V(v.to_variant())
+	}
+}
+impl<T: GodotClass> From<Option<Gd<T>>> for V {
+	fn from(v: Option<Gd<T>>) -> Self {
+		match v {
+			Some(o) => V(o.to_variant()),
+			None => V::nil(),
+		}
+	}
+}
+impl From<()> for V {
+	fn from(_: ()) -> Self {
+		V::nil()
+	}
+}
+
+// --- operators -------------------------------------------------------------
+macro_rules! binop {
+	($trait:ident, $method:ident, $op:expr) => {
+		impl $trait<V> for V {
+			type Output = V;
+			fn $method(self, rhs: V) -> V {
+				self.eval(&rhs, $op)
+			}
+		}
+		impl $trait<&V> for V {
+			type Output = V;
+			fn $method(self, rhs: &V) -> V {
+				self.eval(rhs, $op)
+			}
+		}
+		impl $trait<V> for &V {
+			type Output = V;
+			fn $method(self, rhs: V) -> V {
+				self.eval(&rhs, $op)
+			}
+		}
+	};
+}
+binop!(Add, add, VariantOperator::ADD);
+binop!(Sub, sub, VariantOperator::SUBTRACT);
+binop!(Mul, mul, VariantOperator::MULTIPLY);
+binop!(Div, div, VariantOperator::DIVIDE);
+binop!(Rem, rem, VariantOperator::MODULO);
+
+macro_rules! binop_prim {
+	($($t:ty),*) => {$(
+		impl Add<$t> for V { type Output = V; fn add(self, rhs: $t) -> V { self.eval(&V::from(rhs), VariantOperator::ADD) } }
+		impl Sub<$t> for V { type Output = V; fn sub(self, rhs: $t) -> V { self.eval(&V::from(rhs), VariantOperator::SUBTRACT) } }
+		impl Mul<$t> for V { type Output = V; fn mul(self, rhs: $t) -> V { self.eval(&V::from(rhs), VariantOperator::MULTIPLY) } }
+		impl Div<$t> for V { type Output = V; fn div(self, rhs: $t) -> V { self.eval(&V::from(rhs), VariantOperator::DIVIDE) } }
+		impl Rem<$t> for V { type Output = V; fn rem(self, rhs: $t) -> V { self.eval(&V::from(rhs), VariantOperator::MODULO) } }
+		impl Add<V> for $t { type Output = V; fn add(self, rhs: V) -> V { V::from(self).eval(&rhs, VariantOperator::ADD) } }
+		impl Sub<V> for $t { type Output = V; fn sub(self, rhs: V) -> V { V::from(self).eval(&rhs, VariantOperator::SUBTRACT) } }
+		impl Mul<V> for $t { type Output = V; fn mul(self, rhs: V) -> V { V::from(self).eval(&rhs, VariantOperator::MULTIPLY) } }
+		impl Div<V> for $t { type Output = V; fn div(self, rhs: V) -> V { V::from(self).eval(&rhs, VariantOperator::DIVIDE) } }
+		impl Rem<V> for $t { type Output = V; fn rem(self, rhs: V) -> V { V::from(self).eval(&rhs, VariantOperator::MODULO) } }
+	)*};
+}
+binop_prim!(i64, i32, usize, f64, f32, bool, &str, String, GString, Vector2, Vector3, Color);
+
+macro_rules! assign_op {
+	($trait:ident, $method:ident, $op:expr) => {
+		impl $trait<V> for V {
+			fn $method(&mut self, rhs: V) {
+				*self = self.eval(&rhs, $op);
+			}
+		}
+		impl $trait<i64> for V { fn $method(&mut self, rhs: i64) { *self = self.eval(&V::from(rhs), $op); } }
+		impl $trait<f64> for V { fn $method(&mut self, rhs: f64) { *self = self.eval(&V::from(rhs), $op); } }
+		impl $trait<&str> for V { fn $method(&mut self, rhs: &str) { *self = self.eval(&V::from(rhs), $op); } }
+	};
+}
+assign_op!(AddAssign, add_assign, VariantOperator::ADD);
+assign_op!(SubAssign, sub_assign, VariantOperator::SUBTRACT);
+assign_op!(MulAssign, mul_assign, VariantOperator::MULTIPLY);
+assign_op!(DivAssign, div_assign, VariantOperator::DIVIDE);
+assign_op!(RemAssign, rem_assign, VariantOperator::MODULO);
+
+impl Neg for V {
+	type Output = V;
+	fn neg(self) -> V {
+		self.eval(&V::nil(), VariantOperator::NEGATE)
+	}
+}
+impl Neg for &V {
+	type Output = V;
+	fn neg(self) -> V {
+		self.eval(&V::nil(), VariantOperator::NEGATE)
+	}
+}
+impl Not for V {
+	type Output = bool;
+	fn not(self) -> bool {
+		!self.truthy()
+	}
+}
+impl Not for &V {
+	type Output = bool;
+	fn not(self) -> bool {
+		!self.truthy()
+	}
+}
+
+impl PartialEq for V {
+	fn eq(&self, rhs: &V) -> bool {
+		self.eval_bool(rhs, VariantOperator::EQUAL)
+	}
+}
+impl PartialOrd for V {
+	fn partial_cmp(&self, rhs: &V) -> Option<std::cmp::Ordering> {
+		if self.eval_bool(rhs, VariantOperator::LESS) {
+			Some(std::cmp::Ordering::Less)
+		} else if self.eval_bool(rhs, VariantOperator::GREATER) {
+			Some(std::cmp::Ordering::Greater)
+		} else {
+			Some(std::cmp::Ordering::Equal)
+		}
+	}
+}
+macro_rules! cmp_prim {
+	($($t:ty),*) => {$(
+		impl PartialEq<$t> for V {
+			fn eq(&self, rhs: &$t) -> bool {
+				self.eval_bool(&V::from(rhs.clone()), VariantOperator::EQUAL)
+			}
+		}
+		impl PartialOrd<$t> for V {
+			fn partial_cmp(&self, rhs: &$t) -> Option<std::cmp::Ordering> {
+				let r = V::from(rhs.clone());
+				if self.eval_bool(&r, VariantOperator::LESS) {
+					Some(std::cmp::Ordering::Less)
+				} else if self.eval_bool(&r, VariantOperator::GREATER) {
+					Some(std::cmp::Ordering::Greater)
+				} else {
+					Some(std::cmp::Ordering::Equal)
+				}
+			}
+		}
+	)*};
+}
+cmp_prim!(i64, i32, usize, f64, f32, bool, String, GString, Vector2, Vector3, Color);
+impl PartialEq<&str> for V {
+	fn eq(&self, rhs: &&str) -> bool {
+		self.eval_bool(&V::from(*rhs), VariantOperator::EQUAL)
+	}
+}
+impl PartialOrd<&str> for V {
+	fn partial_cmp(&self, rhs: &&str) -> Option<std::cmp::Ordering> {
+		let r = V::from(*rhs);
+		if self.eval_bool(&r, VariantOperator::LESS) {
+			Some(std::cmp::Ordering::Less)
+		} else if self.eval_bool(&r, VariantOperator::GREATER) {
+			Some(std::cmp::Ordering::Greater)
+		} else {
+			Some(std::cmp::Ordering::Equal)
+		}
+	}
+}
+
+// --- truthiness / iteration helpers ----------------------------------------
+pub trait GdTruthy {
+	fn gd_truthy(&self) -> bool;
+}
+impl GdTruthy for V {
+	fn gd_truthy(&self) -> bool {
+		self.truthy()
+	}
+}
+impl GdTruthy for bool {
+	fn gd_truthy(&self) -> bool {
+		*self
+	}
+}
+impl GdTruthy for i64 {
+	fn gd_truthy(&self) -> bool {
+		*self != 0
+	}
+}
+impl GdTruthy for f64 {
+	fn gd_truthy(&self) -> bool {
+		*self != 0.0
+	}
+}
+impl<T> GdTruthy for Option<T> {
+	fn gd_truthy(&self) -> bool {
+		self.is_some()
+	}
+}
+impl GdTruthy for String {
+	fn gd_truthy(&self) -> bool {
+		!self.is_empty()
+	}
+}
+impl GdTruthy for &str {
+	fn gd_truthy(&self) -> bool {
+		!self.is_empty()
+	}
+}
+pub fn gd_truthy<T: GdTruthy>(v: T) -> bool {
+	v.gd_truthy()
+}
+
+pub trait GdIter {
+	fn gd_iter(self) -> Vec<V>;
+}
+impl GdIter for V {
+	fn gd_iter(self) -> Vec<V> {
+		self.iter()
+	}
+}
+impl GdIter for std::ops::Range<i64> {
+	fn gd_iter(self) -> Vec<V> {
+		self.map(V::from).collect()
+	}
+}
+impl GdIter for std::ops::RangeInclusive<i64> {
+	fn gd_iter(self) -> Vec<V> {
+		self.map(V::from).collect()
+	}
+}
+impl GdIter for Vec<V> {
+	fn gd_iter(self) -> Vec<V> {
+		self
+	}
+}
+pub fn gd_iter<T: GdIter>(v: T) -> Vec<V> {
+	v.gd_iter()
+}
+
+/// GDScript `x in y`.
+pub fn gd_in(item: V, container: V) -> bool {
+	if let Ok(d) = container.0.try_to::<VarDictionary>() {
+		return d.contains_key(&item.0);
+	}
+	if let Ok(a) = container.0.try_to::<Array<Variant>>() {
+		return a.iter_shared().any(|e| V(e) == item);
+	}
+	if let Ok(s) = container.0.try_to::<GString>() {
+		return s.to_string().contains(&item.to_gstring().to_string());
+	}
+	container.callm("has", vec![item]).truthy()
+}
+
+/// GDScript dictionary literal `{k: v, ...}`.
+pub fn gd_dict(items: Vec<(V, V)>) -> V {
+	let mut d = VarDictionary::new();
+	for (k, v) in items {
+		d.set(&k.0, &v.0);
+	}
+	V(d.to_variant())
+}
+
+/// GDScript `x is T`.
+pub fn is_type(v: &V, class: &str) -> bool {
+	// Builtin types by VariantType name.
+	let t = format!("{:?}", v.0.get_type());
+	if t.eq_ignore_ascii_case(class) {
+		return true;
+	}
+	if let Ok(obj) = v.0.try_to::<Gd<Object>>() {
+		return obj.is_class(class);
+	}
+	false
+}
+
+/// GDScript `a ** b`.
+pub fn gd_pow(a: V, b: V) -> V {
+	V::from(a.to_f64().powf(b.to_f64()))
+}
+
+/// GDScript `arr[a:b]`.
+pub fn gd_slice(arr: V, from: V, to: V) -> V {
+	arr.callm("slice", vec![from, to])
+}
+
+// --- GDScript global functions (all take/return V) --------------------------
+pub fn float(x: V) -> V { V::from(x.to_f64()) }
+pub fn int(x: V) -> V { V::from(x.to_i64()) }
+pub fn bool_(x: V) -> V { V::from(x.truthy()) }
+pub fn str_(x: V) -> V { V::from(x.to_gstring()) }
+pub fn len(x: V) -> V { x.callm("size", vec![]) }
+pub fn print(args: Vec<V>) -> V {
+	let s: Vec<String> = args.iter().map(|a| a.to_gstring().to_string()).collect();
+	godot::global::print(&[s.join(" ").to_variant()]);
+	V::nil()
+}
+pub fn gd_load(path: V) -> V {
+	match godot::classes::ResourceLoader::singleton().load(&path.to_gstring().to_string()) {
+		Some(r) => V(r.to_variant()),
+		None => V::nil(),
+	}
+}
+pub fn is_instance_valid(x: V) -> V {
+	V::from(!x.is_nil() && x.0.object_id().is_some())
+}
+pub fn typeof_(x: V) -> V {
+	let t = x.0.get_type();
+	let n: i64 = if t == VariantType::NIL { 0 } else if t == VariantType::BOOL { 1 }
+	else if t == VariantType::INT { 2 } else if t == VariantType::FLOAT { 3 }
+	else if t == VariantType::STRING { 4 } else if t == VariantType::VECTOR2 { 5 }
+	else if t == VariantType::VECTOR2I { 6 } else if t == VariantType::RECT2 { 7 }
+	else if t == VariantType::RECT2I { 8 } else if t == VariantType::VECTOR3 { 9 }
+	else if t == VariantType::VECTOR3I { 10 } else if t == VariantType::TRANSFORM2D { 11 }
+	else if t == VariantType::VECTOR4 { 12 } else if t == VariantType::VECTOR4I { 13 }
+	else if t == VariantType::PLANE { 14 } else if t == VariantType::QUATERNION { 15 }
+	else if t == VariantType::AABB { 16 } else if t == VariantType::BASIS { 17 }
+	else if t == VariantType::TRANSFORM3D { 18 } else if t == VariantType::PROJECTION { 19 }
+	else if t == VariantType::COLOR { 20 } else if t == VariantType::STRING_NAME { 21 }
+	else if t == VariantType::NODE_PATH { 22 } else if t == VariantType::RID { 23 }
+	else if t == VariantType::OBJECT { 24 } else if t == VariantType::CALLABLE { 25 }
+	else if t == VariantType::SIGNAL { 26 } else if t == VariantType::DICTIONARY { 27 }
+	else if t == VariantType::ARRAY { 28 } else { 29 };
+	V::from(n)
+}
+
+macro_rules! math1 {
+	($name:ident, $f:expr) => {
+		pub fn $name(x: V) -> V {
+			let f: fn(f64) -> f64 = $f;
+			V::from(f(x.to_f64()))
+		}
+	};
+}
+math1!(sin, f64::sin);
+math1!(cos, f64::cos);
+math1!(tan, f64::tan);
+math1!(asin, f64::asin);
+math1!(acos, f64::acos);
+math1!(atan, f64::atan);
+math1!(sinh, f64::sinh);
+math1!(cosh, f64::cosh);
+math1!(tanh, f64::tanh);
+math1!(sqrt, f64::sqrt);
+math1!(exp, f64::exp);
+math1!(log, f64::ln);
+math1!(absf, f64::abs);
+math1!(floorf, f64::floor);
+math1!(ceilf, f64::ceil);
+math1!(roundf, f64::round);
+math1!(signf, f64::signum);
+pub fn abs(x: V) -> V { if x.0.get_type() == VariantType::INT { V::from(x.to_i64().abs()) } else { V::from(x.to_f64().abs()) } }
+pub fn absi(x: V) -> V { V::from(x.to_i64().abs()) }
+pub fn floor(x: V) -> V { V::from(x.to_f64().floor()) }
+pub fn ceil(x: V) -> V { V::from(x.to_f64().ceil()) }
+pub fn round(x: V) -> V { V::from(x.to_f64().round()) }
+pub fn floori(x: V) -> V { V::from(x.to_f64().floor() as i64) }
+pub fn ceili(x: V) -> V { V::from(x.to_f64().ceil() as i64) }
+pub fn roundi(x: V) -> V { V::from(x.to_f64().round() as i64) }
+pub fn sign(x: V) -> V { V::from(x.to_f64().signum()) }
+pub fn signi(x: V) -> V { V::from(x.to_i64().signum()) }
+pub fn deg_to_rad(x: V) -> V { V::from(x.to_f64().to_radians()) }
+pub fn rad_to_deg(x: V) -> V { V::from(x.to_f64().to_degrees()) }
+pub fn is_nan(x: V) -> V { V::from(x.to_f64().is_nan()) }
+pub fn is_inf(x: V) -> V { V::from(x.to_f64().is_infinite()) }
+pub fn is_zero_approx(x: V) -> V { V::from(x.to_f64().abs() < 1e-6) }
+
+pub fn maxf(a: V, b: V) -> V { V::from(a.to_f64().max(b.to_f64())) }
+pub fn minf(a: V, b: V) -> V { V::from(a.to_f64().min(b.to_f64())) }
+pub fn maxi(a: V, b: V) -> V { V::from(a.to_i64().max(b.to_i64())) }
+pub fn mini(a: V, b: V) -> V { V::from(a.to_i64().min(b.to_i64())) }
+pub fn max(a: V, b: V) -> V { if a >= b { a } else { b } }
+pub fn min(a: V, b: V) -> V { if a <= b { a } else { b } }
+pub fn clampf(x: V, lo: V, hi: V) -> V { V::from(x.to_f64().clamp(lo.to_f64(), hi.to_f64())) }
+pub fn clampi(x: V, lo: V, hi: V) -> V { V::from(x.to_i64().clamp(lo.to_i64(), hi.to_i64())) }
+pub fn clamp(x: V, lo: V, hi: V) -> V { clampf(x, lo, hi) }
+pub fn lerpf(a: V, b: V, t: V) -> V { V::from(a.to_f64() + (b.to_f64() - a.to_f64()) * t.to_f64()) }
+pub fn lerp(a: V, b: V, t: V) -> V {
+	// Works for float/Vector/Color through Variant arithmetic.
+	a.clone() + (b - a) * t
+}
+pub fn lerp_angle(a: V, b: V, t: V) -> V {
+	let d = (b.to_f64() - a.to_f64()).rem_euclid(std::f64::consts::TAU);
+	let d = if d > std::f64::consts::PI { d - std::f64::consts::TAU } else { d };
+	V::from(a.to_f64() + d * t.to_f64())
+}
+pub fn atan2(y: V, x: V) -> V { V::from(y.to_f64().atan2(x.to_f64())) }
+pub fn pow(a: V, b: V) -> V { gd_pow(a, b) }
+pub fn fmod(a: V, b: V) -> V { V::from(a.to_f64() % b.to_f64()) }
+pub fn fposmod(a: V, b: V) -> V { V::from(a.to_f64().rem_euclid(b.to_f64())) }
+pub fn posmod(a: V, b: V) -> V { V::from(a.to_i64().rem_euclid(b.to_i64())) }
+pub fn snappedf(x: V, step: V) -> V { V::from((x.to_f64() / step.to_f64()).round() * step.to_f64()) }
+pub fn snapped(x: V, step: V) -> V { snappedf(x, step) }
+pub fn move_toward(a: V, b: V, delta: V) -> V {
+	if a.0.get_type() == VariantType::VECTOR3 || a.0.get_type() == VariantType::VECTOR2 {
+		return a.callm("move_toward", vec![b, delta]);
+	}
+	let (a, b, d) = (a.to_f64(), b.to_f64(), delta.to_f64());
+	V::from(if (b - a).abs() <= d { b } else { a + (b - a).signum() * d })
+}
+pub fn smoothstep(from: V, to: V, x: V) -> V {
+	let t = ((x.to_f64() - from.to_f64()) / (to.to_f64() - from.to_f64())).clamp(0.0, 1.0);
+	V::from(t * t * (3.0 - 2.0 * t))
+}
+pub fn inverse_lerp(a: V, b: V, x: V) -> V { V::from((x.to_f64() - a.to_f64()) / (b.to_f64() - a.to_f64())) }
+pub fn remap(x: V, a: V, b: V, c: V, d: V) -> V {
+	V::from(c.to_f64() + (x.to_f64() - a.to_f64()) / (b.to_f64() - a.to_f64()) * (d.to_f64() - c.to_f64()))
+}
+pub fn wrapf(x: V, lo: V, hi: V) -> V {
+	let r = hi.to_f64() - lo.to_f64();
+	V::from(lo.to_f64() + (x.to_f64() - lo.to_f64()).rem_euclid(r))
+}
+pub fn wrapi(x: V, lo: V, hi: V) -> V {
+	let r = hi.to_i64() - lo.to_i64();
+	V::from(lo.to_i64() + (x.to_i64() - lo.to_i64()).rem_euclid(r))
+}
+pub fn wrap(x: V, lo: V, hi: V) -> V { wrapf(x, lo, hi) }
+pub fn pingpong(x: V, len_: V) -> V {
+	let l = len_.to_f64();
+	let m = x.to_f64().rem_euclid(l * 2.0);
+	V::from(if m > l { l * 2.0 - m } else { m })
+}
+pub fn is_equal_approx(a: V, b: V) -> V { V::from((a.to_f64() - b.to_f64()).abs() < 1e-6) }
+pub fn randf() -> V { V::from(godot::global::randf() as f64) }
+pub fn randi() -> V { V::from(godot::global::randi() as i64) }
+pub fn randf_range(a: V, b: V) -> V { V::from(godot::global::randf_range(a.to_f64(), b.to_f64())) }
+pub fn randi_range(a: V, b: V) -> V { V::from(godot::global::randi_range(a.to_i64(), b.to_i64())) }
+
+impl V {
+	pub fn class_const(class: &str, name: &str) -> V {
+		V::from(ClassDb::singleton().class_get_integer_constant(class, name))
+	}
+	pub fn class_call(class: &str, method: &str, args: Vec<V>) -> V {
+		let raw: Vec<Variant> = args.into_iter().map(|a| a.0).collect();
+		V(ClassDb::singleton().class_call_static(class, method, &raw))
+	}
+}
+
+// --- scalar conversion helpers for typed constructors ----------------------
+pub trait GdScalar {
+	fn gd_f32(&self) -> f32;
+	fn gd_f64(&self) -> f64;
+	fn gd_i64(&self) -> i64;
+	fn gd_i32(&self) -> i32;
+	fn gd_bool(&self) -> bool;
+}
+macro_rules! scalar_impl {
+	($($t:ty),*) => {$(
+		impl GdScalar for $t {
+			fn gd_f32(&self) -> f32 { *self as f32 }
+			fn gd_f64(&self) -> f64 { *self as f64 }
+			fn gd_i64(&self) -> i64 { *self as i64 }
+			fn gd_i32(&self) -> i32 { *self as i32 }
+			fn gd_bool(&self) -> bool { *self != 0 as $t }
+		}
+	)*};
+}
+scalar_impl!(i64, i32, usize, u64, f64, f32);
+impl GdScalar for bool {
+	fn gd_f32(&self) -> f32 { if *self { 1.0 } else { 0.0 } }
+	fn gd_f64(&self) -> f64 { if *self { 1.0 } else { 0.0 } }
+	fn gd_i64(&self) -> i64 { if *self { 1 } else { 0 } }
+	fn gd_i32(&self) -> i32 { if *self { 1 } else { 0 } }
+	fn gd_bool(&self) -> bool { *self }
+}
+impl GdScalar for V {
+	fn gd_f32(&self) -> f32 { self.to_f64() as f32 }
+	fn gd_f64(&self) -> f64 { self.to_f64() }
+	fn gd_i64(&self) -> i64 { self.to_i64() }
+	fn gd_i32(&self) -> i32 { self.to_i64() as i32 }
+	fn gd_bool(&self) -> bool { self.truthy() }
+}
+pub fn gd_f32<T: GdScalar>(x: T) -> f32 { x.gd_f32() }
+pub fn gd_f64<T: GdScalar>(x: T) -> f64 { x.gd_f64() }
+pub fn gd_i64<T: GdScalar>(x: T) -> i64 { x.gd_i64() }
+pub fn gd_i32<T: GdScalar>(x: T) -> i32 { x.gd_i32() }
+pub fn gd_bool<T: GdScalar>(x: T) -> bool { x.gd_bool() }
+
+/// GDScript string formatting `"...%s..." % [args]` / `% value`.
+pub fn gd_format(fmt: V, args: V) -> V {
+	let s = fmt.to_gstring().to_string();
+	let vals = args.iter();
+	let mut out = String::new();
+	let mut chars = s.chars().peekable();
+	let mut i = 0;
+	while let Some(c) = chars.next() {
+		if c == '%' {
+			match chars.peek() {
+				Some('%') => { chars.next(); out.push('%'); }
+				Some(_) => {
+					// consume conversion spec (flags/width/precision/type)
+					let mut spec = String::new();
+					while let Some(&n) = chars.peek() {
+						spec.push(n);
+						chars.next();
+						if n.is_ascii_alphabetic() { break; }
+					}
+					if i < vals.len() {
+						out.push_str(&vals[i].to_gstring().to_string());
+						i += 1;
+					}
+				}
+				None => out.push('%'),
+			}
+		} else {
+			out.push(c);
+		}
+	}
+	V::from(out)
+}
+
+/// GDScript `range(...)` as an iterable of V.
+pub fn gd_range(args: Vec<V>) -> Vec<V> {
+	let (mut start, end, step) = match args.len() {
+		1 => (0i64, args[0].to_i64(), 1i64),
+		2 => (args[0].to_i64(), args[1].to_i64(), 1),
+		_ => (args[0].to_i64(), args[1].to_i64(), args[2].to_i64()),
+	};
+	let mut out = Vec::new();
+	if step > 0 {
+		while start < end { out.push(V::from(start)); start += step; }
+	} else if step < 0 {
+		while start > end { out.push(V::from(start)); start += step; }
+	}
+	out
+}
+
+impl V {
+	pub fn callable<F>(f: F) -> V
+	where
+		F: 'static + FnMut(&[&Variant]) -> Variant,
+	{
+		V(Callable::from_fn("gd_lambda", f).to_variant())
+	}
+}
+
+impl BitOr<V> for V { type Output = V; fn bitor(self, rhs: V) -> V { V::from(self.truthy() || rhs.truthy()) } }
+impl BitAnd<V> for V { type Output = V; fn bitand(self, rhs: V) -> V { V::from(self.truthy() && rhs.truthy()) } }
+impl BitOr<bool> for V { type Output = V; fn bitor(self, rhs: bool) -> V { V::from(self.truthy() || rhs) } }
+impl BitAnd<bool> for V { type Output = V; fn bitand(self, rhs: bool) -> V { V::from(self.truthy() && rhs) } }
+impl BitOr<V> for bool { type Output = V; fn bitor(self, rhs: V) -> V { V::from(self || rhs.truthy()) } }
+impl BitAnd<V> for bool { type Output = V; fn bitand(self, rhs: V) -> V { V::from(self && rhs.truthy()) } }
+
+impl BitXor<V> for V { type Output = V; fn bitxor(self, rhs: V) -> V { V::from(self.to_i64() ^ rhs.to_i64()) } }
