@@ -75,6 +75,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          # matrixジョブ間でキャッシュが上書きし合わないようターゲット別キー
+          key: ${{ matrix.target }}
       - name: Build Rust GDExtension
         env:
           TARGET: ${{ matrix.target }}
@@ -167,7 +169,69 @@ jobs:
 
   # NOTE: Androidはarmランナーに移さない。NDK r27のLinuxホスト用ツールチェーンはx86_64専用で、
   # linux-arm64ホスト対応はNDK r31 beta（alpha段階）から。cargo-ndkもNDKのclangに依存する。
+  # RustライブラリはABIごとに並列ビルドし、artifact経由でandroidジョブに集約して1つのAPKにexportする。
+  android-rust:
+    if: ${{ !(github.event_name == 'push' && contains(github.event.head_commit.message, '[skip]')) && ((github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/beta') || contains(github.event.head_commit.message, '[rea:'))) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || inputs.target == '' || inputs.target == 'android' || inputs.target == 'all') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64
+            rust_target: aarch64-linux-android
+          - abi: x86_64
+            rust_target: x86_64-linux-android
+    name: Build Rust GDExtension (Android ${{ matrix.abi }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          # ABI別キー（並列ジョブ間でキャッシュが上書きし合うのを防ぐ）
+          key: android-${{ matrix.abi }}
+      - name: Cache cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-${{ runner.os }}-${{ runner.arch }}
+      - name: Build Rust GDExtension (Android ${{ matrix.abi }})
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          # NDKが無ければ取得（setup-android は platform-tools のみ入れている）
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            # yes は sdkmanager 終了時に Broken pipe で落ちるため
+            # pipefail を一時的に外し、成否は NDK ディレクトリで判定する
+            set +o pipefail
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null || \
+            yes | sdkmanager "ndk;27.2.12479018"
+            set -o pipefail
+            test -d "$ANDROID_NDK_HOME"
+          fi
+          if ! command -v cargo-ndk >/dev/null; then cargo install cargo-ndk --locked; fi
+          # arm64 / x86_64 を保持（エミュレータ検証用x86_64は外さない。i686/armv7はgdextが64bit専用のため不可）
+          (cd rust && cargo ndk -t "$RUST_TARGET" build --release)
+          test -s "rust/target/$RUST_TARGET/release/libcoaster_rust.so"
+      - uses: actions/upload-artifact@v4
+        with:
+          # releaseジョブの mochi-coaster-* パターンに拾われない名前
+          name: android-rust-lib-${{ matrix.abi }}
+          path: rust/target/${{ matrix.rust_target }}/release/libcoaster_rust.so
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
   android:
+    needs: android-rust
     if: ${{ !(github.event_name == 'push' && contains(github.event.head_commit.message, '[skip]')) && ((github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/beta') || contains(github.event.head_commit.message, '[rea:'))) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || inputs.target == '' || inputs.target == 'android' || inputs.target == 'all') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -191,36 +255,21 @@ jobs:
         with:
           path: .godot/imported
           key: godot-import-${{ runner.os }}-${{ runner.arch }}-${{ env.GODOT_VERSION }}-${{ hashFiles('**/*.import', '**/*.otf', '**/*.ttf', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.svg', '**/*.glb', '**/*.gltf', '**/*.wav', '**/*.ogg', '**/*.mp3', 'project.godot') }}
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Download Rust GDExtension libraries
+        uses: actions/download-artifact@v4
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-      - name: Build Rust GDExtension (Android)
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          pattern: android-rust-lib-*
+          path: android-rust-libs
+      - name: Place Rust GDExtension libraries
         run: |
           set -euo pipefail
-          # NDKが無ければ取得（setup-android は platform-tools のみ入れている）
-          if [ ! -d "$ANDROID_NDK_HOME" ]; then
-            # yes は sdkmanager 終了時に Broken pipe で落ちるため
-            # pipefail を一時的に外し、成否は NDK ディレクトリで判定する
-            set +o pipefail
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null || \
-            yes | sdkmanager "ndk;27.2.12479018"
-            set -o pipefail
-            test -d "$ANDROID_NDK_HOME"
-          fi
-          cargo install cargo-ndk --locked
-          # arm64 / x86_64 を保持（エミュレータ検証用x86_64は外さない。i686/armv7はgdextが64bit専用のため不可）
-          (cd rust && cargo ndk \
-            -t aarch64-linux-android \
-            -t x86_64-linux-android \
-            build --release)
-          for d in aarch64-linux-android x86_64-linux-android; do
-            test -s "rust/target/$d/release/libcoaster_rust.so"
-          done
+          # coaster_rust.gdextension が指す場所へ配置
+          mkdir -p rust/target/aarch64-linux-android/release rust/target/x86_64-linux-android/release
+          cp android-rust-libs/android-rust-lib-arm64/libcoaster_rust.so rust/target/aarch64-linux-android/release/
+          cp android-rust-libs/android-rust-lib-x86_64/libcoaster_rust.so rust/target/x86_64-linux-android/release/
+          test -s rust/target/aarch64-linux-android/release/libcoaster_rust.so
+          test -s rust/target/x86_64-linux-android/release/libcoaster_rust.so
+          ls -lh rust/target/*/release/libcoaster_rust.so
       - name: Configure SDK
         run: |
           mkdir -p ~/.config/godot
