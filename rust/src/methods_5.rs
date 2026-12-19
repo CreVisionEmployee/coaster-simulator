@@ -6,6 +6,814 @@ use crate::main_class::Main;
 #[godot_api]
 impl Main {
 	#[func]
+	pub fn _expected_visitors(&mut self) -> Variant {
+	let mut base = float(30 + _rep_lv_disp() * 12) * _weather_factor() * _price_factor() \;
+	// GD: * _attract_factor()
+	if c_lv[1] > 0 {
+		base *= 1.45;
+	}
+	base *= 1.0 + minf(0.15, _decor_score() * 0.006);
+	return int(round(base));
+		Variant::nil()
+	}
+	#[func]
+	pub fn _date_parts(&mut self) -> Variant {
+	// day 1 = April 1; returns [month, day_of_month]
+	let mut mdays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+	let mut doy = (90 + day - 1) % 365;
+	let mut m = 0;
+	while doy >= mdays[m] {
+		doy -= mdays[m];
+		m += 1;
+	}
+	return [m + 1, doy + 1];
+		Variant::nil()
+	}
+	#[func]
+	pub fn _season(&mut self) -> Variant {
+	if forced_season != "" {
+		return forced_season;
+	}
+	if _season_cache_day == day and _season_cache != "" {
+		return _season_cache;
+	}
+	let mut m = _date_parts()[0];
+	_season_cache_day = day;
+	if m >= 3 and m <= 5 {
+		_season_cache = "spring";
+	}
+	} else if m >= 6 and m <= 8 {
+		_season_cache = "summer";
+	}
+	} else if m >= 9 and m <= 11 {
+		_season_cache = "autumn";
+	}
+	} else {
+		_season_cache = "winter";
+	}
+	return _season_cache;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _season_name(&mut self) -> Variant {
+	if true { // GD: match _season():
+		// GD: "spring": return _t("春", "Spring")
+		// GD: "summer": return _t("夏", "Summer")
+		// GD: "autumn": return _t("秋", "Autumn")
+	}
+	return _t("冬", "Winter");
+		Variant::nil()
+	}
+	#[func]
+	pub fn _roll_weather(&mut self) -> () {
+	if forced_weather != "" {
+		weather = forced_weather;
+		return;
+	}
+	if day <= 1 {
+		weather = "sunny"  # opening day is always fine;
+		return;
+	}
+	let mut r = rng.randf();
+	weather = "sunny" if r < 0.55 else ("cloudy" if r < 0.85 else "rain");
+	}
+	#[func]
+	pub fn _daylight_fraction(&mut self) -> Variant {
+	if forced_day_t >= 0.0 and shot_mode > 0 {
+		return forced_day_t;
+	}
+	if true { // GD: match phase:
+		if true { // GD: Phase.PREOPEN:
+			return 0.0;
+		}
+		if true { // GD: Phase.OPEN:
+			return clampf(day_elapsed / maxf(day_length, 1.0), 0.0, 1.0);
+		}
+		if true { // GD: _:
+			return 1.0;
+		}
+	}
+		Variant::nil()
+	}
+	#[func]
+	pub fn _update_daylight(&mut self, force: Variant) -> () {
+	if sun_light == Variant::nil() or sky_mat == Variant::nil() or env_ref == Variant::nil() {
+		return;
+	}
+	let mut t = _daylight_fraction();
+	if not force and absf(t - daylight_t) < 0.0008 {
+		return;
+	}
+	daylight_t = t;
+	// keyframes: [morning 9:00, noon 13:00, evening 17:00]
+	let mut keys = [;
+	// GD: {"elev": 24.0, "sun_x": 0.85, "sun_z": 0.45,
+	// GD: "sun_col": Color(1.0, 0.82, 0.62), "sun_e": 1.04,
+	// GD: "top": Color(0.26, 0.48, 0.76), "hor": Color(0.88, 0.78, 0.68), "curve": 0.045,
+	// GD: "ghor": Color(0.72, 0.62, 0.52), "sky_e": 0.98,
+	// GD: "amb": Color(0.70, 0.72, 0.76), "amb_e": 0.78,
+	// GD: "fog": Color(0.81, 0.81, 0.79), "scatter": 0.34,
+	// GD: "cloud": Color(1.0, 0.88, 0.80, 0.82), "expo": 0.99},
+	// GD: {"elev": 58.0, "sun_x": 0.0, "sun_z": 0.78,
+	// GD: "sun_col": Color(1.0, 0.95, 0.86), "sun_e": 1.16,
+	// GD: "top": Color(0.20, 0.44, 0.78), "hor": Color(0.62, 0.76, 0.88), "curve": 0.07,
+	// GD: "ghor": Color(0.55, 0.64, 0.68), "sky_e": 1.05,
+	// GD: "amb": Color(0.62, 0.67, 0.72), "amb_e": 0.82,
+	// GD: "fog": Color(0.66, 0.76, 0.84), "scatter": 0.22,
+	// GD: "cloud": Color(0.97, 0.98, 1.0, 0.82), "expo": 0.99},
+	// GD: {"elev": 11.0, "sun_x": -0.95, "sun_z": 0.42,
+	// GD: "sun_col": Color(1.0, 0.55, 0.32), "sun_e": 0.94,
+	// GD: "top": Color(0.17, 0.29, 0.54), "hor": Color(0.67, 0.47, 0.51), "curve": 0.05,
+	// GD: "ghor": Color(0.55, 0.38, 0.34), "sky_e": 0.92,
+	// GD: "amb": Color(0.56, 0.53, 0.64), "amb_e": 0.68,
+	// GD: "fog": Color(0.92, 0.58, 0.42), "scatter": 0.48,
+	// GD: "cloud": Color(1.0, 0.66, 0.55, 0.82), "expo": 0.97},
+	// GD: ]
+	let mut a = keys[0] if t < 0.5 else keys[1];
+	let mut b = keys[1] if t < 0.5 else keys[2];
+	let mut f = clampf(t * 2.0, 0.0, 1.0) if t < 0.5 else clampf((t - 0.5) * 2.0, 0.0, 1.0);
+	f = f * f * (3.0 - 2.0 * f)  # smoothstep: linger near keyframes;
+	let mut elev = deg_to_rad(lerpf(float(a["elev"]), float(b["elev"]), f));
+	let mut horiz = Vector2(lerpf(float(a["sun_x"]), float(b["sun_x"]), f),;
+	lerpf(float(a["sun_z"]), float(b["sun_z"]), f)).normalized();
+	let mut sun_dir = Vector3(horiz.x * cos(elev), sin(elev), horiz.y * cos(elev));
+	// light shines along -Z, so point -Z from the sun toward the park
+	sun_light.transform = Transform3D(Basis.looking_at(-sun_dir, Vector3.UP), Vector3.ZERO);
+	// weather: grey the colours out and dim, strongest in rain
+	let mut grey = 0.0 if weather == "sunny" else (0.55 if weather == "cloudy" else 0.78);
+	let mut dim = 1.0 if weather == "sunny" else (0.72 if weather == "cloudy" else 0.50);
+	let mut grey_col = Color(0.62, 0.66, 0.70);
+	let mut pick = func(key: String) -> Color:;
+	let mut c = (a[key] as Color).lerp(b[key] as Color, f);
+	let mut g = grey_col;
+	g.a = c.a;
+	return c.lerp(g, grey);
+	let mut num = func(key: String) -> float:;
+	return lerpf(float(a[key]), float(b[key]), f);
+	sun_light.light_color = pick.call("sun_col");
+	sun_light.light_energy = num.call("sun_e") * dim;
+	sun_light.shadow_opacity = 0.92 if weather == "sunny" else (0.72 if weather == "cloudy" else 0.55);
+	// batch 65 sky shader drive: sunset gathers as the sun drops,
+	// overcast swallows the disc/glare and thickens the haze
+	let mut elev_deg = rad_to_deg(elev);
+	let mut sunset_amt = clampf(1.25 - elev_deg / 26.0, 0.0, 1.0);
+	// sky colours are authored in sRGB; source_color uniforms
+	// are converted to linear by the engine (batch 65)
+	// GD: sky_mat.set_shader_parameter("top_color",
+	// GD: (pick.call("top") as Color))
+	// GD: sky_mat.set_shader_parameter("horizon_color",
+	// GD: (pick.call("hor") as Color))
+	// GD: sky_mat.set_shader_parameter("ground_color",
+	// GD: (pick.call("ghor") as Color).darkened(0.30))
+	// GD: sky_mat.set_shader_parameter("sunset_color",
+	Color(1.0, 0.50, 0.24).lerp(grey_col, grey * 0.75));
+	// GD: sky_mat.set_shader_parameter("sun_color",
+	// GD: (pick.call("sun_col") as Color))
+	// GD: sky_mat.set_shader_parameter("haze_color",
+	// GD: (pick.call("fog") as Color))
+	sky_mat.set_shader_parameter("sun_dir", sun_dir);
+	// GD: sky_mat.set_shader_parameter("energy",
+	num.call("sky_e") * lerpf(1.0, 0.82, grey));
+	// GD: sky_mat.set_shader_parameter("sunset_amount",
+	// GD: sunset_amt * (1.0 - grey * 0.72))
+	// GD: sky_mat.set_shader_parameter("sun_visibility",
+	// GD: 1.0 if weather == "sunny" else (0.025 if weather == "cloudy" else 0.004))
+	// GD: sky_mat.set_shader_parameter("haze_amount",
+	// GD: 0.40 + grey * 0.40 + sunset_amt * 0.06)
+	env_ref.ambient_light_color = pick.call("amb");
+	env_ref.ambient_light_energy = num.call("amb_e") * lerpf(1.0, 0.90, grey);
+	env_ref.fog_light_color = pick.call("fog");
+	// horizon ring + ground distance haze (batch 66): same fog /
+	// sunset colours as the sky, fields and tree lines tinted by
+	// season (winter snow-pale) and dimmed toward evening; bad
+	// weather pulls the haze melt closer
+	let mut dusk66 = smoothstep(0.70, 1.0, t);
+	let mut season66 = _season();
+	let mut field66 = {"spring": Color(0.36, 0.52, 0.28),;
+	// GD: "summer": Color(0.30, 0.48, 0.24),
+	// GD: "autumn": Color(0.52, 0.42, 0.24),
+	// GD: "winter": Color(0.86, 0.89, 0.93)}[season66]
+	let mut tree66 = {"spring": Color(0.16, 0.32, 0.18),;
+	// GD: "summer": Color(0.13, 0.29, 0.16),
+	// GD: "autumn": Color(0.42, 0.26, 0.14),
+	// GD: "winter": Color(0.55, 0.62, 0.66)}[season66]
+	let mut dim66 = (0.45 + 0.55 * dim) * (1.0 - 0.38 * dusk66);
+	field66 = field66.lerp(grey_col, grey * 0.55).lerp(;
+	pick.call("sun_col"), dusk66 * 0.22);
+	field66 = Color(field66.r * dim66, field66.g * dim66,;
+	// GD: field66.b * dim66)
+	tree66 = tree66.lerp(grey_col, grey * 0.45).lerp(;
+	pick.call("sun_col"), dusk66 * 0.15);
+	let mut tree_dim = (0.50 + 0.50 * dim) * (1.0 - 0.45 * dusk66);
+	tree66 = Color(tree66.r * tree_dim, tree66.g * tree_dim,;
+	// GD: tree66.b * tree_dim)
+	let mut haze_begin66 = lerpf(90.0, 40.0, grey);
+	let mut haze_end66 = lerpf(300.0, 170.0, grey);
+	let mut sunset66 = Color(1.0, 0.50, 0.24).lerp(;
+	// GD: grey_col, grey * 0.75)
+	let mut sunset_amt66 = sunset_amt * (1.0 - grey * 0.72);
+	if horizon_mat {
+		// GD: horizon_mat.set_shader_parameter("haze_color",
+		pick.call("fog"));
+		horizon_mat.set_shader_parameter("sunset_color", sunset66);
+		horizon_mat.set_shader_parameter("ground_color", field66);
+		horizon_mat.set_shader_parameter("tree_color", tree66);
+		horizon_mat.set_shader_parameter("sun_dir", sun_dir);
+		// GD: horizon_mat.set_shader_parameter("sunset_amount",
+		// GD: sunset_amt66)
+		// GD: horizon_mat.set_shader_parameter("energy",
+		num.call("sky_e") * lerpf(1.0, 0.82, grey));
+		horizon_mat.set_shader_parameter("haze_begin", haze_begin66);
+		horizon_mat.set_shader_parameter("haze_end", haze_end66);
+	}
+	// GD: for gk66 in ["grass", "grass_park", "dirt", "gravel",
+	if true { // GD: "sandstone", "sidewalk", "plaza", "platform_top"]:
+	}
+	let mut gm66 = MATS.get(gk66);
+	if gm66 is ShaderMaterial {
+		let mut gsm66 = gm66 as ShaderMaterial;
+		// GD: gsm66.set_shader_parameter("haze_color",
+		pick.call("fog"));
+		gsm66.set_shader_parameter("sunset_color", sunset66);
+		// GD: gsm66.set_shader_parameter("sunset_amount",
+		// GD: sunset_amt66)
+		// GD: gsm66.set_shader_parameter("haze_energy",
+		num.call("sky_e") * lerpf(1.0, 0.82, grey));
+		gsm66.set_shader_parameter("haze_begin", haze_begin66);
+		gsm66.set_shader_parameter("haze_end", haze_end66);
+	}
+	// near grass blades (batch 70): wind picks up in rain,
+	// tips catch the low sun toward evening
+	if leaf_litter_mat {
+		// fallen leaves (batch 71): dim with the day, darken and
+		// gloss when wet
+		// GD: leaf_litter_mat.set_shader_parameter("dim",
+		lerpf(0.30, 1.0, dim) * (1.0 - dusk66 * 0.55));
+		// GD: leaf_litter_mat.set_shader_parameter("wet",
+		// GD: 1.0 if weather == "rain" else (0.35 if weather == "cloudy" else 0.0))
+	}
+	if tree_base_mat {
+		// tree-base mulch (batch 72): same day/wet drive as leaves
+		// GD: tree_base_mat.set_shader_parameter("dim",
+		lerpf(0.30, 1.0, dim) * (1.0 - dusk66 * 0.55));
+		// GD: tree_base_mat.set_shader_parameter("wet",
+		// GD: 1.0 if weather == "rain" else (0.35 if weather == "cloudy" else 0.0))
+	}
+	if prop_base_mat {
+		// hedge/bench/lantern bases (batch 73): same drive
+		// GD: prop_base_mat.set_shader_parameter("dim",
+		lerpf(0.30, 1.0, dim) * (1.0 - dusk66 * 0.55));
+		// GD: prop_base_mat.set_shader_parameter("wet",
+		// GD: 1.0 if weather == "rain" else (0.35 if weather == "cloudy" else 0.0))
+	}
+	for dwm in _deadwood_mats.values() {
+		// deadwood (batch 85): rain soaks stump / log wood
+		if dwm is ShaderMaterial {
+			// GD: (dwm as ShaderMaterial).set_shader_parameter("wet",
+			// GD: 1.0 if weather == "rain" else (0.35 if weather == "cloudy" else 0.0))
+		}
+	}
+	for mum in _mushroom_mats.values() {
+		// mushroom (batch 86): rain glosses the cap
+		if mum is ShaderMaterial {
+			// GD: (mum as ShaderMaterial).set_shader_parameter("wet",
+			// GD: 1.0 if weather == "rain" else (0.35 if weather == "cloudy" else 0.0))
+		}
+	}
+	if grass_blade_mat {
+		// GD: grass_blade_mat.set_shader_parameter("wind_strength",
+		// GD: 1.7 if weather == "rain" else (0.85 if weather == "cloudy" else 0.55))
+		// GD: grass_blade_mat.set_shader_parameter("backlight",
+		// GD: sunset_amt66 * 0.08)
+		// GD: grass_blade_mat.set_shader_parameter("dim",
+		lerpf(0.30, 1.0, dim) * (1.0 - dusk66 * 0.55));
+	}
+	// aerial perspective (batch 67): facades, leaves and skyline
+	// roof concrete melt on a closer curve than the ground (they
+	// stand up into the sky, so the eye reads their saturation
+	// first); near park trees/hedges stay clear, bad weather
+	// pulls the melt in like the ground's
+	let mut haze_begin67 = lerpf(60.0, 30.0, grey);
+	let mut haze_end67 = lerpf(220.0, 140.0, grey);
+	// GD: for hk67 in ["facade1", "facade2", "facade3", "brick",
+	// GD: "foliage1", "foliage2", "foliage3", "foliage_palm",
+	// GD: "conifer", "tree_leaf", "tree_pine",
+	if true { // GD: "roof_membrane", "roof_penthouse"]:
+	}
+	let mut hm67 = MATS.get(hk67);
+	if hm67 is ShaderMaterial {
+		let mut hsm67 = hm67 as ShaderMaterial;
+		// GD: hsm67.set_shader_parameter("haze_color",
+		pick.call("fog"));
+		hsm67.set_shader_parameter("sunset_color", sunset66);
+		// GD: hsm67.set_shader_parameter("sunset_amount",
+		// GD: sunset_amt66)
+		// GD: hsm67.set_shader_parameter("haze_energy",
+		num.call("sky_e") * lerpf(1.0, 0.82, grey));
+		hsm67.set_shader_parameter("haze_begin", haze_begin67);
+		hsm67.set_shader_parameter("haze_end", haze_end67);
+		hsm67.set_shader_parameter("sun_dir", sun_dir);
+	}
+	// aerial perspective (batches 68-69): rooftop clutter +
+	// distant attractions on the same curve as the facades above
+	for hm68 in _haze_mats {
+		let mut hsm68 = hm68 as ShaderMaterial;
+		// GD: hsm68.set_shader_parameter("haze_color",
+		pick.call("fog"));
+		hsm68.set_shader_parameter("sunset_color", sunset66);
+		// GD: hsm68.set_shader_parameter("sunset_amount",
+		// GD: sunset_amt66)
+		// GD: hsm68.set_shader_parameter("haze_energy",
+		num.call("sky_e") * lerpf(1.0, 0.82, grey));
+		hsm68.set_shader_parameter("haze_begin", haze_begin67);
+		hsm68.set_shader_parameter("haze_end", haze_end67);
+		hsm68.set_shader_parameter("sun_dir", sun_dir);
+	}
+	env_ref.fog_sun_scatter = num.call("scatter") * (1.0 - grey * 0.7);
+	env_ref.tonemap_exposure = num.call("expo");
+	// clouds: lit tops, blue-grey shadowed undersides, warm rim toward
+	// the sun; overcast/rain thickens and darkens them, winter pales
+	// the underside toward snow-sky brightness
+	let mut cloud_base = pick.call("cloud");
+	let mut cloud_top = cloud_base.lightened(0.12);
+	let mut cloud_bot = Color(cloud_base.r * 0.52, cloud_base.g * 0.56,;
+	// GD: cloud_base.b * 0.70)
+	let mut cloud_density = 0.90;
+	if weather == "cloudy" {
+		cloud_density = 0.97;
+		cloud_top = cloud_top.darkened(0.02);
+		cloud_bot = cloud_bot.darkened(0.10);
+	}
+	} else if weather == "rain" {
+		cloud_density = 0.99;
+		cloud_top = cloud_top.darkened(0.10);
+		cloud_bot = cloud_bot.darkened(0.25);
+	}
+	if _season() == "winter" {
+		cloud_top = cloud_top.lerp(Color(0.94, 0.96, 1.0), 0.35);
+		cloud_bot = cloud_bot.lerp(Color(0.78, 0.82, 0.88), 0.35);
+		cloud_density = minf(cloud_density + 0.03, 0.99);
+	}
+	let mut cloud_rim = pick.call("sun_col");
+	for cm in cloud_mats {
+		let mut sm = cm as ShaderMaterial;
+		sm.set_shader_parameter("top_color", cloud_top);
+		sm.set_shader_parameter("bottom_color", cloud_bot);
+		sm.set_shader_parameter("rim_color", cloud_rim);
+		sm.set_shader_parameter("sun_dir", sun_dir);
+		sm.set_shader_parameter("density", cloud_density);
+	}
+	// background buildings: windows light up toward evening
+	let mut dusk = smoothstep(0.70, 1.0, t);
+	for fk in ["facade1", "facade2", "facade3", "brick"] {
+		let mut fm = MATS.get(fk);
+		if fm is ShaderMaterial {
+			// GD: (fm as ShaderMaterial).set_shader_parameter("dusk", dusk)
+		}
+	}
+	// lantern shades: lit at dawn, off by day, on again from evening
+	// (closing holds t=1, so they stay lit through SUMMARY/MANAGEMENT)
+	let mut lit = maxf(dusk, (1.0 - smoothstep(0.0, 0.28, t)) * 0.75);
+	for lk in ["lampshade", "lamp_bulb"] {
+		let mut lm = MATS.get(lk);
+		if lm is ShaderMaterial {
+			// GD: (lm as ShaderMaterial).set_shader_parameter("lit", lit)
+		}
+	}
+	// car running lights: dim by day, bright from evening
+	// GD: for lamp_spec in [["headlight", 0.55, 1.9], ["taillight", 0.45, 1.5],
+	if true { // GD: ["roof_beacon", 0.25, 2.4]]:
+	}
+	let mut cm = MATS.get(lamp_spec[0]);
+	let mut energy = lerpf(float(lamp_spec[1]), float(lamp_spec[2]), lit);
+	if cm is ShaderMaterial {
+		// GD: (cm as ShaderMaterial).set_shader_parameter(
+		// GD: "emission_energy", energy)
+	}
+	} else if cm is StandardMaterial3D {
+		// GD: (cm as StandardMaterial3D).emission_energy_multiplier = energy
+	}
+	// water + torch flames: reflection tint follows the horizon/sky
+	// colours (orange at dusk, grey in rain), rain rings + dimmed
+	// glint, winter ice skin; flames glow stronger relative to the
+	// darkening park and shrink in rain
+	let mut water_sky = (pick.call("hor") as Color).lerp(;
+	pick.call("top"), 0.45);
+	let mut rain_amt = 1.0 if weather == "rain" else 0.0;
+	let mut ice_amt = 1.0 if _season() == "winter" else 0.0;
+	let mut water_deep = Color(0.03, 0.16, 0.26).lerp(;
+	Color(0.03, 0.10, 0.19), dusk).lerp(grey_col, grey * 0.45);
+	for wm in _water_mats {
+		let mut wsm = wm as ShaderMaterial;
+		wsm.set_shader_parameter("sky_color", water_sky);
+		wsm.set_shader_parameter("rain_amount", rain_amt);
+		wsm.set_shader_parameter("ice_amount", ice_amt);
+		if wsm.shader == _water_shader {
+			wsm.set_shader_parameter("deep_color", water_deep);
+			wsm.set_shader_parameter("glint", dim);
+		}
+	}
+	for fm2 in _flame_mats {
+		let mut fsm = fm2 as ShaderMaterial;
+		fsm.set_shader_parameter("glow_boost", lerpf(0.92, 1.65, lit));
+		fsm.set_shader_parameter("rain_amount", rain_amt);
+	}
+	// guest hand items: rain soaks the umbrella canopy, dampens
+	// the paper bag and beads on the glasses (batch 43)
+	for hm in _hand_item_mats {
+		// GD: (hm as ShaderMaterial).set_shader_parameter("wet", rain_amt)
+	}
+	// snow cover: crystal glints follow the sun (killed by
+	// overcast, warmed at dusk), blue shadow tint greys out in
+	// bad weather and turns mauve toward evening; falling flakes
+	// tint the same way instead of staying noon-white (batch 44)
+	let mut snow_shade = Color(0.58, 0.67, 0.84).lerp(grey_col,;
+	// GD: grey * 0.55).lerp(pick.call("hor"), dusk * 0.30)
+	for sm2 in _snow_mats {
+		let mut ssm = sm2 as ShaderMaterial;
+		ssm.set_shader_parameter("sun_dir", sun_dir);
+		ssm.set_shader_parameter("sparkle_color", pick.call("sun_col"));
+		ssm.set_shader_parameter("sparkle_amount", dim);
+		ssm.set_shader_parameter("shade_tint", snow_shade);
+	}
+	// winter grass snow field (batch 45), path snow (batch 46),
+	// deck snow (batch 47), bench / fence / handrail snow
+	// (batch 48), sign / lantern cap snow (batch 50), arch
+	// log / sign post snow (batch 51), thatch roof snow
+	// (batch 52), pedal-top snow (batch 61) and drum barrel
+	// snow (batch 62) share the drive
+	// GD: for gk2 in ["grass", "grass_park", "dirt", "gravel", "sandstone",
+	// GD: "sidewalk", "plaza", "platform_top", "wood_deck",
+	// GD: "wood_bench", "wood_rail", "wood_counter",
+	// GD: "wood_pedal_l", "wood_pedal_r", "wood_drum",
+	// GD: "bark_rail",
+	// GD: "bark_post_snow", "bark_log_snow", "bark_sign_post_snow",
+	// GD: "wood_cap", "stone_cap", "curb_stone", "sign_stone",
+	// GD: "sign_stone_dark", "lampshade", "thatch",
+	if true { // GD: "thatch_shrine"]:
+	}
+	let mut gm2 = MATS.get(gk2);
+	if gm2 is ShaderMaterial {
+		// GD: (gm2 as ShaderMaterial).set_shader_parameter(
+		// GD: "sun_dir", sun_dir)
+		// GD: (gm2 as ShaderMaterial).set_shader_parameter(
+		// GD: "sparkle_color", pick.call("sun_col"))
+		// GD: (gm2 as ShaderMaterial).set_shader_parameter(
+		// GD: "sparkle_amount", dim)
+		// GD: (gm2 as ShaderMaterial).set_shader_parameter(
+		// GD: "shade_tint", snow_shade)
+	}
+	// prop tops (batch 49) share the same snow drive
+	for pm3 in _prop_mat_cache.values() {
+		if pm3 is ShaderMaterial {
+			let mut psm2 = pm3 as ShaderMaterial;
+			psm2.set_shader_parameter("sun_dir", sun_dir);
+			// GD: psm2.set_shader_parameter("sparkle_color",
+			pick.call("sun_col"));
+			psm2.set_shader_parameter("sparkle_amount", dim);
+			psm2.set_shader_parameter("shade_tint", snow_shade);
+		}
+	}
+	// carousel canopy + awning canvas slopes (batch 53)
+	// + alighting canopy (batch 54) + ferris roofs/rim (55)
+	// + drop-tower top box / ring (56) + tower seats (57)
+	// + carousel horse backs / saddles (58) + trolley seats (59)
+	// + winch-bicycle saddle / grips (60) + pedal straps (61)
+	// + winch-drum rope wraps (62) + drum flanges (63)
+	// + pulley / sprocket rims (64)
+	for sm3 in _slope_snow_mats {
+		let mut ssm3 = sm3 as ShaderMaterial;
+		ssm3.set_shader_parameter("sun_dir", sun_dir);
+		ssm3.set_shader_parameter("sparkle_color", pick.call("sun_col"));
+		ssm3.set_shader_parameter("sparkle_amount", dim);
+		ssm3.set_shader_parameter("shade_tint", snow_shade);
+	}
+	// GD: for wk2 in ["wood_bench", "wood_rail", "wood_cap",
+	if true { // GD: "wood_pedal_l", "wood_pedal_r", "wood_drum"]:
+	}
+	let mut wm2 = MATS.get(wk2);
+	if wm2 != Variant::nil() and wm2.has_meta("cyl_mat") {
+		let mut csm = wm2.get_meta("cyl_mat") as ShaderMaterial;
+		if csm != Variant::nil() {
+			csm.set_shader_parameter("sun_dir", sun_dir);
+			// GD: csm.set_shader_parameter("sparkle_color",
+			pick.call("sun_col"));
+			csm.set_shader_parameter("sparkle_amount", dim);
+			csm.set_shader_parameter("shade_tint", snow_shade);
+		}
+	}
+	for pm2 in _grass_patch_mats {
+		let mut psm = pm2 as ShaderMaterial;
+		psm.set_shader_parameter("sun_dir", sun_dir);
+		psm.set_shader_parameter("sparkle_color", pick.call("sun_col"));
+		psm.set_shader_parameter("sparkle_amount", dim);
+		psm.set_shader_parameter("shade_tint", snow_shade);
+	}
+	if snow_flake_mat {
+		let mut flake_c = Color(0.98, 0.99, 1.0).lerp(;
+		pick.call("hor"), dusk * 0.38);
+		flake_c = flake_c.lerp(grey_col, grey * 0.45);
+		flake_c.a = 0.92;
+		snow_flake_mat.albedo_color = flake_c;
+	}
+	}
+	#[func]
+	pub fn _apply_weather_season(&mut self) -> () {
+	// lighting / sky / fog per weather + time of day; foliage per season
+	_update_daylight(true);
+	if env_ref {
+		env_ref.fog_density = 0.0014 if weather == "sunny" else (0.0022 if weather == "cloudy" else 0.0040);
+		let mut q = _quality_settings();
+		let mut fog_scale = 1.0 if weather == "sunny" else (0.74 if weather == "cloudy" else 0.52);
+		env_ref.fog_depth_begin = float(q["fog_begin"]) * fog_scale;
+		env_ref.fog_depth_end = float(q["fog_end"]) * fog_scale;
+	}
+	let mut season_now = _season();
+	if rain_node {
+		rain_node.visible = weather == "rain" and season_now != "winter";
+	}
+	if snow_node {
+		snow_node.visible = season_now == "winter";
+	}
+	if snow_ground_root {
+		snow_ground_root.visible = season_now == "winter";
+	}
+	_apply_all_season_outfits();
+	for p in passengers {
+		if p.has("umbrella") {
+			p["umbrella"].visible = weather == "rain" and season_now != "winter" \;
+			// GD: and p["phase"] in ["queue", "walk", "staged"]
+		}
+	}
+	let mut fol = {;
+	// GD: "spring": [Color(0.31, 0.52, 0.24), Color(0.41, 0.59, 0.28), Color(0.24, 0.47, 0.24)],
+	// GD: "summer": [Color(0.22, 0.45, 0.19), Color(0.29, 0.52, 0.21), Color(0.17, 0.40, 0.19)],
+	// GD: "autumn": [Color(0.65, 0.40, 0.18), Color(0.72, 0.50, 0.20), Color(0.56, 0.30, 0.16)],
+	// GD: "winter": [Color(0.72, 0.78, 0.76), Color(0.80, 0.84, 0.80), Color(0.62, 0.72, 0.68)],
+	// GD: }
+	let mut grass_c = {;
+	// GD: "spring": Color(0.31, 0.52, 0.24), "summer": Color(0.26, 0.47, 0.21),
+	// GD: "autumn": Color(0.44, 0.46, 0.25), "winter": Color(0.88, 0.91, 0.94),
+	// GD: }
+	let mut season = _season();
+	// foliage PBR: seasonal tint multiplier + luminance-preserving blend
+	// toward autumn/snow colours; evergreens (pine/palm) only take snow
+	let mut fol_season = {;
+	// GD: "spring": [Color(0.94, 1.08, 0.88), Color(0.36, 0.54, 0.26), 0.0],
+	// GD: "summer": [Color(0.80, 0.94, 0.76), Color(0.28, 0.48, 0.22), 0.0],
+	// GD: "autumn": [Color(1.38, 0.86, 0.44), Color(0.68, 0.38, 0.15), 0.34],
+	// GD: "winter": [Color(1.06, 1.10, 1.06), Color(0.84, 0.88, 0.86), 0.58],
+	// GD: }
+	let mut fol_evergreen = {;
+	// GD: "spring": [Color(0.96, 1.06, 0.90), Color(0.32, 0.52, 0.28), 0.0],
+	// GD: "summer": [Color(0.90, 1.0, 0.86), Color(0.26, 0.46, 0.24), 0.0],
+	// GD: "autumn": [Color(1.02, 0.98, 0.84), Color(0.44, 0.44, 0.24), 0.08],
+	// GD: "winter": [Color(1.04, 1.08, 1.04), Color(0.84, 0.88, 0.86), 0.34],
+	// GD: }
+	// GD: for fk in ["foliage1", "foliage2", "foliage3", "foliage_palm",
+	if true { // GD: "conifer", "tree_leaf", "tree_pine", "moss"]:
+	}
+	if not MATS.has(fk) {
+		continue;
+	}
+	if MATS[fk] is ShaderMaterial {
+		let mut fm = MATS[fk] as ShaderMaterial;
+		let mut table = fol_evergreen if fm.get_meta(;
+		// GD: "evergreen", false) else fol_season
+		let mut fbase = fm.get_meta("base_tint", Color.WHITE);
+		let mut fmul = table[season][0];
+		// GD: fm.set_shader_parameter("tint", Color(fbase.r * fmul.r,
+		// GD: fbase.g * fmul.g, fbase.b * fmul.b))
+		fm.set_shader_parameter("season_color", table[season][1]);
+		fm.set_shader_parameter("season_mix", table[season][2]);
+	}
+	} else if fk.begins_with("foliage") and fk.length() == 8 {
+		// GD: (MATS[fk] as StandardMaterial3D).albedo_color = \
+		// GD: fol[season][int(fk.substr(7)) - 1]
+	}
+	// natural rock: winter snow rests on the top; the moss mats
+	// dull toward autumn and hide under the snow in winter
+	if MATS.has("rock") and MATS["rock"] is ShaderMaterial {
+		let mut rm = MATS["rock"] as ShaderMaterial;
+		// GD: rm.set_shader_parameter("snow_mix",
+		// GD: 0.85 if season == "winter" else 0.0)
+		let mut moss_tints = {;
+		// GD: "spring": Color(0.92, 1.0, 0.86),
+		// GD: "summer": Color(0.86, 0.96, 0.80),
+		// GD: "autumn": Color(1.05, 0.92, 0.62),
+		// GD: "winter": Color(0.92, 1.0, 0.86),
+		// GD: }
+		rm.set_shader_parameter("moss_tint", moss_tints[season]);
+	}
+	// grass PBR: seasonal tint + flat-colour blend; winter also lays
+	// the batch-44 snow field over it (snow_amount, batch 45)
+	let mut grass_season = {;
+	// GD: "spring": [Color(1.0, 1.0, 1.0), 0.0],
+	// GD: "summer": [Color(0.90, 1.0, 0.86), 0.0],
+	// GD: "autumn": [Color(1.30, 1.02, 0.55), 0.28],
+	// GD: "winter": [Color(1.0, 1.0, 1.0), 0.60],
+	// GD: }
+	for gkey in ["grass", "grass_park"] {
+		if not MATS.has(gkey) {
+			continue;
+		}
+		if MATS[gkey] is ShaderMaterial {
+			let mut gm = MATS[gkey] as ShaderMaterial;
+			let mut base_tint = gm.get_meta("base_tint", Color.WHITE);
+			let mut mul = grass_season[season][0];
+			// GD: gm.set_shader_parameter("tint", Color(base_tint.r * mul.r,
+			// GD: base_tint.g * mul.g, base_tint.b * mul.b))
+			gm.set_shader_parameter("season_color", grass_c[season]);
+			gm.set_shader_parameter("season_mix", grass_season[season][1]);
+			// GD: gm.set_shader_parameter("snow_amount",
+			// GD: 1.0 if season == "winter" else 0.0)
+		}
+		} else {
+		// GD: (MATS[gkey] as StandardMaterial3D).albedo_color = \
+		// GD: grass_c[season].lightened(0.08) if gkey == "grass_park" \
+		// GD: else grass_c[season]
+	}
+	// path snow (batch 46): thin winter cover on dirt / gravel /
+	// cobble / paving; deck (47) and bench / fence / handrail
+	// caps (48) follow the same season switch. Cover thickness
+	// is set per material in _build_materials, other seasons
+	// untouched
+	// GD: for pk2 in ["dirt", "gravel", "sandstone", "sidewalk", "plaza",
+	// GD: "platform_top", "wood_deck", "wood_bench",
+	// GD: "wood_rail", "wood_counter", "wood_pedal_l",
+	// GD: "wood_pedal_r", "wood_drum", "bark_rail",
+	// GD: "bark_post_snow", "bark_log_snow", "bark_sign_post_snow",
+	// GD: "wood_cap", "stone_cap", "curb_stone", "sign_stone",
+	// GD: "sign_stone_dark", "lampshade", "thatch",
+	if true { // GD: "thatch_shrine"]:
+	}
+	if MATS.get(pk2) is ShaderMaterial {
+		// GD: (MATS[pk2] as ShaderMaterial).set_shader_parameter(
+		// GD: "snow_amount", 1.0 if season == "winter" else 0.0)
+	}
+	let mut pk_mat = MATS.get(pk2);
+	if pk_mat != Variant::nil() and pk_mat.has_meta("cyl_mat") {
+		let mut pk_cyl = pk_mat.get_meta("cyl_mat") as ShaderMaterial;
+		if pk_cyl != Variant::nil() {
+			// GD: pk_cyl.set_shader_parameter("snow_amount",
+			// GD: 1.0 if season == "winter" else 0.0)
+		}
+	}
+	// prop tops (batch 49) follow the same season switch
+	for pm4 in _prop_mat_cache.values() {
+		if pm4 is ShaderMaterial {
+			// GD: (pm4 as ShaderMaterial).set_shader_parameter(
+			// GD: "snow_amount", 1.0 if season == "winter" else 0.0)
+		}
+	}
+	// carousel canopy + awning canvas slopes (batch 53)
+	// + alighting canopy (batch 54) + ferris roofs/rim (55)
+	// + drop-tower top box / ring (56) + tower seats (57)
+	// + carousel horse backs / saddles (58) + trolley seats (59)
+	// + winch-bicycle saddle / grips (60) + pedal straps (61)
+	// + winch-drum rope wraps (62) + drum flanges (63)
+	// + pulley / sprocket rims (64)
+	for sm4 in _slope_snow_mats {
+		if sm4 is ShaderMaterial {
+			// GD: (sm4 as ShaderMaterial).set_shader_parameter(
+			// GD: "snow_amount", 1.0 if season == "winter" else 0.0)
+		}
+	}
+	// flower petals: autumn fade, winter snow cover (spring vivid,
+	// summer slightly sun-bleached)
+	let mut flower_season = {;
+	// GD: "spring": [Color(0.36, 0.54, 0.26), 0.0],
+	// GD: "summer": [Color(0.80, 0.74, 0.58), 0.10],
+	// GD: "autumn": [Color(0.62, 0.38, 0.18), 0.38],
+	// GD: "winter": [Color(0.86, 0.89, 0.88), 0.62],
+	// GD: }
+	for fm_v in _flower_mats {
+		if fm_v is ShaderMaterial {
+			// GD: (fm_v as ShaderMaterial).set_shader_parameter(
+			// GD: "season_color", flower_season[season][0])
+			// GD: (fm_v as ShaderMaterial).set_shader_parameter(
+			// GD: "season_mix", flower_season[season][1])
+		}
+		} else if fm_v is StandardMaterial3D {
+		let mut fbase2 = fm_v.get_meta("base_tint", Color.WHITE);
+		let mut fsc = flower_season[season][0];
+		let mut flum = fbase2.get_luminance();
+		// GD: (fm_v as StandardMaterial3D).albedo_color = fbase2.lerp(
+		// GD: Color(fsc.r, fsc.g, fsc.b) * (0.30 + flum * 1.55),
+		float(flower_season[season][1]));
+	}
+	for pm_v in _grass_patch_mats {
+		let mut pm = pm_v as ShaderMaterial;
+		let mut pbase = pm.get_meta("base_tint", Color.WHITE);
+		let mut pmul = grass_season[season][0];
+		// GD: pm.set_shader_parameter("tint", Color(pbase.r * pmul.r,
+		// GD: pbase.g * pmul.g, pbase.b * pmul.b))
+		pm.set_shader_parameter("season_color", grass_c[season]);
+		pm.set_shader_parameter("season_mix", grass_season[season][1]);
+		// GD: pm.set_shader_parameter("snow_amount",
+		// GD: 1.0 if season == "winter" else 0.0)
+	}
+	// near grass blades (batch 70): spring vivid, summer deep,
+	// autumn dry straw, winter buried under snow (nearly gone)
+	if grass_blade_mat {
+		let mut blade_season = {;
+		// GD: "spring": [Color(0.16, 0.34, 0.12), Color(0.42, 0.66, 0.26), 0.0],
+		// GD: "summer": [Color(0.11, 0.29, 0.09), Color(0.31, 0.55, 0.19), 0.0],
+		// GD: "autumn": [Color(0.30, 0.26, 0.10), Color(0.62, 0.50, 0.22), 0.15],
+		// GD: "winter": [Color(0.78, 0.83, 0.88), Color(0.92, 0.95, 0.98), 1.0],
+		// GD: }
+		// GD: grass_blade_mat.set_shader_parameter("base_color",
+		// GD: blade_season[season][0])
+		// GD: grass_blade_mat.set_shader_parameter("tip_color",
+		// GD: blade_season[season][1])
+		// GD: grass_blade_mat.set_shader_parameter("bury",
+		// GD: blade_season[season][2])
+	}
+	// fallen leaves (batch 71): sparse and dull in spring /
+	// summer, a full colourful scatter in autumn, nearly gone
+	// under the snow in winter
+	if leaf_litter_mat {
+		let mut leaf_season = {;
+		// GD: "spring": [0.20, 0.45, 0.0],
+		// GD: "summer": [0.13, 0.35, 0.0],
+		// GD: "autumn": [1.0, 1.0, 0.0],
+		// GD: "winter": [0.07, 0.25, 1.0],
+		// GD: }
+		// GD: leaf_litter_mat.set_shader_parameter("amount",
+		// GD: leaf_season[season][0])
+		// GD: leaf_litter_mat.set_shader_parameter("vivid",
+		// GD: leaf_season[season][1])
+		// GD: leaf_litter_mat.set_shader_parameter("bury",
+		// GD: leaf_season[season][2])
+	}
+	// tree-base mulch (batch 72): grass fringe follows the lawn,
+	// autumn drops leaf litter on the ring, winter caps it in snow
+	if tree_base_mat {
+		let mut base_season = {;
+		// GD: "spring": [Color(0.26, 0.46, 0.18), 0.06, 0.0],
+		// GD: "summer": [Color(0.22, 0.42, 0.15), 0.04, 0.0],
+		// GD: "autumn": [Color(0.44, 0.42, 0.18), 1.0, 0.0],
+		// GD: "winter": [Color(0.72, 0.78, 0.86), 0.05, 1.0],
+		// GD: }
+		// GD: tree_base_mat.set_shader_parameter("grass_color",
+		// GD: base_season[season][0])
+		// GD: tree_base_mat.set_shader_parameter("leaf_amt",
+		// GD: base_season[season][1])
+		// GD: tree_base_mat.set_shader_parameter("snow_amt",
+		// GD: base_season[season][2])
+	}
+	if prop_base_mat {
+		// prop bases (batch 73) share the tree-base season table
+		let mut prop_season = {;
+		// GD: "spring": [Color(0.26, 0.46, 0.18), 0.06, 0.0],
+		// GD: "summer": [Color(0.22, 0.42, 0.15), 0.04, 0.0],
+		// GD: "autumn": [Color(0.44, 0.42, 0.18), 1.0, 0.0],
+		// GD: "winter": [Color(0.72, 0.78, 0.86), 0.05, 1.0],
+		// GD: }
+		// GD: prop_base_mat.set_shader_parameter("grass_color",
+		// GD: prop_season[season][0])
+		// GD: prop_base_mat.set_shader_parameter("leaf_amt",
+		// GD: prop_season[season][1])
+		// GD: prop_base_mat.set_shader_parameter("snow_amt",
+		// GD: prop_season[season][2])
+	}
+	for dwm2 in _deadwood_mats.values() {
+		// deadwood (batch 85): autumn leaf shadow on cut faces
+		if dwm2 is ShaderMaterial {
+			// GD: (dwm2 as ShaderMaterial).set_shader_parameter("leaf_amt",
+			// GD: 1.0 if season == "autumn" else 0.05)
+		}
+	}
+	for mum2 in _mushroom_mats.values() {
+		// mushroom (batch 86): autumn leaf shadow on the cap
+		if mum2 is ShaderMaterial {
+			// GD: (mum2 as ShaderMaterial).set_shader_parameter("leaf_amt",
+			// GD: 1.0 if season == "autumn" else 0.05)
+		}
+	}
+	}
+	#[func]
+	pub fn _build_rain(&mut self) -> () {
+	// falling streaks as one MultiMesh around the park (visible on rainy days)
+	let mut mesh = BoxMesh.new();
+	mesh.size = Vector3(0.014, 0.55, 0.014);
+	let mut m = StandardMaterial3D.new();
+	m.albedo_color = Color(0.75, 0.84, 0.92, 0.55);
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA;
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED;
+	mesh.material = m;
+	rain_mm = MultiMesh.new();
+	rain_mm.transform_format = MultiMesh.TRANSFORM_3D;
+	rain_mm.mesh = mesh;
+	rain_mm.instance_count = 700;
+	rain_node = MultiMeshInstance3D.new();
+	rain_node.multimesh = rain_mm;
+	rain_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
+	rain_node.visible = false;
+	add_child(rain_node);
+	_update_rain(0.0);
+	}
+	#[func]
 	pub fn _update_rain(&mut self, t: f64) -> () {
 	if rain_node == Variant::nil() or not rain_node.visible {
 		return;
@@ -37,6 +845,7 @@ impl Main {
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA;
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED;
 	mesh.material = m;
+	snow_flake_mat = m;
 	snow_mm = MultiMesh.new();
 	snow_mm.transform_format = MultiMesh.TRANSFORM_3D;
 	snow_mm.mesh = mesh;
@@ -49,7 +858,8 @@ impl Main {
 	_update_snow(0.0);
 	snow_ground_root = Node3D.new();
 	add_child(snow_ground_root);
-	let mut snow_m = _pmat(Color(0.94, 0.96, 0.99), 0.96);
+	let mut snow_m = _snow_cover_mat();
+	snow_cover_mat = snow_m;
 	let mut r = RandomNumberGenerator.new();
 	r.seed = 20261216;
 	for i in 90 {
@@ -1811,6 +2621,63 @@ impl Main {
 	}
 	}
 	#[func]
+	pub fn _apply_person_lod(&mut self, p: Variant) -> () {
+	let mut far = camera.global_position.distance_to(;
+	// GD: p["node"].global_position) > 18.0
+	if p.get("lod_far", false) == far {
+		return;
+	}
+	p["lod_far"] = far;
+	_set_shadow_recursive(p["node"], not far);
+	if p.has("badge") {
+		p["badge"].visible = p["priority"] and not far;
+	}
+	for hn in p.get("hair_nodes", []) {
+		if is_instance_valid(hn) {
+			hn.visible = not far;
+		}
+	}
+	if p.has("season_outfits") {
+		let mut seated = p.get("cur_anim", "") in ["drive", "pedal"];
+		for outfit_set in p["season_outfits"] {
+			for key in outfit_set {
+				outfit_set[key].visible = (key == _season()) \;
+				// GD: and not far and not seated
+			}
+		}
+	}
+	let mut ap_lod = p.get("anim");
+	if ap_lod {
+		ap_lod.callback_mode_process = AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL \;
+		// GD: if (far or p.get("cur_anim", "") == "idle") \
+		// GD: else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
+		p["lod_accum"] = 0.0;
+	}
+	}
+	#[func]
+	pub fn _advance_person_manual(&mut self, p: Variant, delta: f64, cam_fwd: Vector3) -> () {
+	if not (p.get("lod_far", false) or p.get("cur_anim", "") == "idle") {
+		return;
+	}
+	p["lod_accum"] = minf(float(p.get("lod_accum", 0.0)) + delta, 0.25);
+	if float(p["lod_accum"]) < 0.1 {
+		return;
+	}
+	// behind the camera: keep the capped accumulation and skip
+	// the skinning work until the person is in front again
+	let mut to_person = p["node"].global_position \;
+	// GD: - camera.global_position
+	// GD: if to_person.length_squared() > 1.0 \
+	if true { // GD: and cam_fwd.dot(to_person.normalized()) < 0.0:
+	}
+	return;
+	let mut ap_far = p.get("anim");
+	if ap_far and ap_far.is_playing() {
+		ap_far.advance(float(p["lod_accum"]));
+	}
+	p["lod_accum"] = 0.0;
+	}
+	#[func]
 	pub fn _process(&mut self, delta: f64) -> () {
 	_update_daylight();
 	if ferris_wheel {
@@ -1829,11 +2696,12 @@ impl Main {
 			_auto_guide_batch(0);
 		}
 	}
-	// people LOD (Quaternius bodies are ~15k tris): beyond 34m guests
-	// stop casting shadows, hide hair/seasonal layers/badge/umbrella,
-	// and their AnimationPlayer switches to manual advance at ~10Hz
-	// (accumulated, so motion speed is unchanged). Android/Web keep the
-	// same logic; PC simply reaches the distance less often.
+	// people LOD (commit 507f872): beyond 18m guests and staff stop
+	// casting shadows and hide hair/seasonal layers/badge; idle
+	// people (queue, staff posts) are manual-advance at any
+	// distance. Manual advance runs at ~10Hz with the accumulated
+	// step capped at 0.25s, and people behind the camera are not
+	// advanced at all until they come back into view.
 	lod_timer -= delta;
 	if lod_timer <= 0.0 {
 		lod_timer = 0.5;
@@ -1841,43 +2709,23 @@ impl Main {
 			if p["phase"] == "gone" or not p["node"].visible {
 				continue;
 			}
-			let mut far = camera.global_position.distance_to(p["node"].global_position) > 34.0;
-			if p.get("lod_far", false) != far {
-				p["lod_far"] = far;
-				_set_shadow_recursive(p["node"], not far);
-				if p.has("badge") {
-					p["badge"].visible = p["priority"] and not far;
-				}
-				for hn in p.get("hair_nodes", []) {
-					if is_instance_valid(hn) {
-						hn.visible = not far;
-					}
-				}
-				if p.has("season_outfits") {
-					for outfit_set in p["season_outfits"] {
-						for key in outfit_set {
-							outfit_set[key].visible = (key == _season()) and not far;
-						}
-					}
-				}
-				let mut ap_lod = p.get("anim");
-				if ap_lod {
-					ap_lod.callback_mode_process = AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL if far else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE;
-					p["lod_accum"] = 0.0;
-				}
+			_apply_person_lod(p);
+		}
+		for st in staff {
+			if st.has("person") and is_instance_valid(st.get("node")) {
+				_apply_person_lod(st["person"]);
 			}
 		}
 	}
+	let mut cam_fwd = -camera.global_transform.basis.z;
 	for p in passengers {
-		if p.get("lod_far", false) and p["phase"] != "gone" {
-			p["lod_accum"] = float(p.get("lod_accum", 0.0)) + delta;
-			if float(p["lod_accum"]) >= 0.1 {
-				let mut ap_far = p.get("anim");
-				if ap_far and ap_far.is_playing() {
-					ap_far.advance(float(p["lod_accum"]));
-				}
-				p["lod_accum"] = 0.0;
-			}
+		if p["phase"] != "gone" {
+			_advance_person_manual(p, delta, cam_fwd);
+		}
+	}
+	for st in staff {
+		if st.has("person") and is_instance_valid(st.get("node")) {
+			_advance_person_manual(st["person"], delta, cam_fwd);
 		}
 	}
 	// air gates animate: each car's pair of doors swings toward the platform
@@ -1914,10 +2762,19 @@ impl Main {
 	// (ratchet clicks tooth by tooth, pawl blocks any swing back);
 	// staff then pull-test it (short tug against the pawl) to confirm.
 	// Opening at alighting is a smooth powered release swing up/forward.
-	let mut bar_sizes = Vector3i(bars.size(), train2_bars.size(), c2_bars.size());
+	// only the trains that exist join the bar cache (507f872)
+	let mut bar_sizes = Vector3i(bars.size(),;
+	// GD: train2_bars.size() if up_second_train else 0,
+	c2_bars.size() if c_lv[1] > 0 else 0);
 	if bar_sizes != _all_bars_sizes {
 		_all_bars_sizes = bar_sizes;
-		_all_bars_cache = bars + train2_bars + c2_bars;
+		_all_bars_cache = bars.duplicate();
+		if up_second_train {
+			_all_bars_cache += train2_bars;
+		}
+		if c_lv[1] > 0 {
+			_all_bars_cache += c2_bars;
+		}
 	}
 	for b in _all_bars_cache {
 		let mut piv = b["pivot"];
@@ -4314,6 +5171,1926 @@ impl Main {
 		camera.look_at(Vector3(10.5, 3.7, 18.8));
 		_update_daylight(true);
 	}
+	if true { // GD: 107:
+		// moss PBR: clumps on the stepped pyramid, close angle
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(7.5, 4.2, -6.0);
+		camera.look_at(Vector3(-0.5, 2.1, -12.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 108:
+		// rail PBR: along the east throat rails, low close angle
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(15.5, 4.35, 3.4);
+		camera.look_at(Vector3(0.0, 3.15, -0.3));
+		_update_daylight(true);
+	}
+	if true { // GD: 109:
+		// rail/support PBR: A-frame supports under the east climb
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(25.0, 4.6, 5.0);
+		camera.look_at(Vector3(16.0, 3.6, -3.5));
+		_update_daylight(true);
+	}
+	if true { // GD: 110:
+		// sleeper PBR: weathered ties + bolt plates, east throat
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(18.5, 4.15, 3.1);
+		camera.look_at(Vector3(9.0, 3.1, -0.4));
+		_update_daylight(true);
+	}
+	if true { // GD: 111:
+		// roof PBR: station roof top, oblique close angle
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(14.0, 13.0, 16.0);
+		camera.look_at(Vector3(-2.0, 7.4, 4.5));
+		_update_daylight(true);
+	}
+	if true { // GD: 112:
+		// roof PBR: underside / rafters from the platform
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(9.0, PLATFORM_Y + 1.6, 8.6);
+		camera.look_at(Vector3(-6.0, PLATFORM_Y + 4.0, 3.5));
+		_update_daylight(true);
+	}
+	if true { // GD: 113:
+		// canvas PBR: alighting canopy top, oblique close angle
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(12.0, PLATFORM_Y + 7.3, -10.5);
+		camera.look_at(Vector3(-5.0, PLATFORM_Y + 3.7, -3.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 114:
+		// canvas PBR: canopy underside from the alighting platform
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(8.5, PLATFORM_Y + 1.55, -0.9);
+		camera.look_at(Vector3(-6.0, PLATFORM_Y + 3.9, -3.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 115:
+		// facade PBR: background skyline north of the park
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(-8.0, 13.0, -48.0);
+		camera.look_at(Vector3(-42.0, 11.0, -100.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 116:
+		// brick PBR: sample brick building (shot-only placement)
+		state = State.WAIT_GATE;
+		// GD: boxm(self, Vector3(-24.0, 8.0, -62.0),
+		Vector3(15.0, 16.0, 12.0), MATS["brick"]);
+		// GD: boxm(self, Vector3(-24.0, 16.28, -62.0),
+		Vector3(15.55, 0.55, 12.55), MATS["concrete_dark"]);
+		camera.global_position = Vector3(-8.0, 7.0, -42.0);
+		camera.look_at(Vector3(-24.0, 7.5, -62.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 117:
+		// ferris PBR: painted rim/gondolas from the south-east
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(-40.0, 13.0, -43.0);
+		camera.look_at(Vector3(-58.0, 14.5, -64.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 118:
+		// concrete PBR: platform pillar footings, low close angle
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(8.6, 1.15, 13.6);
+		camera.look_at(Vector3(1.5, 0.35, 8.9));
+		_update_daylight(true);
+	}
+	if true { // GD: 119:
+		// asphalt/concrete PBR: sample road slab + curbs (shot-only)
+		state = State.WAIT_GATE;
+		// GD: boxm(self, Vector3(0.0, 0.06, 34.0),
+		Vector3(26.0, 0.12, 7.0), MATS["asphalt"]);
+		// GD: boxm(self, Vector3(0.0, 0.22, 30.35),
+		Vector3(26.0, 0.32, 0.35), MATS["concrete"]);
+		// GD: boxm(self, Vector3(0.0, 0.22, 37.65),
+		Vector3(26.0, 0.32, 0.35), MATS["concrete_dark"]);
+		camera.global_position = Vector3(11.5, 3.4, 42.5);
+		camera.look_at(Vector3(-4.0, 0.0, 33.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 120:
+		// line paint PBR: platform safety lines + floor numbers
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(6.8, PLATFORM_Y + 1.9, 6.4);
+		camera.look_at(Vector3(-2.5, PLATFORM_Y + 0.05, 1.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 121:
+		// paint PBR: snack-stall cream stripes + sample painted
+		// panels (red/teal/cream, shot-only placement)
+		state = State.WAIT_GATE;
+		for i in 3 {
+			let mut pm = [MATS["red_paint"], MATS["teal_paint"],;
+			// GD: MATS["cream"]][i]
+			// GD: boxm(self, Vector3(18.4 + i * 1.15, 0.75, 23.2),
+			Vector3(0.95, 1.5, 0.18), pm);
+			// GD: cylm(self, Vector3(18.4 + i * 1.15, 1.68, 23.2),
+			// GD: 0.16, 0.16, 0.16, pm, Vector3.ZERO, 20)
+		}
+		camera.global_position = Vector3(15.2, 2.3, 28.6);
+		camera.look_at(Vector3(19.6, 1.2, 21.4));
+		_update_daylight(true);
+	}
+	if true { // GD: 122:
+		// paint PBR 2: guide-board white / panel-trim yellow /
+		// decor orange sample panels (shot-only placement)
+		state = State.WAIT_GATE;
+		for i in 3 {
+			let mut pm2 = [MATS["white_paint"], MATS["yellow"],;
+			// GD: MATS["orange"]][i]
+			// GD: boxm(self, Vector3(18.4 + i * 1.15, 0.75, 23.2),
+			Vector3(0.95, 1.5, 0.18), pm2);
+			// GD: cylm(self, Vector3(18.4 + i * 1.15, 1.68, 23.2),
+			// GD: 0.16, 0.16, 0.16, pm2, Vector3.ZERO, 20)
+		}
+		camera.global_position = Vector3(15.2, 2.3, 28.6);
+		camera.look_at(Vector3(19.6, 1.2, 21.4));
+		_update_daylight(true);
+	}
+	if true { // GD: 123:
+		// bamboo/rope PBR: gate lane rails + air gate bars close
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(3.6, PLATFORM_Y + 1.55, 5.6);
+		camera.look_at(Vector3(0.9, PLATFORM_Y + 0.55, 1.3));
+		_update_daylight(true);
+	}
+	if true { // GD: 124:
+		// bamboo/rope PBR: sample poles + rope (shot-only placement)
+		state = State.WAIT_GATE;
+		for i in 3 {
+			// GD: cylm(self, Vector3(18.2 + i * 0.45, 0.75, 23.2),
+			// GD: 0.035, 0.035, 1.5, MATS["bamboo"], Vector3.ZERO, 12)
+		}
+		// GD: beam(self, Vector3(18.0, 1.35, 23.2), Vector3(19.3, 1.35, 23.2),
+		// GD: 0.035, MATS["bamboo"], 12)
+		// GD: beam(self, Vector3(18.0, 0.95, 23.2), Vector3(19.3, 0.65, 23.2),
+		// GD: 0.032, MATS["rope"], 12)
+		let mut coil2 = MeshInstance3D.new();
+		let mut tm2 = TorusMesh.new();
+		tm2.inner_radius = 0.16;
+		tm2.outer_radius = 0.24;
+		tm2.rings = 32;
+		tm2.ring_segments = 10;
+		tm2.material = MATS["rope"];
+		coil2.mesh = tm2;
+		coil2.position = Vector3(19.55, 0.55, 23.2);
+		add_child(coil2);
+		camera.global_position = Vector3(18.75, 1.15, 25.1);
+		camera.look_at(Vector3(18.8, 0.8, 23.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 125:
+		// leather PBR: trolley bench seat + lap-bar cushion close
+		c_lv[0] = 1;
+		_refresh_car_bodies(0);
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(4.35, PLATFORM_Y + 2.25, 3.1);
+		camera.look_at(Vector3(2.65, PLATFORM_Y + 0.68, 0.1));
+		_update_daylight(true);
+	}
+	if true { // GD: 126:
+		// leather PBR: winch-bike saddle / grips / pedal straps
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(12.75, PLATFORM_Y + 1.7, 5.0);
+		camera.look_at(Vector3(10.9, PLATFORM_Y + 0.95, 2.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 127:
+		// rubber PBR: winch-bike tires, low close angle
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(12.45, PLATFORM_Y + 0.95, 4.15);
+		camera.look_at(Vector3(11.15, PLATFORM_Y + 0.42, 2.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 128:
+		// rubber PBR: dispatch-panel lamp / button bases close
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(9.75, PLATFORM_Y + 1.85, 4.15);
+		camera.look_at(Vector3(8.6, PLATFORM_Y + 1.18, 2.45));
+		_update_daylight(true);
+	}
+	if true { // GD: 129:
+		// rubber PBR: trolley underframe / bogie close
+		_setup_seated(true);
+		state = State.READY;
+		camera.global_position = Vector3(4.8, PLATFORM_Y + 0.35, -1.5);
+		camera.look_at(Vector3(3.6, PLATFORM_Y + 0.18, -0.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 130:
+		// plastic/glass PBR: dispatch buttons + status display close
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(9.55, PLATFORM_Y + 1.78, 3.92);
+		camera.look_at(Vector3(8.58, PLATFORM_Y + 1.20, 2.48));
+		_update_daylight(true);
+	}
+	if true { // GD: 131:
+		// console PBR: dispatch-panel cabinet + sloped console top
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(7.05, PLATFORM_Y + 1.95, 5.35);
+		camera.look_at(Vector3(8.62, PLATFORM_Y + 0.72, 2.55));
+		_update_daylight(true);
+	}
+	if true { // GD: 132:
+		// washi/frosted-glass PBR: promenade lantern shade close
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(6.35, 3.18, 21.95);
+		camera.look_at(Vector3(5.0, 2.80, 20.3));
+		_update_daylight(true);
+	}
+	if true { // GD: 133:
+		// brass/frosted-bulb PBR: station hanging lamp close
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(3.85, PLATFORM_Y + 3.30, 6.65);
+		camera.look_at(Vector3(2.7, PLATFORM_Y + 3.74, 5.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 134:
+		// gold/brass PBR: finial sphere, hub disc, brass plate,
+		// dark bronze and gilt lettering samples (shot-only)
+		state = State.WAIT_GATE;
+		spherem(self, Vector3(17.9, 1.20, 23.2), 0.34, MATS["gold"]);
+		// GD: cylm(self, Vector3(18.75, 1.20, 23.2), 0.30, 0.30, 0.10,
+		// GD: MATS["gold"], Vector3(PI / 2, 0, 0), 24)
+		// GD: boxm(self, Vector3(19.65, 1.20, 23.2),
+		Vector3(0.72, 0.95, 0.08), MATS["brass_plate"]);
+		// GD: cylm(self, Vector3(20.5, 1.20, 23.2), 0.26, 0.30, 0.95,
+		// GD: MATS["bronze_dark"], Vector3.ZERO, 20)
+		_carved_text(self, Vector3(19.2, 2.15, 23.2), "金", 0.62);
+		camera.global_position = Vector3(19.2, 1.75, 26.2);
+		camera.look_at(Vector3(19.2, 1.25, 23.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 135:
+		// gold/brass PBR: entrance arch finials + gilt sign letters
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(13.6, 4.6, 25.6);
+		camera.look_at(Vector3(10.5, 4.15, 18.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 136:
+		// car paint PBR: Lv1 trolley lead car, painted stripe +
+		// lap-bar pad + lantern headlights (red car colour)
+		c_lv[0] = 1;
+		c_color[0] = 1;
+		_apply_car_colors();
+		_refresh_car_bodies(0);
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(4.9, PLATFORM_Y + 2.0, 3.8);
+		camera.look_at(Vector3(2.2, PLATFORM_Y + 0.40, 0.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 137:
+		// car paint PBR: Lv3 photo-style steel car, same angle
+		c_lv[0] = 3;
+		c_color[0] = 1;
+		_apply_car_colors();
+		_refresh_car_bodies(0);
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(4.9, PLATFORM_Y + 2.0, 3.8);
+		camera.look_at(Vector3(2.2, PLATFORM_Y + 0.40, 0.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 138:
+		// car paint PBR: lead-car prow + headlight lenses close
+		c_lv[0] = 1;
+		c_color[0] = 1;
+		_apply_car_colors();
+		_refresh_car_bodies(0);
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(7.4, PLATFORM_Y + 1.95, 3.2);
+		camera.look_at(Vector3(4.8, PLATFORM_Y + 0.40, 0.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 139:
+		// carousel PBR: canopy roof + horses, south-east wide
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(-25.5, 6.8, 48.0);
+		camera.look_at(Vector3(-40.0, 3.0, 34.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 140:
+		// carousel PBR: painted-wood horses + saddles close
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(-31.2, 2.35, 40.2);
+		camera.look_at(Vector3(-37.0, 1.35, 36.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 141:
+		// stall PBR: snack-stall striped awning + counter cans
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(20.6, 2.8, 22.4);
+		camera.look_at(Vector3(17.4, 1.85, 15.9));
+		_update_daylight(true);
+	}
+	if true { // GD: 142:
+		// stall PBR: expedition shop shelf cans + goods table
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(-9.6, 2.3, 20.6);
+		camera.look_at(Vector3(-15.4, 1.40, 15.5));
+		_update_daylight(true);
+	}
+	if true { // GD: 143:
+		// flag cloth PBR: expedition flag decor close (shot-only)
+		state = State.WAIT_GATE;
+		let mut flag_sample = _build_decor_node("flag");
+		flag_sample.position = Vector3(18.6, 0, 23.2);
+		flag_sample.rotation.y = -0.35;
+		add_child(flag_sample);
+		camera.global_position = Vector3(19.9, 3.15, 25.6);
+		camera.look_at(Vector3(18.85, 2.80, 23.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 144:
+		// flag cloth PBR: Kenney banners close (shot-only samples;
+		// the platform dress banners sit inside a _path_blocked
+		// rect and never actually place)
+		state = State.WAIT_GATE;
+		for bi in 2 {
+			let mut bsc = _kenney_scene("res://assets/kenney/fantasy-town-kit/banner-%s.glb";
+			// GD: % ("red" if bi == 0 else "green"))
+			if bsc {
+				let mut binst = bsc.instantiate();
+				binst.position = Vector3(18.1 + bi * 1.3, 0.55, 23.2);
+				binst.scale = Vector3.ONE * 1.8;
+				binst.rotation.y = std::f64::consts::PI / 2.0;
+				add_child(binst);
+				_fix_kenney_materials(binst);
+				_banner_cloth_apply(binst);
+			}
+		}
+		camera.global_position = Vector3(18.75, 2.0, 26.3);
+		camera.look_at(Vector3(18.75, 1.35, 23.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 145:
+		// flag cloth PBR: priority-lane gold carpet at queue entrance
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(14.9, 1.7, 24.6);
+		camera.look_at(Vector3(12.1, 0.25, 19.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 146:
+		// flower PBR: promenade flower bed (east) close
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(26.6, 1.55, 24.3);
+		camera.look_at(Vector3(23.7, 0.42, 20.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 147:
+		// flower PBR: flower-bed blooms macro
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(25.3, 1.05, 22.5);
+		camera.look_at(Vector3(23.9, 0.45, 20.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 148:
+		// clouds: sky over the park, low angle (morning/noon/
+		// evening/cloudy via --day-t= and --weather=)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(4.0, 2.0, 46.0);
+		camera.look_at(Vector3(-14.0, 48.0, -80.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 149:
+		// fountain water + torch flames close (shot-only samples)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		let mut fountain_sample = _build_decor_node("fountain");
+		fountain_sample.position = Vector3(15.5, 0, 25.5);
+		add_child(fountain_sample);
+		for tx in [13.7, 17.3] {
+			let mut torch_sample = _build_decor_node("torch");
+			torch_sample.position = Vector3(tx, 0, 27.0);
+			add_child(torch_sample);
+		}
+		camera.global_position = Vector3(19.6, 3.0, 30.8);
+		camera.look_at(Vector3(15.4, 1.05, 25.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 150:
+		// palm fronds: promenade palm from the walkway
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(16.5, 2.3, 35.5);
+		camera.look_at(Vector3(9.6, 3.8, 27.4));
+		_update_daylight(true);
+	}
+	if true { // GD: 151:
+		// palm fronds: crown close-up against the sky
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(13.8, 4.6, 32.8);
+		camera.look_at(Vector3(9.8, 4.5, 27.4));
+		_update_daylight(true);
+	}
+	if true { // GD: 152:
+		// natural rock PBR: sample boulders beside a masonry
+		// block (shot-only samples, morning/noon/evening)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_rock(Vector3(14.1, 0, 25.9), 0.55);
+		_rock(Vector3(15.6, 0, 25.2), 0.95);
+		_rock(Vector3(17.2, 0, 26.0), 0.7);
+		// GD: boxm(self, Vector3(15.6, 0.55, 23.6), Vector3(1.5, 1.1, 0.8),
+		// GD: MATS["stone_dark"])
+		camera.global_position = Vector3(19.6, 2.3, 30.6);
+		camera.look_at(Vector3(15.5, 0.55, 25.5));
+		_update_daylight(true);
+	}
+	if true { // GD: 153:
+		// natural rock PBR: boulder macro (moss cap + strata)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_rock(Vector3(15.6, 0, 25.2), 0.95);
+		_rock(Vector3(17.2, 0, 26.0), 0.7);
+		camera.global_position = Vector3(18.1, 1.35, 28.6);
+		camera.look_at(Vector3(15.9, 0.5, 25.4));
+		_update_daylight(true);
+	}
+	if true { // GD: 154:
+		// rooftop clutter PBR: north skyline roofs from above
+		// the park (tanks / penthouses / antennas on the skyline)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(26.0, 30.0, -34.0);
+		camera.look_at(Vector3(-18.0, 13.0, -104.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 155:
+		// rooftop clutter PBR: closer over the north rooftops
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(6.0, 33.0, -58.0);
+		camera.look_at(Vector3(-6.0, 15.0, -104.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 156:
+		// drop tower paint/leather PBR: full tower from the
+		// south-west (top box, red ring, yellow seats)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(66.0, 16.0, -26.0);
+		camera.look_at(Vector3(88.0, 16.0, -48.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 157:
+		// drop tower paint/leather PBR: ring + seats close,
+		// top box above
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(79.0, 24.5, -39.0);
+		camera.look_at(Vector3(88.0, 23.5, -48.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 158:
+		// fallback people cloth/skin/hair PBR: sample row
+		// (standing styles + seasonal outfits, shot-only)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		let mut sample_defs = [;
+		// GD: [Color(0.86, 0.52, 0.26), Color(0.32, 0.38, 0.54),
+		// GD: Color(0.94, 0.74, 0.58), Color(0.14, 0.11, 0.09), 0, 1.0],
+		// GD: [Color(0.36, 0.54, 0.78), Color(0.42, 0.40, 0.38),
+		// GD: Color(0.72, 0.50, 0.36), Color(0.07, 0.07, 0.09), 1, 0.97],
+		// GD: [Color(0.74, 0.30, 0.28), Color(0.28, 0.28, 0.30),
+		// GD: Color(0.97, 0.80, 0.66), Color(0.50, 0.34, 0.18), 2, 1.03],
+		// GD: [Color(0.20, 0.58, 0.55), Color(0.38, 0.32, 0.26),
+		// GD: Color(0.86, 0.62, 0.46), Color(0.32, 0.20, 0.11), 3, 0.95],
+		// GD: [Color(0.90, 0.76, 0.38), Color(0.48, 0.52, 0.42),
+		// GD: Color(0.94, 0.74, 0.58), Color(0.78, 0.78, 0.80), 5, 0.80],
+		// GD: ]
+		for i in sample_defs.size() {
+			let mut d = sample_defs[i];
+			let mut sp = _make_person(d[0], d[1], d[2], d[3],;
+			int(d[4]), float(d[5]));
+			sp["node"].position = Vector3(13.6 + float(i) * 1.05,;
+			// GD: 0, 25.6)
+			sp["node"].rotation.y = 0.35;
+			add_child(sp["node"]);
+			_attach_seasonal_outfit(sp, i * 3 + 1, i == 3);
+			_pose_neutral(sp);
+		}
+		camera.global_position = Vector3(18.1, 1.9, 29.3);
+		camera.look_at(Vector3(15.5, 1.0, 25.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 159:
+		// fallback people close: standing + seated pose on a
+		// bench (cloth weave / skin / hair strands, shot-only)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		let mut cp = _make_person(Color(0.36, 0.54, 0.78),;
+		// GD: Color(0.32, 0.38, 0.54), Color(0.94, 0.74, 0.58),
+		Color(0.14, 0.11, 0.09), 3, 1.0);
+		cp["node"].position = Vector3(14.7, 0, 25.8);
+		cp["node"].rotation.y = 0.30;
+		add_child(cp["node"]);
+		_attach_seasonal_outfit(cp, 4);
+		_pose_neutral(cp);
+		// GD: boxm(self, Vector3(16.35, 0.24, 25.75),
+		Vector3(1.15, 0.48, 0.62), MATS["wood_deck"]);
+		let mut sp2 = _make_person(Color(0.74, 0.30, 0.28),;
+		// GD: Color(0.42, 0.40, 0.38), Color(0.86, 0.62, 0.46),
+		Color(0.32, 0.20, 0.11), 1, 0.97);
+		sp2["node"].position = Vector3(16.35, 0.50, 25.85);
+		sp2["node"].rotation.y = std::f64::consts::PI + 0.30;
+		add_child(sp2["node"]);
+		_attach_seasonal_outfit(sp2, 7);
+		sp2["stand"].visible = false;
+		sp2["sit"].visible = true;
+		camera.global_position = Vector3(17.9, 1.9, 29.6);
+		camera.look_at(Vector3(15.5, 1.05, 25.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 160:
+		// ruins decor props: queue-island crates / barrels /
+		// excavation tools in their real spots (batch 39)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(10.6, 2.2, 18.6);
+		camera.look_at(Vector3(4.6, 0.55, 14.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 161:
+		// ruins decor props close: crate stack, barrel, plant
+		// pot and Kenney barrels in a sample row (shot-only)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_crate(Vector3(12.7, 0, 25.6), 0.66, 0.3);
+		_crate(Vector3(12.7, 0.66, 25.6), 0.52, -0.2);
+		_barrel(Vector3(13.8, 0, 25.7));
+		let mut plant_sample = _build_decor_node("plant");
+		plant_sample.position = Vector3(14.9, 0, 25.6);
+		add_child(plant_sample);
+		let mut kb = _kenney_instance(;
+		// GD: "res://assets/kenney/survival-kit/barrel.glb", self,
+		Vector3(16.1, 0, 25.7), 1.8, 0.4);
+		let mut kbo = _kenney_instance(;
+		// GD: "res://assets/kenney/survival-kit/barrel-open.glb", self,
+		Vector3(17.2, 0, 25.6), 1.8, 0.9);
+		_kenney_drum_apply(kb);
+		_kenney_drum_apply(kbo);
+		camera.global_position = Vector3(17.6, 1.85, 29.4);
+		camera.look_at(Vector3(14.8, 0.5, 25.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 162:
+		// staff accessories: all six posts in a sample row
+		// (cap/scarf/flag/broom/apron/toolbox/lamp, shot-only)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		// GD: for post in ["guide", "cleaning", "complaint", "shop",
+		if true { // GD: "maintenance", "operator"]:
+		}
+		_debug_add_staff("職員", 2, post);
+		_rebuild_staff_visuals();
+		for i in staff.size() {
+			let mut row_pos = Vector3(12.9 + float(i) * 1.12, 0, 25.6);
+			staff[i]["base_pos"] = row_pos;
+			staff[i]["base_rot_y"] = 0.35;
+			staff[i]["node"].global_position = row_pos;
+			staff[i]["node"].rotation = Vector3(0, 0.35, 0);
+		}
+		camera.global_position = Vector3(17.9, 1.95, 29.1);
+		camera.look_at(Vector3(15.35, 1.0, 25.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 163:
+		// lift motor unit close: teal body, cooling fins, wheel
+		// and chain beside the winch bicycle (batch 41)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		up_motor = true;
+		_apply_upgrades_visual();
+		camera.global_position = Vector3(12.85, PLATFORM_Y + 1.38, 6.85);
+		camera.look_at(Vector3(11.0, PLATFORM_Y + 0.70, 4.5));
+		_update_daylight(true);
+	}
+	if true { // GD: 164:
+		// expedition guide board close: map panel under the
+		// carved sign at the east end of the platform (batch 42)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(10.55, PLATFORM_Y + 1.72, 5.55);
+		camera.look_at(Vector3(11.35, PLATFORM_Y + 1.78, 8.42));
+		_update_daylight(true);
+	}
+	if true { // GD: 165:
+		// guest hand items sample row: umbrella + shopping bag
+		// + glasses on procedural guests (batch 43, shot-only)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		let mut sample_cols = [Color(0.86, 0.52, 0.26),;
+		// GD: Color(0.36, 0.54, 0.78), Color(0.48, 0.68, 0.40),
+		// GD: Color(0.82, 0.48, 0.58)]
+		for i in 4 {
+			let mut gp = _make_person(sample_cols[i],;
+			// GD: Color(0.32, 0.38, 0.54), Color(0.94, 0.74, 0.58),
+			Color(0.14, 0.11, 0.09), 2 if i % 2 == 0 else 5, 1.0);
+			add_child(gp["node"]);
+			_attach_guest_items(gp, i);
+			gp["umbrella"].visible = true;
+			gp["bag"].visible = true;
+			gp["node"].global_position = Vector3(;
+			// GD: 13.4 + float(i) * 1.35, 0, 25.6)
+			gp["node"].rotation = Vector3(0, 0.30, 0);
+		}
+		camera.global_position = Vector3(15.6, 1.95, 29.6);
+		camera.look_at(Vector3(15.3, 1.25, 25.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 166:
+		// winter park: snow patches + roof strips + falling
+		// snow from the promenade toward the station (batch 44;
+		// run with --season=winter, morning/noon/evening via
+		// --day-t=, overcast via --weather=cloudy)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_spawn_burst(14, true);
+		spawned_visitors = 19;
+		_update_wait_sign();
+		_update_snow(3.0);
+		camera.global_position = Vector3(17.5, 3.4, 29.5);
+		camera.look_at(Vector3(-2.0, 0.6, 12.5));
+		_update_daylight(true);
+	}
+	if true { // GD: 167:
+		// snow cover close-up: sample patches + a roof strip
+		// slab in the promenade (batch 44, shot-only; run with
+		// --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		// GD: for spec in [[Vector3(13.6, 0.055, 25.4), 1.7],
+		// GD: [Vector3(15.9, 0.055, 26.3), 1.15],
+		if true { // GD: [Vector3(14.9, 0.055, 23.9), 0.95]]:
+		}
+		let mut sp = cylm(self, spec[0], spec[1],;
+		// GD: spec[1] * 1.08, 0.055, snow_cover_mat,
+		// GD: Vector3.ZERO, 14)
+		sp.scale.z = 0.72;
+		sp.cast_shadow = \;
+		// GD: GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		let mut slab = boxm(self, Vector3(16.3, 0.30, 24.6),;
+		Vector3(1.5, 0.10, 0.9), snow_cover_mat);
+		slab.cast_shadow = \;
+		// GD: GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		camera.global_position = Vector3(15.1, 1.55, 29.3);
+		camera.look_at(Vector3(14.9, 0.05, 25.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 168:
+		// winter paths close-up: dirt / gravel / cobble /
+		// paving sample slabs on the promenade (batch 46,
+		// shot-only; run with --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		let mut slab_keys = ["dirt", "gravel", "sandstone",;
+		// GD: "sidewalk"]
+		for si in slab_keys.size() {
+			let mut slab2 = boxm(self,;
+			// GD: Vector3(10.8 + float(si) * 2.4, 0.12, 25.2),
+			Vector3(2.2, 0.12, 2.2), MATS[slab_keys[si]]);
+			slab2.cast_shadow = \;
+			// GD: GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		}
+		camera.global_position = Vector3(14.4, 2.7, 30.6);
+		camera.look_at(Vector3(14.4, 0.0, 24.4));
+		_update_daylight(true);
+	}
+	if true { // GD: 169:
+		// winter deck + stairs: alighting deck and east exit
+		// stair treads from the south-east (batch 47; run
+		// with --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(20.5, 5.6, -9.5);
+		camera.look_at(Vector3(5.0, 2.9, -2.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 170:
+		// winter bench / fence / handrails: bench slats, timber
+		// fence, queue rail and a sloped stair handrail sample
+		// on the promenade (batch 48, shot-only; run with
+		// --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		_bench(Vector3(13.1, 0, 25.5), std::f64::consts::PI);
+		_fence_run(Vector3(15.3, 0, 26.1), Vector3(18.7, 0, 26.1));
+		_queue_rail(Vector3(15.3, 0, 24.7), Vector3(18.7, 0, 24.7));
+		// GD: beam(self, Vector3(15.5, 0.85, 23.7),
+		// GD: Vector3(18.5, 1.75, 23.7), 0.04,
+		MATS.get("wood_rail", MATS["wood_dark"]));
+		for hi in 4 {
+			let mut hx = 15.5 + float(hi) * 1.0;
+			let mut hy = 0.85 + float(hi) * 0.30;
+			// GD: cylm(self, Vector3(hx, hy * 0.5, 23.7), 0.035, 0.04,
+			// GD: hy, MATS.get("wood_rail", MATS["wood_dark"]))
+		}
+		camera.global_position = Vector3(15.8, 2.6, 29.6);
+		camera.look_at(Vector3(15.6, 0.4, 25.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 171:
+		// winter prop tops: crate stack, barrel, plant pot,
+		// Kenney drum and a stall counter sample on the
+		// promenade (batch 49, shot-only; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		_crate(Vector3(12.6, 0, 25.6), 0.66, 0.3);
+		_crate(Vector3(12.6, 0.66, 25.6), 0.52, -0.2);
+		_barrel(Vector3(13.7, 0, 25.7));
+		let mut pot_sample = _build_decor_node("plant");
+		pot_sample.position = Vector3(14.7, 0, 25.6);
+		add_child(pot_sample);
+		let mut drum_sample = _kenney_instance(;
+		// GD: "res://assets/kenney/survival-kit/barrel.glb", self,
+		Vector3(15.8, 0, 25.7), 1.8, 0.4);
+		_kenney_drum_apply(drum_sample);
+		let mut counter_mat = MATS.get("wood_counter",;
+		// GD: MATS["wood_dark"])
+		// GD: boxm(self, Vector3(17.6, 1.02, 25.6),
+		Vector3(2.2, 0.09, 0.72), counter_mat);
+		for lx2 in [-0.95, 0.95] {
+			// GD: boxm(self, Vector3(17.6 + lx2, 0.49, 25.6),
+			Vector3(0.10, 0.98, 0.60), MATS["wood"]);
+		}
+		for ci2 in 3 {
+			// GD: cylm(self, Vector3(17.05 + ci2 * 0.55, 1.27, 25.6),
+			// GD: 0.13, 0.13, 0.42,
+			// GD: _can_mat([Color(0.80, 0.40, 0.24),
+			// GD: Color(0.40, 0.62, 0.34),
+			// GD: Color(0.88, 0.72, 0.30)][ci2]),
+			// GD: Vector3.ZERO, 12)
+		}
+		camera.global_position = Vector3(15.7, 2.5, 29.9);
+		camera.look_at(Vector3(15.4, 0.55, 25.5));
+		_update_daylight(true);
+	}
+	if true { // GD: 172:
+		// winter sign / stone lantern / lantern-post tops:
+		// carved sign on posts, stone lantern and a washi
+		// lantern post sample row on the promenade (batch 50,
+		// shot-only; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		for px3 in [12.25, 14.15] {
+			// GD: cylm(self, Vector3(px3, 1.15, 25.6), 0.07, 0.09,
+			// GD: 2.3, MATS["bark_sign_post_snow"])
+		}
+		// GD: beam(self, Vector3(12.05, 2.34, 25.6),
+		Vector3(14.35, 2.34, 25.6), 0.075, MATS["bark_log_snow"]);
+		_sign_board(self, Vector3(13.2, 1.52, 25.6), 2.2, 0.72);
+		// GD: _sign_text(self, Vector3(13.2, 1.52, 25.70), "入口",
+		// GD: "ENTRANCE", 0.44, 0.0, null, "", 1.9, 0.58)
+		// GD: boxm(self, Vector3(15.35, 0.55, 25.6),
+		Vector3(0.42, 1.1, 0.42), MATS["stone_dark"]);
+		// GD: boxm(self, Vector3(15.35, 1.32, 25.6),
+		Vector3(0.52, 0.44, 0.52), MATS["lampshade"]);
+		// GD: boxm(self, Vector3(15.35, 1.66, 25.6),
+		// GD: Vector3(0.78, 0.20, 0.78),
+		MATS.get("stone_cap", MATS["stone"]));
+		_lantern_post(Vector3(16.95, 0, 25.6), 2.5);
+		camera.global_position = Vector3(15.0, 3.3, 30.4);
+		camera.look_at(Vector3(14.9, 1.05, 25.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 173:
+		// winter entrance-arch log crossbeam + sign post
+		// tops: full-size arch replica and a sign on
+		// protruding posts on the promenade (batch 51,
+		// shot-only; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		let mut log_mat = MATS.get("bark_log_snow",;
+		// GD: MATS["bark_log"])
+		let mut sign_post_mat = MATS.get(;
+		// GD: "bark_sign_post_snow", MATS["bark_post"])
+		for ax4 in [11.1, 13.7] {
+			// GD: cylm(self, Vector3(ax4, 1.9, 25.6), 0.14, 0.18,
+			// GD: 3.8, log_mat)
+			_rock(Vector3(ax4, 0, 25.6), 0.55);
+		}
+		// GD: cylm(self, Vector3(12.4, 4.92, 25.6), 0.13, 0.13, 4.6,
+		// GD: log_mat, Vector3(0, 0, PI / 2), 12)
+		for ax5 in [11.1, 13.7] {
+			// GD: cylm(self, Vector3(ax5, 4.35, 25.6), 0.11, 0.14,
+			// GD: 1.15, log_mat)
+			// GD: spherem(self, Vector3(ax5, 5.02, 25.6), 0.15,
+			// GD: MATS["gold"])
+		}
+		_sign_board(self, Vector3(12.4, 4.02, 25.6), 4.7, 1.12);
+		// GD: _sign_text(self, Vector3(12.4, 4.02, 25.70), "入口",
+		// GD: "ENTRANCE", 0.58, 0.0, null, "", 4.25, 0.92)
+		for px4 in [16.3, 17.7] {
+			// GD: cylm(self, Vector3(px4, 1.15, 25.6), 0.06, 0.07,
+			// GD: 2.3, sign_post_mat)
+		}
+		_sign_board(self, Vector3(17.0, 1.52, 25.6), 2.2, 0.72);
+		// GD: _sign_text(self, Vector3(17.0, 1.52, 25.70), "待ち時間",
+		// GD: "WAIT TIME", 0.44, 0.0, null, "", 1.9, 0.58)
+		camera.global_position = Vector3(14.6, 5.6, 33.4);
+		camera.look_at(Vector3(14.4, 2.4, 25.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 174:
+		// winter thatch roofs: the big station slope and
+		// the expedition shop gable from the south-east
+		// (batch 52; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(16.0, 15.0, 30.0);
+		camera.look_at(Vector3(-6.0, 4.5, 9.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 175:
+		// winter thatch roofs, shop gable close-up so the
+		// ridge drift and course-line snow read (batch 52)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(-7.5, 7.5, 26.5);
+		camera.look_at(Vector3(-17.2, 3.6, 15.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 176:
+		// winter carousel canopy: red/cream radial roof
+		// from above south-east so the snow blanket and
+		// the stripes showing through both read
+		// (batch 53; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(-24.5, 11.5, 49.0);
+		camera.look_at(Vector3(-40.0, 3.6, 34.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 177:
+		// winter snack-stall awning: striped canvas slope
+		// from above the promenade (batch 53)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(21.2, 6.0, 23.2);
+		camera.look_at(Vector3(17.4, 2.2, 15.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 178:
+		// winter alighting canopy: the big flat canvas tent
+		// from above north-east so the snow blanket and
+		// the sag-span drifts both read
+		// (batch 54; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(18.0, 13.5, -17.0);
+		camera.look_at(Vector3(-3.0, 6.4, -3.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 179:
+		// winter alighting canopy close-up: seams, sag
+		// drifts and the front edge (batch 54)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(10.5, 10.8, -11.5);
+		camera.look_at(Vector3(1.5, 6.9, -3.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 180:
+		// winter ferris wheel: gondola roofs + rim top snow
+		// from the south-east, same angle as shot117
+		// (batch 55; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(-40.0, 13.0, -43.0);
+		camera.look_at(Vector3(-58.0, 14.5, -64.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 181:
+		// winter ferris close-up: top arc, rim snow line and
+		// the upper gondola roofs (batch 55)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(-44.0, 27.0, -48.0);
+		camera.look_at(Vector3(-58.0, 28.5, -64.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 182:
+		// winter drop tower: top box + red ring snow caps from
+		// above the south-west so both top faces read
+		// (batch 56; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(64.0, 40.0, -24.0);
+		camera.look_at(Vector3(88.0, 22.0, -48.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 183:
+		// winter drop tower close-up: ring snow cap, top box
+		// above, same angle as shot157 (batch 56)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(79.0, 24.5, -39.0);
+		camera.look_at(Vector3(88.0, 23.5, -48.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 184:
+		// Rocketbox people proof (default char_mode, no
+		// --chars override): seated riders in the train,
+		// queue guests snapped to their rows and staff
+		// (operator on the platform, guide at the merge)
+		// in one noon frame from the south-east
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		_setup_seated(true);
+		_spawn_burst(18, true);
+		spawned_visitors = 26;
+		_snap_queue_to_rows(0);
+		// stage the head of the queue at the air gates so
+		// waiting guests read clearly in the same frame as
+		// the seated riders and the operator (shot-only)
+		for i in mini(8, queue.size()) {
+			let mut g = queue[i];
+			let mut cx2 = CAR_OFFSETS[_seat_car(i)];
+			g["node"].global_position = Vector3(;
+			// GD: cx2 + (0.28 if i % 2 == 0 else -0.28),
+			// GD: PLATFORM_Y, 2.05 + float(i / 4) * 0.85)
+			g["node"].rotation = Vector3(0, std::f64::consts::PI, 0);
+			_pose_neutral(g);
+		}
+		_debug_add_staff("佐藤 葵", 2, "operator");
+		_debug_add_staff("鈴木 健", 3, "guide");
+		_rebuild_staff_visuals();
+		_update_wait_sign();
+		state = State.WAIT_GATE;
+		let mut proof_models = 0;
+		for p in riders + queue {
+			if p.has("model") {
+				proof_models += 1;
+			}
+		}
+		for st in staff {
+			if st.has("person") and st["person"].has("model") {
+				proof_models += 1;
+			}
+		}
+		// GD: print("[proof] char_mode=", char_mode,
+		// GD: " riders=", riders.size(), " queue=", queue.size(),
+		// GD: " staff=", staff.size(),
+		// GD: " rocketbox_model_nodes=", proof_models)
+		// remember idle animation positions so _capture_shot
+		// can prove manual advance kept people moving (65)
+		if not queue.is_empty() and queue[0].get("anim") {
+			_proof_anim_start["guest"] = queue[0];
+			_proof_anim_start["guest_pos"] = \;
+			// GD: (queue[0]["anim"] as AnimationPlayer).current_animation_position
+		}
+		// GD: if not staff.is_empty() and staff[0].has("person") \
+		if true { // GD: and staff[0]["person"].get("anim"):
+		}
+		_proof_anim_start["staff"] = staff[0]["person"];
+		_proof_anim_start["staff_pos"] = \;
+		// GD: (staff[0]["person"]["anim"] as AnimationPlayer).current_animation_position
+		hud_layer.visible = false;
+		camera.global_position = Vector3(7.8, 5.9, -6.2);
+		camera.look_at(Vector3(-0.8, 3.5, 1.4));
+		_update_daylight(true);
+	}
+	if true { // GD: 185:
+		// winter drop tower seats close-up: mustard leather
+		// seat tops under the red ring from above the
+		// south-west (batch 57; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(80.5, 25.5, -40.5);
+		camera.look_at(Vector3(88.0, 20.6, -48.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 186:
+		// winter carousel horses close-up: painted-wood backs
+		// and red leather saddle tops from above the
+		// south-east (batch 58; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(-32.6, 3.6, 39.8);
+		camera.look_at(Vector3(-36.3, 1.45, 36.7));
+		_update_daylight(true);
+	}
+	if true { // GD: 187:
+		// winter trolley seats: bench / backrest / lap-bar
+		// pad tops, same angle as shot125 (batch 59;
+		// --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		c_lv[0] = 1;
+		_refresh_car_bodies(0);
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(4.35, PLATFORM_Y + 2.25, 3.1);
+		camera.look_at(Vector3(2.65, PLATFORM_Y + 0.68, 0.1));
+		_update_daylight(true);
+	}
+	if true { // GD: 188:
+		// winter trolley seats close-up: Lv3 dark leather
+		// bench / backrest / headrest tops and the lap-bar
+		// pad from above the platform (batch 59)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		c_lv[0] = 3;
+		_refresh_car_bodies(0);
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(3.9, PLATFORM_Y + 1.85, 2.2);
+		camera.look_at(Vector3(2.55, PLATFORM_Y + 0.72, 0.05));
+		_update_daylight(true);
+	}
+	if true { // GD: 189:
+		// winter winch-bicycle saddle + grips close-up from
+		// above the south-east (batch 60; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(11.55, PLATFORM_Y + 2.45, 4.75);
+		camera.look_at(Vector3(11.02, PLATFORM_Y + 1.08, 2.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 190:
+		// winter winch-bicycle pedal tops + leather straps
+		// close-up from above the south-east, crank turned
+		// so both level pedals read (batch 61;
+		// --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		pedal_angle = 0.65;
+		_pose_avatar();
+		_update_snow(3.0);
+		camera.global_position = Vector3(11.42,;
+		// GD: PLATFORM_Y + 1.12, 3.42)
+		camera.look_at(Vector3(10.99, PLATFORM_Y + 0.50, 2.60));
+		_update_daylight(true);
+	}
+	if true { // GD: 191:
+		// winter winch drum top + rope wraps close-up from
+		// above the south-east, drum turned with the crank
+		// (batch 62; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		pedal_angle = 0.65;
+		_pose_avatar();
+		_update_snow(3.0);
+		camera.global_position = Vector3(11.62,;
+		// GD: PLATFORM_Y + 1.28, 3.02)
+		// GD: camera.look_at(Vector3(11.0,
+		// GD: PLATFORM_Y + 0.60, 1.92))
+		_update_daylight(true);
+	}
+	if true { // GD: 192:
+		// winter winch-drum flange top edges close-up from
+		// above the south-east, drum turned with the crank
+		// (batch 63; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		pedal_angle = 0.65;
+		_pose_avatar();
+		_update_snow(3.0);
+		camera.global_position = Vector3(11.70,;
+		// GD: PLATFORM_Y + 1.65, 2.85)
+		// GD: camera.look_at(Vector3(11.0,
+		// GD: PLATFORM_Y + 0.62, 1.92))
+		_update_daylight(true);
+	}
+	if true { // GD: 193:
+		// winter platform-corner pulley top edge close-up
+		// from above the south-east (batch 64;
+		// --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(12.42,;
+		// GD: PLATFORM_Y + 1.62, 2.82)
+		// GD: camera.look_at(Vector3(11.85,
+		// GD: PLATFORM_Y + 1.08, 1.95))
+		_update_daylight(true);
+	}
+	if true { // GD: 194:
+		// winter lift-base sprocket top edge close-up from
+		// above the south-east (batch 64; --season=winter)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		_update_snow(3.0);
+		camera.global_position = Vector3(19.05,;
+		// GD: 2.25, -0.85)
+		camera.look_at(Vector3(18.2, 1.33, -1.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 195:
+		// sky: west over the park toward the evening sun
+		// (batch 65; morning/noon/evening via --day-t=,
+		// overcast via --weather=cloudy)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(48.0, 18.0, -34.0);
+		camera.look_at(Vector3(-52.0, 22.0, 30.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 196:
+		// horizon: low westward view over the park toward
+		// the ground-plane edge (batch 66; --day-t= /
+		// --weather= / --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(24.0, 3.2, 24.0);
+		camera.look_at(Vector3(-70.0, 5.0, -14.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 197:
+		// aerial perspective: north-west skyline + backdrop
+		// trees over near park trees (batch 67; --day-t= /
+		// --weather= / --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(30.0, 14.0, 38.0);
+		camera.look_at(Vector3(-40.0, 10.0, -95.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 198:
+		// aerial perspective 2: ferris wheel + north skyline
+		// rooftops (batch 68; --day-t= / --weather= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(34.0, 16.0, 30.0);
+		camera.look_at(Vector3(-45.0, 14.0, -80.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 199:
+		// aerial perspective 2: drop tower + east skyline
+		// from across the park (batch 68)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(28.0, 10.0, 22.0);
+		camera.look_at(Vector3(88.0, 20.0, -48.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 200:
+		// aerial perspective 3: carousel canopy + horses
+		// from across the park (batch 69; --day-t= /
+		// --weather= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(34.0, 10.0, 46.0);
+		camera.look_at(Vector3(-40.0, 3.0, 34.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 201:
+		// aerial perspective 3: distant wooden coaster
+		// logs from across the park (batch 69)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(30.0, 20.0, 30.0);
+		camera.look_at(Vector3(-55.0, 8.0, -38.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 202:
+		// grass blades: promenade east flower bed + north lawn
+		// edge, low close angle (batch 70; --day-t= /
+		// --season= / --weather= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(14.0, 1.45, 32.5);
+		camera.look_at(Vector3(27.0, 0.15, 21.5));
+		_update_daylight(true);
+	}
+	if true { // GD: 203:
+		// path edge: promenade south curb line + fallen leaves,
+		// low close angle (batch 71; --day-t= / --season= /
+		// --weather= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(15.5, 1.15, 30.8);
+		camera.look_at(Vector3(26.5, 0.05, 24.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 204:
+		// tree bases: promenade palm + park trees, low close
+		// angle on the trunk/ground junction (batch 72;
+		// --day-t= / --season= / --weather= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(16.8, 1.35, 31.8);
+		camera.look_at(Vector3(21.5, 0.1, 27.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 205:
+		// hedge / bench / lantern bases: promenade east end,
+		// low angle on the ground junction (batch 73;
+		// --day-t= / --season= / --weather= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(-13.6, 1.5, 30.6);
+		camera.look_at(Vector3(-18.6, 0.15, 24.7));
+		_update_daylight(true);
+	}
+	if true { // GD: 206:
+		// statue / column plinth bases: ruins west pair, low
+		// angle on the stone/ground junction (batch 74;
+		// --day-t= / --season= / --weather= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(-6.4, 1.35, -1.7);
+		camera.look_at(Vector3(-7.4, 0.45, -8.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 207:
+		// stone tablet base by the queue, low close angle
+		// (batch 74; --season= / --weather= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(-5.9, 1.1, 16.7);
+		camera.look_at(Vector3(-4.0, 0.3, 14.4));
+		_update_daylight(true);
+	}
+	if true { // GD: 208:
+		// pyramid + crumbling perimeter wall bases, oblique
+		// angle over the ruins (batch 75; --day-t= /
+		// --season= / --weather= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(11.0, 3.4, -6.2);
+		camera.look_at(Vector3(-7.0, 0.2, -19.0));
+		_update_daylight(true);
+	}
+	if true { // GD: 209:
+		// support-foot bases: A-frame feet under the east
+		// climb, low angle on the footing/ground junction
+		// (batch 76; --season= / --weather= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(24.5, 2.3, 4.8);
+		camera.look_at(Vector3(16.5, 0.5, -4.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 210:
+		// fence / queue-rail post bases: switchback rails
+		// from the entrance side, low angle on the post /
+		// ground junction (batch 77; --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(-11.5, 1.8, 15.4);
+		camera.look_at(Vector3(8.0, 0.1, 13.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 211:
+		// thin-post bases: priority entrance log pillars,
+		// wait / priority sign posts and decor torch / flag /
+		// sign samples, low angle on the post / ground
+		// junction (batch 78; --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		// GD: for sample in [["sign", Vector3(15.9, 0.06, 25.3)],
+		// GD: ["torch", Vector3(17.3, 0.06, 24.9)],
+		if true { // GD: ["flag", Vector3(18.6, 0.06, 24.5)]]:
+		}
+		let mut snode = _build_decor_node(sample[0]);
+		snode.position = sample[1];
+		add_child(snode);
+		camera.global_position = Vector3(19.6, 2.6, 30.6);
+		camera.look_at(Vector3(13.2, 0.2, 20.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 212:
+		// decor prop bases: bench / lantern / statue /
+		// plant / fountain samples in a row, low angle on
+		// the foot / ground junction (batch 79;
+		// --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		// GD: for sample in [["bench", Vector3(9.6, 0.06, 25.2), 0.12],
+		// GD: ["lantern", Vector3(12.3, 0.06, 24.9), 0.0],
+		// GD: ["statue", Vector3(14.1, 0.06, 25.1), -0.15],
+		// GD: ["plant", Vector3(16.1, 0.06, 24.8), 0.0],
+		if true { // GD: ["fountain", Vector3(19.2, 0.06, 24.6), 0.0]]:
+		}
+		let mut snode = _build_decor_node(sample[0]);
+		snode.position = sample[1];
+		snode.rotation.y = float(sample[2]);
+		add_child(snode);
+		camera.global_position = Vector3(18.2, 2.1, 31.6);
+		camera.look_at(Vector3(13.6, 0.3, 24.2));
+		_update_daylight(true);
+	}
+	if true { // GD: 213:
+		// detail-scatter crate / barrel bases: the same
+		// parts the PC detail layer scatters, in a row,
+		// low angle on the foot / ground junction
+		// (batch 80; --season= variants). Merged builds
+		// have no detail layer, so no samples either.
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		if pc_detail_root {
+			let mut feet = [];
+			// GD: for sample in [[0, Vector3(10.8, 0.06, 25.1), 0.72, 0.4],
+			// GD: [1, Vector3(12.4, 0.06, 24.8), 0.0, 0.0],
+			// GD: [0, Vector3(13.8, 0.06, 25.2), 0.55, -0.3],
+			// GD: [1, Vector3(15.2, 0.06, 24.8), 0.0, 0.0],
+			if true { // GD: [0, Vector3(16.7, 0.06, 25.1), 0.80, 0.15]]:
+			}
+			let mut spos = sample[1];
+			_contact_shadow(spos, 0.75);
+			if int(sample[0]) == 0 {
+				// GD: feet.append([spos, Vector3(
+				// GD: float(sample[2]) * 0.5 + 0.30, 0.26,
+				// GD: float(sample[2]) * 0.5 + 0.30),
+				float(sample[3]), 3]);
+				let mut ssc = sample[2];
+				// GD: _detail_part("box",
+				// GD: spos + Vector3(0, ssc * 0.5, 0),
+				// GD: Vector3.ONE * ssc, _prop_mat(0),
+				// GD: Vector3(0, float(sample[3]), 0),
+				// GD: true, 100.0)
+				if ssc > 0.7 {
+					// GD: _detail_part("box", spos + Vector3(0.08,
+					// GD: ssc + ssc * 0.36, -0.05),
+					// GD: Vector3.ONE * ssc * 0.72,
+					// GD: _prop_mat(0),
+					Vector3(0, -0.2, 0), true, 100.0);
+				}
+			}
+			} else {
+			// GD: feet.append([spos, Vector3(0.58, 0.30, 0.58),
+			// GD: 0.0, 2])
+			// GD: _detail_part("cyl", spos + Vector3(0, 0.42, 0),
+			// GD: Vector3(0.66, 0.84, 0.66), _prop_mat(1),
+			// GD: Vector3.ZERO, true, 100.0)
+			// GD: _detail_part("cyl", spos + Vector3(0, 0.68, 0),
+			// GD: Vector3(0.69, 0.06, 0.69),
+			// GD: MATS["steel_dark"], Vector3.ZERO,
+			// GD: false, 100.0)
+		}
+		// the same mode 3 / 2 rings the scatter registers
+		// in prop_base_spots (batch 80), as one MultiMesh
+		let mut fmm = MultiMesh.new();
+		fmm.transform_format = MultiMesh.TRANSFORM_3D;
+		fmm.use_colors = true;
+		fmm.mesh = _tree_base_mesh();
+		fmm.instance_count = feet.size();
+		for i in feet.size() {
+			let mut fpos = feet[i][0];
+			// GD: fmm.set_instance_transform(i, Transform3D(
+			Basis(Vector3.UP, float(feet[i][2]));
+			// GD: .scaled(feet[i][1]),
+			Vector3(fpos.x, 0.064, fpos.z)));
+			// GD: fmm.set_instance_color(i, Color(1, 1, 1,
+			float(feet[i][3]) + 0.13 + float(i) * 0.31));
+		}
+		let mut fring = MultiMeshInstance3D.new();
+		fring.name = "DetailPropBaseSample";
+		fring.multimesh = fmm;
+		fring.material_override = _prop_base_material();
+		fring.cast_shadow = \;
+		// GD: GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fring.custom_aabb = AABB(Vector3(9, -0.2, 23),;
+		Vector3(10, 0.6, 5));
+		add_child(fring);
+		camera.global_position = Vector3(18.6, 2.0, 31.2);
+		camera.look_at(Vector3(13.4, 0.25, 24.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 214:
+		// fixed crate / barrel feet in the queue islands
+		// (batch 81; --season= variants), real placements
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(9.0, 1.8, 17.9);
+		camera.look_at(Vector3(5.0, 0.2, 14.1));
+		_update_daylight(true);
+	}
+	if true { // GD: 215:
+		// Kenney survival-barrel feet: the dressing barrels
+		// sit under the station stairs, so sample the same
+		// model + mode-2 ring in a row (batch 81;
+		// --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		let mut kfeet = [];
+		// GD: for sample in [["barrel", Vector3(11.6, 0.06, 25.0), 0.0],
+		// GD: ["barrel-open", Vector3(12.9, 0.06, 24.8), 0.7],
+		if true { // GD: ["barrel", Vector3(14.2, 0.06, 25.1), 0.3]]:
+		}
+		let mut kpos = sample[1];
+		_contact_shadow(kpos, 0.5);
+		let mut kinst = _kenney_instance(;
+		// GD: "res://assets/kenney/survival-kit/"
+		// GD: + String(sample[0]) + ".glb", self, kpos,
+		// GD: 1.8, float(sample[2]))
+		_kenney_drum_apply(kinst);
+		kfeet.append(kpos);
+		let mut kmm = MultiMesh.new();
+		kmm.transform_format = MultiMesh.TRANSFORM_3D;
+		kmm.use_colors = true;
+		kmm.mesh = _tree_base_mesh();
+		kmm.instance_count = kfeet.size();
+		for i in kfeet.size() {
+			let mut kpos2 = kfeet[i];
+			// GD: kmm.set_instance_transform(i, Transform3D(
+			Basis(Vector3.UP, float(i) * 1.7);
+			// GD: .scaled(Vector3(0.46, 0.30, 0.46)),
+			Vector3(kpos2.x, 0.064, kpos2.z)));
+			// GD: kmm.set_instance_color(i, Color(1, 1, 1,
+			// GD: 2.0 + 0.21 + float(i) * 0.29))
+		}
+		let mut kring = MultiMeshInstance3D.new();
+		kring.name = "KenneyBarrelBaseSample";
+		kring.multimesh = kmm;
+		kring.material_override = _prop_base_material();
+		kring.cast_shadow = \;
+		// GD: GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		kring.custom_aabb = AABB(Vector3(10, -0.2, 23),;
+		Vector3(6, 0.6, 4));
+		add_child(kring);
+		camera.global_position = Vector3(16.8, 1.9, 30.6);
+		camera.look_at(Vector3(12.7, 0.2, 24.7));
+		_update_daylight(true);
+	}
+	if true { // GD: 216:
+		// natural-rock feet: fixed _rock boulders, a PC-detail
+		// scatter rock and Kenney rocks in a row, low angle on
+		// the foot / ground junction (batch 82;
+		// --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		// the same mode-3 rings the builders register
+		// (batch 82), as one MultiMesh; sample footprints
+		// are pre-drawn so ring size/yaw match each rock
+		let mut rfeet = [];
+		// GD: for sample in [[Vector3(10.6, 0.06, 25.2), 0.42],
+		if true { // GD: [Vector3(12.3, 0.06, 24.9), 0.95]]:
+		}
+		let mut spos = sample[0];
+		let mut ssc = sample[1];
+		let mut saved_state = rng.state;
+		let mut ssx = rng.randf_range(0.9, 1.35);
+		rng.randf_range(0.55, 0.8);
+		let mut ssz = rng.randf_range(0.9, 1.2);
+		rng.state = saved_state;
+		_rock(spos, ssc);
+		// GD: rfeet.append([spos, Vector3(ssc * ssx * 1.18 + 0.34,
+		// GD: 0.28, ssc * ssz * 1.18 + 0.34), 0.0])
+		if pc_detail_root {
+			let mut drng = RandomNumberGenerator.new();
+			drng.seed = 20261282;
+			let mut dsize = Vector3(0.72 * drng.randf_range(1.7, 2.5),;
+			// GD: 0.72 * drng.randf_range(0.9, 1.3),
+			// GD: 0.72 * drng.randf_range(1.5, 2.2))
+			drng.randf_range(-0.12, 0.12);
+			let mut dyaw = drng.randf() * std::f64::consts::TAU;
+			drng.seed = 20261282;
+			_detail_rock(drng, Vector3(14.2, 0.06, 25.1), 0.72);
+			// GD: rfeet.append([Vector3(14.2, 0.06, 25.1), Vector3(
+			// GD: dsize.x * 0.59 + 0.30, 0.28,
+			// GD: dsize.z * 0.59 + 0.30), dyaw])
+		}
+		let mut krock = _kenney_instance(;
+		// GD: "res://assets/kenney/nature-kit/rock_largeA.glb",
+		// GD: self, Vector3(16.0, 0.06, 25.0), 2.0, 0.7)
+		_kenney_rock_apply(krock);
+		// GD: rfeet.append([Vector3(16.0, 0.06, 25.0), Vector3(
+		// GD: 0.393 * 2.0 * 1.15 + 0.30, 0.28,
+		// GD: 0.508 * 2.0 * 1.15 + 0.30), 0.7])
+		let mut krock2 = _kenney_instance(;
+		// GD: "res://assets/kenney/nature-kit/rock_smallA.glb",
+		// GD: self, Vector3(17.6, 0.06, 25.2), 2.2, -0.4)
+		_kenney_rock_apply(krock2);
+		// GD: rfeet.append([Vector3(17.6, 0.06, 25.2), Vector3(
+		// GD: 0.181 * 2.2 * 1.15 + 0.30, 0.28,
+		// GD: 0.181 * 2.2 * 1.15 + 0.30), -0.4])
+		let mut rmm = MultiMesh.new();
+		rmm.transform_format = MultiMesh.TRANSFORM_3D;
+		rmm.use_colors = true;
+		rmm.mesh = _tree_base_mesh();
+		rmm.instance_count = rfeet.size();
+		for i in rfeet.size() {
+			let mut fpos = rfeet[i][0];
+			// GD: rmm.set_instance_transform(i, Transform3D(
+			Basis(Vector3.UP, float(rfeet[i][2]));
+			// GD: .scaled(rfeet[i][1]),
+			Vector3(fpos.x, 0.064, fpos.z)));
+			// GD: rmm.set_instance_color(i, Color(1, 1, 1,
+			// GD: 3.05 + float(i) * 0.17))
+		}
+		let mut rring = MultiMeshInstance3D.new();
+		rring.name = "RockBaseSample";
+		rring.multimesh = rmm;
+		rring.material_override = _prop_base_material();
+		rring.cast_shadow = \;
+		// GD: GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		rring.custom_aabb = AABB(Vector3(9, -0.2, 23),;
+		Vector3(11, 0.6, 5));
+		add_child(rring);
+		camera.global_position = Vector3(18.7, 1.7, 30.1);
+		camera.look_at(Vector3(13.9, 0.25, 24.9));
+		_update_daylight(true);
+	}
+	if true { // GD: 217:
+		// natural-rock feet at the real entrance arch
+		// (batch 82; --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(15.8, 2.3, 24.6);
+		camera.look_at(Vector3(10.4, 0.4, 18.6));
+		_update_daylight(true);
+	}
+	if true { // GD: 218:
+		// bush feet: a PC-detail bush and the three Kenney
+		// plant_bush models in a row, low angle on the
+		// foot / ground junction (batch 83;
+		// --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		if pc_detail_root {
+			let mut brng = RandomNumberGenerator.new();
+			brng.seed = 20261283;
+			_detail_bush(brng, Vector3(10.8, 0.06, 25.1), 1.05);
+		}
+		// GD: _kenney_instance(
+		// GD: "res://assets/kenney/nature-kit/plant_bush.glb",
+		// GD: self, Vector3(13.2, 0.06, 25.0), 2.4, 0.5)
+		// GD: _kenney_instance(
+		// GD: "res://assets/kenney/nature-kit/plant_bushDetailed.glb",
+		// GD: self, Vector3(14.9, 0.06, 25.1), 2.2, -0.3)
+		// GD: _kenney_instance(
+		// GD: "res://assets/kenney/nature-kit/plant_bushLarge.glb",
+		// GD: self, Vector3(16.6, 0.06, 25.0), 2.6, 0.9)
+		// the same mode-5 rings the builders register
+		// (batch 83), as one MultiMesh
+		let mut bfeet = [;
+		// GD: [Vector3(13.2, 0.06, 25.0), Vector3(
+		// GD: 0.198 * 2.4 * 1.15 + 0.26, 0.28,
+		// GD: 0.198 * 2.4 * 1.15 + 0.26), 0.5],
+		// GD: [Vector3(14.9, 0.06, 25.1), Vector3(
+		// GD: 0.301 * 2.2 * 1.15 + 0.26, 0.28,
+		// GD: 0.301 * 2.2 * 1.15 + 0.26), -0.3],
+		// GD: [Vector3(16.6, 0.06, 25.0), Vector3(
+		// GD: 0.187 * 2.6 * 1.15 + 0.26, 0.28,
+		// GD: 0.168 * 2.6 * 1.15 + 0.26), 0.9]]
+		if pc_detail_root {
+			// GD: bfeet.append([Vector3(10.8, 0.06, 25.1), Vector3(
+			// GD: 1.02 * 1.05 + 0.22, 0.30, 0.95 * 1.05 + 0.22),
+			fmod(10.8 * 12.9898 + 25.1 * 78.233, std::f64::consts::TAU)]);
+		}
+		let mut bmm = MultiMesh.new();
+		bmm.transform_format = MultiMesh.TRANSFORM_3D;
+		bmm.use_colors = true;
+		bmm.mesh = _tree_base_mesh();
+		bmm.instance_count = bfeet.size();
+		for i in bfeet.size() {
+			let mut bpos = bfeet[i][0];
+			// GD: bmm.set_instance_transform(i, Transform3D(
+			Basis(Vector3.UP, float(bfeet[i][2]));
+			// GD: .scaled(bfeet[i][1]),
+			Vector3(bpos.x, 0.064, bpos.z)));
+			// GD: bmm.set_instance_color(i, Color(1, 1, 1,
+			// GD: 5.05 + float(i) * 0.17))
+		}
+		let mut bring = MultiMeshInstance3D.new();
+		bring.name = "BushBaseSample";
+		bring.multimesh = bmm;
+		bring.material_override = _prop_base_material();
+		bring.cast_shadow = \;
+		// GD: GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bring.custom_aabb = AABB(Vector3(9, -0.2, 23),;
+		Vector3(10, 0.6, 5));
+		add_child(bring);
+		camera.global_position = Vector3(18.9, 1.6, 30.0);
+		camera.look_at(Vector3(13.6, 0.3, 24.9));
+		_update_daylight(true);
+	}
+	if true { // GD: 219:
+		// bush feet at the real queue-side bushes
+		// (batch 83; --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		camera.global_position = Vector3(-8.6, 1.9, 19.2);
+		camera.look_at(Vector3(-12.7, 0.35, 12.8));
+		_update_daylight(true);
+	}
+	if true { // GD: 220:
+		// stump / fallen-log feet: the Kenney deadwood
+		// models in a row, low angle on the foot /
+		// ground junction (batch 84; --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		// GD: for sample in [["stump_round", Vector3(11.6, 0.06, 25.1), 2.4, 0.5],
+		// GD: ["log", Vector3(13.3, 0.06, 25.0), 2.2, 0.9],
+		// GD: ["stump_round", Vector3(15.0, 0.06, 25.1), 1.6, -0.3],
+		if true { // GD: ["log", Vector3(16.7, 0.06, 25.0), 2.6, -0.5]]:
+		}
+		let mut dinst = _kenney_instance(;
+		// GD: "res://assets/kenney/nature-kit/"
+		// GD: + String(sample[0]) + ".glb",
+		// GD: self, sample[1], float(sample[2]),
+		float(sample[3]));
+		// GD: _kenney_deadwood_apply(dinst,
+		// GD: 1 if String(sample[0]) == "log" else 0)
+		// the same mode-6 rings the scatter registers
+		// (batch 84), as one MultiMesh
+		let mut dfeet = [;
+		// GD: [Vector3(11.6, 0.06, 25.1), Vector3(
+		// GD: 0.161 * 2.4 * 1.15 + 0.28, 0.28,
+		// GD: 0.186 * 2.4 * 1.15 + 0.28), 0.5],
+		// GD: [Vector3(13.3, 0.06, 25.0), Vector3(
+		// GD: 0.117 * 2.2 * 1.15 + 0.28, 0.28,
+		// GD: 0.355 * 2.2 * 1.15 + 0.28), 0.9],
+		// GD: [Vector3(15.0, 0.06, 25.1), Vector3(
+		// GD: 0.161 * 1.6 * 1.15 + 0.28, 0.28,
+		// GD: 0.186 * 1.6 * 1.15 + 0.28), -0.3],
+		// GD: [Vector3(16.7, 0.06, 25.0), Vector3(
+		// GD: 0.117 * 2.6 * 1.15 + 0.28, 0.28,
+		// GD: 0.355 * 2.6 * 1.15 + 0.28), -0.5]]
+		let mut dmm = MultiMesh.new();
+		dmm.transform_format = MultiMesh.TRANSFORM_3D;
+		dmm.use_colors = true;
+		dmm.mesh = _tree_base_mesh();
+		dmm.instance_count = dfeet.size();
+		for i in dfeet.size() {
+			let mut dpos = dfeet[i][0];
+			// GD: dmm.set_instance_transform(i, Transform3D(
+			Basis(Vector3.UP, float(dfeet[i][2]));
+			// GD: .scaled(dfeet[i][1]),
+			Vector3(dpos.x, 0.064, dpos.z)));
+			// GD: dmm.set_instance_color(i, Color(1, 1, 1,
+			// GD: 6.05 + float(i) * 0.17))
+		}
+		let mut dring = MultiMeshInstance3D.new();
+		dring.name = "DeadwoodBaseSample";
+		dring.multimesh = dmm;
+		dring.material_override = _prop_base_material();
+		dring.cast_shadow = \;
+		// GD: GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dring.custom_aabb = AABB(Vector3(10, -0.2, 23),;
+		Vector3(9, 0.6, 5));
+		add_child(dring);
+		camera.global_position = Vector3(18.4, 1.45, 29.4);
+		camera.look_at(Vector3(13.7, 0.2, 24.9));
+		_update_daylight(true);
+	}
+	if true { // GD: 221:
+		// mushroom cap / stem: the Kenney mushroom_red
+		// models in a row, low angle so the gills show
+		// (batch 86; --season= variants)
+		if forced_weather != "" {
+			weather = forced_weather;
+			_apply_weather_season();
+		}
+		state = State.WAIT_GATE;
+		// GD: for sample in [[Vector3(11.8, 0.06, 25.1), 2.6, 0.5],
+		// GD: [Vector3(13.1, 0.06, 25.0), 1.8, 1.9],
+		// GD: [Vector3(14.4, 0.06, 25.1), 3.2, -0.7],
+		if true { // GD: [Vector3(15.9, 0.06, 25.0), 2.2, 2.8]]:
+		}
+		let mut minst = _kenney_instance(;
+		// GD: "res://assets/kenney/nature-kit/mushroom_red.glb",
+		// GD: self, sample[0], float(sample[1]),
+		float(sample[2]));
+		_kenney_mushroom_apply(minst);
+		camera.global_position = Vector3(17.4, 0.95, 28.7);
+		camera.look_at(Vector3(13.8, 0.28, 25.0));
+		_update_daylight(true);
+	}
 	if true { // GD: 63:
 		// opening hours with no always-on status bar (objective only)
 		_spawn_burst(18, true);
@@ -4475,6 +7252,20 @@ impl Main {
 		_count_geometry(ch, cc);
 		if cc[1] > 25 {
 			print("[shot-count] ", ch.name, " visible=", cc[1]);
+		}
+	}
+	if shot_mode == 184 and not _proof_anim_start.is_empty() {
+		for who in ["guest", "staff"] {
+			if _proof_anim_start.has(who) {
+				let mut pap = _proof_anim_start[who].get("anim");
+				let mut plen = pap.current_animation_length;
+				let mut pdiff = fmod(pap.current_animation_position;
+				// GD: - float(_proof_anim_start[who + "_pos"]) + plen, plen)
+				// GD: print("[proof-anim] ", who, " anim=", pap.current_animation,
+				// GD: " advanced=", snappedf(pdiff, 0.001),
+				// GD: " callback_mode=", pap.callback_mode_process,
+				// GD: " playing=", pap.is_playing())
+			}
 		}
 	}
 	// GD: print("[shot] saved ", path, " err=", err, " size=", img.get_size(),
@@ -5405,7 +8196,7 @@ impl Main {
 			return;
 		}
 		_set_car_color(0, 1);
-		if (car_paint_mats[0][0] as StandardMaterial3D).albedo_color != CAR_COLORS[1] {
+		if car_paint_mats[0][0].get_meta("base_tint", Color.BLACK) != CAR_COLORS[1] {
 			_autotest_fail("car colour not applied");
 			return;
 		}

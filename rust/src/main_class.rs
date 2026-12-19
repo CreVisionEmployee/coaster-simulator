@@ -44,9 +44,44 @@ use godot::prelude::*;
 // GD const MERGE_FASTPASS_D = 14.0
 // GD const GROUND_SHADER = """
 // GD const FOLIAGE_SHADER = """
+// GD const PALM_FROND_SHADER = """
 // GD const BARK_SHADER = """
+// GD const BAMBOO_ROPE_SHADER = """
+// GD const LEATHER_SHADER = """
+// GD const RUBBER_SHADER = """
+// GD const PLASTIC_GLASS_SHADER = """
 // GD const WOOD_SHADER = """
 // GD const STONE_SHADER = """
+// GD const MOSS_SHADER = """
+// GD const ROCK_SHADER = """
+// GD const ROOF_SHADER = """
+// GD const CANVAS_SHADER = """
+// GD const AWNING_SHADER = """
+// GD const FLAG_CLOTH_SHADER = """
+// GD const PERSON_SHADER = """
+// GD const HAND_ITEM_SHADER = """
+// GD const FLOWER_SHADER = """
+// GD const WATER_SHADER = """
+// GD const WATER_FALL_SHADER = """
+// GD const FLAME_SHADER = """
+// GD const SNOW_SHADER = """
+// GD const DEADWOOD_SHADER = """
+// GD const MUSHROOM_SHADER = """
+// GD const PROP_SHADER = """
+// GD const CAN_SHADER = """
+// GD const LAMPSHADE_SHADER = """
+// GD const BULB_SHADER = """
+// GD const MAP_PANEL_SHADER = """
+// GD const FACADE_SHADER = """
+// GD const METAL_SHADER = """
+// GD const PAINT_GENTLE_SHADER = """
+// GD const CANOPY_SHADER = """
+// GD const PAINTED_WOOD_SHADER = """
+// GD const LINE_SHADER = """
+// GD const CONCRETE_SHADER = """
+// GD const CLOUD_SHADER = """
+// GD const SKY_SHADER = """
+// GD const HORIZON_SHADER = """
 // GD const OSS_TREES = ["CommonTree_1", "CommonTree_2", "CommonTree_3",
 // GD const GATE_Z = 1.05
 // GD const GATE_HALF = 0.75  # half width of each car's boarding opening
@@ -347,7 +382,12 @@ pub struct Main {
 	pub _detail_meshes: Variant,
 	pub _detail_shadow_mat: Variant,
 	pub sky_mat: Variant,
-	pub cloud_mat: Variant,
+	pub grass_blade_node: Variant,
+	pub tree_base_spots: Variant,
+	pub prop_base_spots: Variant,
+	pub c2_post_base_spots: Variant,
+	pub cloud_mats: Variant,
+	pub _cloud_shader: Variant,
 	pub daylight_t: Variant,
 	pub forced_day_t: Variant,
 	pub rain_mm: Variant,
@@ -403,6 +443,7 @@ pub struct Main {
 	pub shot_mode: Variant,
 	pub shot_out: Variant,
 	pub shot_frames: Variant,
+	pub _proof_anim_start: Variant,
 	pub autotest: Variant,
 	pub autotest_timer: Variant,
 	pub autotest_step: Variant,
@@ -452,9 +493,59 @@ pub struct Main {
 	pub _grass_patch_mats: Variant,
 	pub _foliage_shader: Variant,
 	pub _foliage_shader_card: Variant,
+	pub _palm_frond_shader: Variant,
+	pub _palm_frond_mesh_cache: Variant,
 	pub _bark_shader: Variant,
+	pub _bamboo_rope_shader: Variant,
+	pub _leather_shader: Variant,
+	pub _rubber_shader: Variant,
+	pub _plastic_glass_shader: Variant,
 	pub _wood_shader: Variant,
 	pub _stone_shader: Variant,
+	pub _moss_shader: Variant,
+	pub _rock_shader: Variant,
+	pub _roof_shader: Variant,
+	pub _canvas_shader: Variant,
+	pub _slope_snow_mats: Variant,
+	pub _awning_shader: Variant,
+	pub _flag_cloth_shader: Variant,
+	pub _person_shader: Variant,
+	pub _person_mat_cache: Variant,
+	pub _hand_item_shader: Variant,
+	pub _hand_item_cache: Variant,
+	pub _hand_item_mats: Variant,
+	pub _flower_shader: Variant,
+	pub _flower_mat_cache: Variant,
+	pub _flower_mats: Variant,
+	pub _water_shader: Variant,
+	pub _water_fall_shader: Variant,
+	pub _flame_shader: Variant,
+	pub _snow_shader: Variant,
+	pub _water_mats: Variant,
+	pub _flame_mats: Variant,
+	pub _snow_mats: Variant,
+	pub _deadwood_shader: Variant,
+	pub _deadwood_mats: Variant,
+	pub _deadwood_meshes: Variant,
+	pub _mushroom_shader: Variant,
+	pub _mushroom_mats: Variant,
+	pub _mushroom_mesh: Variant,
+	pub _prop_shader: Variant,
+	pub _prop_mat_cache: Variant,
+	pub _can_shader: Variant,
+	pub _can_mat_cache: Variant,
+	pub _goods_mat_cache: Variant,
+	pub _lampshade_shader: Variant,
+	pub _bulb_shader: Variant,
+	pub _map_panel_shader: Variant,
+	pub _facade_shader: Variant,
+	pub _haze_mats: Variant,
+	pub _metal_shader: Variant,
+	pub _paint_gentle_shader: Variant,
+	pub _canopy_shader: Variant,
+	pub _painted_wood_shader: Variant,
+	pub _line_shader: Variant,
+	pub _concrete_shader: Variant,
 	pub _live_mats: Variant,
 	pub _oss_tree_scenes: Variant,
 	pub sign_positions: Variant,
@@ -762,7 +853,12 @@ impl INode3D for Main {
 			_detail_meshes: Variant::nil(),
 			_detail_shadow_mat: Variant::nil(),
 			sky_mat: Variant::nil(),
-			cloud_mat: Variant::nil(),
+			grass_blade_node: Variant::nil(),
+			tree_base_spots: Variant::nil(),
+			prop_base_spots: Variant::nil(),
+			c2_post_base_spots: Variant::nil(),
+			cloud_mats: Variant::nil(),
+			_cloud_shader: Variant::nil(),
 			daylight_t: Variant::nil(),
 			forced_day_t: Variant::nil(),
 			rain_mm: Variant::nil(),
@@ -818,6 +914,7 @@ impl INode3D for Main {
 			shot_mode: Variant::nil(),
 			shot_out: Variant::nil(),
 			shot_frames: Variant::nil(),
+			_proof_anim_start: Variant::nil(),
 			autotest: Variant::nil(),
 			autotest_timer: Variant::nil(),
 			autotest_step: Variant::nil(),
@@ -867,9 +964,59 @@ impl INode3D for Main {
 			_grass_patch_mats: Variant::nil(),
 			_foliage_shader: Variant::nil(),
 			_foliage_shader_card: Variant::nil(),
+			_palm_frond_shader: Variant::nil(),
+			_palm_frond_mesh_cache: Variant::nil(),
 			_bark_shader: Variant::nil(),
+			_bamboo_rope_shader: Variant::nil(),
+			_leather_shader: Variant::nil(),
+			_rubber_shader: Variant::nil(),
+			_plastic_glass_shader: Variant::nil(),
 			_wood_shader: Variant::nil(),
 			_stone_shader: Variant::nil(),
+			_moss_shader: Variant::nil(),
+			_rock_shader: Variant::nil(),
+			_roof_shader: Variant::nil(),
+			_canvas_shader: Variant::nil(),
+			_slope_snow_mats: Variant::nil(),
+			_awning_shader: Variant::nil(),
+			_flag_cloth_shader: Variant::nil(),
+			_person_shader: Variant::nil(),
+			_person_mat_cache: Variant::nil(),
+			_hand_item_shader: Variant::nil(),
+			_hand_item_cache: Variant::nil(),
+			_hand_item_mats: Variant::nil(),
+			_flower_shader: Variant::nil(),
+			_flower_mat_cache: Variant::nil(),
+			_flower_mats: Variant::nil(),
+			_water_shader: Variant::nil(),
+			_water_fall_shader: Variant::nil(),
+			_flame_shader: Variant::nil(),
+			_snow_shader: Variant::nil(),
+			_water_mats: Variant::nil(),
+			_flame_mats: Variant::nil(),
+			_snow_mats: Variant::nil(),
+			_deadwood_shader: Variant::nil(),
+			_deadwood_mats: Variant::nil(),
+			_deadwood_meshes: Variant::nil(),
+			_mushroom_shader: Variant::nil(),
+			_mushroom_mats: Variant::nil(),
+			_mushroom_mesh: Variant::nil(),
+			_prop_shader: Variant::nil(),
+			_prop_mat_cache: Variant::nil(),
+			_can_shader: Variant::nil(),
+			_can_mat_cache: Variant::nil(),
+			_goods_mat_cache: Variant::nil(),
+			_lampshade_shader: Variant::nil(),
+			_bulb_shader: Variant::nil(),
+			_map_panel_shader: Variant::nil(),
+			_facade_shader: Variant::nil(),
+			_haze_mats: Variant::nil(),
+			_metal_shader: Variant::nil(),
+			_paint_gentle_shader: Variant::nil(),
+			_canopy_shader: Variant::nil(),
+			_painted_wood_shader: Variant::nil(),
+			_line_shader: Variant::nil(),
+			_concrete_shader: Variant::nil(),
 			_live_mats: Variant::nil(),
 			_oss_tree_scenes: Variant::nil(),
 			sign_positions: Variant::nil(),

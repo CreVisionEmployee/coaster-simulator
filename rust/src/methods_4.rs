@@ -6,6 +6,784 @@ use crate::main_class::Main;
 #[godot_api]
 impl Main {
 	#[func]
+	pub fn _remove_custom_course(&mut self, slot: i64) -> Variant {
+	if not _course_is_custom(slot) {
+		_play_sfx("denied", -12.0);
+		// GD: _show_message(_t("既製コースは撤去ではなく下取りです（建て替え時に50パーセント）",
+		// GD: "Prefab courses are traded in, not removed"))
+		return false;
+	}
+	let mut basis = c_custom_cost[slot] if c_custom_cost[slot] > 0 else c_cost[slot];
+	let mut refund = basis / 2;
+	coins += refund;
+	if slot == 0 {
+		custom_active = false;
+	}
+	} else {
+		custom2_active = false;
+	}
+	c_gimmicks[slot] = [];
+	c_custom_cost[slot] = 0;
+	c_material[slot] = _prefab_material(maxi(1, c_lv[slot]));
+	c_cost[slot] = _prefab_price(maxi(1, c_lv[slot]));
+	remove_custom_armed = -1;
+	if slot == 0 {
+		_build_track_curve();
+		_build_track_mesh();
+		train_s = station_s;
+		_update_train_transform();
+	}
+	} else {
+		_build_c2();
+		_reset_c2();
+	}
+	_play_sfx("coin", -5.0);
+	// GD: _show_message(_t("%d台目の自作コースを撤去しました（返金 +%d コイン、既製 Lv%d に戻ります）" % [
+	// GD: slot + 1, refund, maxi(1, c_lv[slot])],
+	// GD: "Custom course removed (refund +%d)" % refund))
+	if phase == Phase.MANAGEMENT or phase == Phase.SUMMARY {
+		_save_game();
+	}
+	_refresh_overlay();
+	return true;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _remove_custom_gimmick(&mut self, slot: i64, index: i64) -> Variant {
+	if not _course_is_custom(slot) or index < 0 or index >= c_gimmicks[slot].size() {
+		return false;
+	}
+	let mut g = c_gimmicks[slot][index];
+	let mut fee = int(_gimmick_def(str(g["id"])).get("fee", 0));
+	let mut value = int(round(float(fee) * float(_material_limits(c_material[slot])["mult"]))) \;
+	// GD: * PACE_PRICE_MULT
+	let mut refund = value / 2;
+	coins += refund;
+	// GD: c_gimmicks[slot].remove_at(index)
+	c_custom_cost[slot] = maxi(0, c_custom_cost[slot] - value);
+	c_cost[slot] = maxi(0, c_cost[slot] - value);
+	if slot == 0 {
+		_build_track_curve();
+		_build_track_mesh();
+		train_s = station_s;
+		_update_train_transform();
+	}
+	} else {
+		_build_c2();
+		_reset_c2();
+	}
+	_play_sfx("coin", -6.0);
+	// GD: _show_message(_t("%sを撤去しました（返金 +%d コイン）" % [_gimmick_name(str(g["id"])), refund],
+	// GD: "Removed (refund +%d)" % refund))
+	if phase == Phase.MANAGEMENT or phase == Phase.SUMMARY {
+		_save_game();
+	}
+	_refresh_overlay();
+	return true;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _ov_editor(&mut self) -> () {
+	// GD: _ov_label(_t("自作コースエディタ（%d台目）" % (editor_slot + 1),
+	// GD: "Custom course editor (coaster %d)" % (editor_slot + 1)), 19)
+	let mut quote = _editor_quote();
+	let mut charge = _editor_charge();
+	let mut limits = _material_limits(editor_material);
+	// GD: _ov_label(_t("全長 %.0fm　最高 %.1fm　素材 %s（上限 高さ%.0fm／%.1fG／%.0fkm/h）" % [
+	// GD: quote["length"], quote["height"], _material_name(editor_material),
+	// GD: limits["max_h"], limits["max_g"], float(limits["max_v"]) * 3.6],
+	// GD: "Length %.0fm Height %.1fm Material %s" % [
+	// GD: quote["length"], quote["height"], _material_name(editor_material)]), 13)
+	// GD: _ov_label(_t("建設費 %d コイン（差額 %s%d）＝（500＋全長×10＋高さ×80＋ギミック料 %d）×素材%.1f×ペース17%s" % [
+	// GD: quote["price"], "-" if charge >= 0 else "+", absi(charge), quote["fees"],
+	// GD: limits["mult"], "＋駅・エリア基礎4500×17" if editor_slot == 1 and c_lv[1] <= 0 else ""],
+	// GD: "Build %d coins (charge %d)" % [quote["price"], charge]),
+	// GD: 12, Color(0.42, 0.38, 0.32))
+	let mut mode_row = HBoxContainer.new();
+	mode_row.add_theme_constant_override("separation", 8);
+	overlay_box.add_child(mode_row);
+	// GD: _make_button(mode_row, _t("[ポイント方式]" if editor_mode == "points" else "ポイント方式",
+	// GD: "Points"), func() -> void: _editor_set_mode("points"), false, 42, 14)
+	// GD: _make_button(mode_row, _t("[パーツ方式]" if editor_mode == "parts" else "パーツ方式",
+	// GD: "Parts"), func() -> void: _editor_set_mode("parts"), false, 42, 14)
+	// GD: _make_button(mode_row, _t("[木]" if editor_material == "wood" else "木（安い・上限低め）",
+	// GD: "Wood"), func() -> void: _editor_set_material("wood"), false, 42, 14)
+	// GD: _make_button(mode_row, _t("[鉄]" if editor_material == "steel" else "鉄（×1.6・上限高め）",
+	// GD: "Steel"), func() -> void: _editor_set_material("steel"), false, 42, 14)
+	if editor_mode == "points" {
+		// GD: _ov_label(_t("左画面クリックで選択点が移動。WASDカメラ、ホイール拡大。駅直線は固定、支柱は自動。",
+		// GD: "Click the scene to move the selected point."), 12, Color(0.42, 0.38, 0.32))
+		let mut pts = _editor_pts();
+		editor_sel = clampi(editor_sel, 0, pts.size() - 1);
+		let mut pt = pts[editor_sel];
+		// GD: _ov_label(_t("選択中：制御点 %d / %d（高さ %.1fm）%s" % [editor_sel + 1, pts.size(), pt.y,
+		// GD: " ← 巻き上げ頂上" if editor_sel == 3 else ""],
+		// GD: "Selected point %d / %d" % [editor_sel + 1, pts.size()]), 15)
+		let mut row = HBoxContainer.new();
+		row.add_theme_constant_override("separation", 8);
+		overlay_box.add_child(row);
+		if true { // GD: _make_button(row, _t("◀ 前の点", "< Prev"), func() -> void:
+			editor_sel = (editor_sel + _editor_pts().size() - 1) % _editor_pts().size();
+			_editor_rebuild_preview();
+			_refresh_overlay(), false, 42, 14);
+		}
+		if true { // GD: _make_button(row, _t("次の点 ▶", "Next >"), func() -> void:
+			editor_sel = (editor_sel + 1) % _editor_pts().size();
+			_editor_rebuild_preview();
+			_refresh_overlay(), false, 42, 14);
+		}
+		// GD: _make_button(row, _t("高さ −1m", "Height -1m"),
+		func() -> void: _editor_set_height(-1.0), false, 42, 14);
+		// GD: _make_button(row, _t("高さ +1m", "Height +1m"),
+		func() -> void: _editor_set_height(1.0), false, 42, 14);
+		let mut row2 = HBoxContainer.new();
+		row2.add_theme_constant_override("separation", 8);
+		overlay_box.add_child(row2);
+		// GD: _make_button(row2, _t("点を追加（中間）", "Add point"),
+		func() -> void: _editor_add_point(), false, 42, 14);
+		// GD: _make_button(row2, _t("点を削除", "Delete point"),
+		func() -> void: _editor_delete_point(), false, 42, 14);
+		_ov_label(_t("形のプリセット", "Shape presets"), 14);
+		let mut row3 = HBoxContainer.new();
+		row3.add_theme_constant_override("separation", 8);
+		overlay_box.add_child(row3);
+		// GD: _make_button(row3, _t("丘コース", "Hills"),
+		func() -> void: _editor_preset("hill"), false, 42, 14);
+		// GD: _make_button(row3, _t("カーブ多め", "Curvy"),
+		func() -> void: _editor_preset("curve"), false, 42, 14);
+		// GD: _make_button(row3, _t("大ドロップ", "Big drop"),
+		func() -> void: _editor_preset("drop"), false, 42, 14);
+	}
+	} else {
+		// GD: _ov_label(_t("パーツを順に繋いでコースを作ります。帰りは駅へ自動で繋がります。",
+		// GD: "Chain parts to build the course; the return auto-connects."), 12,
+		Color(0.42, 0.38, 0.32));
+		let mut names = [];
+		for part in editor_parts {
+			for d in EDITOR_PARTS {
+				if d["id"] == part {
+					names.append(_t(str(d["ja"]), str(d["en"])));
+				}
+			}
+		}
+		// GD: _ov_label(_t("パーツ列（%d個）：%s" % [editor_parts.size(),
+		// GD: "→".join(names) if not names.is_empty() else "なし"],
+		// GD: "Parts (%d)" % editor_parts.size()), 13)
+		let mut prow = Variant::nil();
+		for i in EDITOR_PARTS.size() {
+			if i % 4 == 0 {
+				prow = HBoxContainer.new();
+				prow.add_theme_constant_override("separation", 6);
+				overlay_box.add_child(prow);
+			}
+			let mut d = EDITOR_PARTS[i];
+			let mut pid = str(d["id"]);
+			// GD: _make_button(prow, _t(str(d["ja"]), str(d["en"])),
+			func() -> void: _editor_add_part(pid), false, 40, 13);
+		}
+		let mut urow = HBoxContainer.new();
+		urow.add_theme_constant_override("separation", 8);
+		overlay_box.add_child(urow);
+		// GD: _make_button(urow, _t("最後のパーツを外す", "Undo part"),
+		func() -> void: _editor_undo_part(), editor_parts.is_empty(), 42, 14);
+		if true { // GD: _make_button(urow, _t("最初から", "Clear parts"), func() -> void:
+			editor_parts = [];
+			_editor_apply_parts(), false, 42, 14);
+		}
+	}
+	// gimmick placement
+	_ov_label(_t("ギミック配置（評判Lvで解放・鉄専用あり）", "Gimmicks"), 15);
+	let mut gd = _gimmick_def(editor_gimmick_id);
+	// GD: _ov_label(_t("選択中：%s（解放Lv%d／料 %d%s）　区間 %d（点%d→点%d）" % [
+	// GD: _gimmick_name(editor_gimmick_id), int(gd.get("lv", 1)), int(gd.get("fee", 0)),
+	// GD: "・鉄専用" if bool(gd.get("steel", false)) else "",
+	// GD: editor_gimmick_seg, editor_gimmick_seg + 1, editor_gimmick_seg + 2],
+	// GD: "Selected gimmick"), 13)
+	let mut grow = HBoxContainer.new();
+	grow.add_theme_constant_override("separation", 8);
+	overlay_box.add_child(grow);
+	if true { // GD: _make_button(grow, _t("◀ ギミック", "< Gimmick"), func() -> void:
+		let mut idx = 0;
+		for i in GIMMICK_DEFS.size() {
+			if GIMMICK_DEFS[i]["id"] == editor_gimmick_id {
+				idx = i;
+			}
+		}
+		editor_gimmick_id = str(GIMMICK_DEFS[(idx + GIMMICK_DEFS.size() - 1) % GIMMICK_DEFS.size()]["id"]);
+		_refresh_overlay(), false, 42, 14);
+	}
+	if true { // GD: _make_button(grow, _t("ギミック ▶", "Gimmick >"), func() -> void:
+		let mut idx2 = 0;
+		for i in GIMMICK_DEFS.size() {
+			if GIMMICK_DEFS[i]["id"] == editor_gimmick_id {
+				idx2 = i;
+			}
+		}
+		editor_gimmick_id = str(GIMMICK_DEFS[(idx2 + 1) % GIMMICK_DEFS.size()]["id"]);
+		_refresh_overlay(), false, 42, 14);
+	}
+	if true { // GD: _make_button(grow, _t("区間 −", "Seg -"), func() -> void:
+		editor_gimmick_seg = clampi(editor_gimmick_seg - 1, 1, _editor_pts().size() - 1);
+		_refresh_overlay(), false, 42, 14);
+	}
+	if true { // GD: _make_button(grow, _t("区間 ＋", "Seg +"), func() -> void:
+		editor_gimmick_seg = clampi(editor_gimmick_seg + 1, 1, _editor_pts().size() - 1);
+		_refresh_overlay(), false, 42, 14);
+	}
+	// GD: _ov_button(_t("この区間に配置する", "Place on this segment"),
+	// GD: func() -> void: _editor_add_gimmick(editor_gimmick_id, editor_gimmick_seg),
+	// GD: editor_mode == "parts")
+	for i in editor_gimmicks.size() {
+		let mut g = editor_gimmicks[i];
+		let mut captured = i;
+		// GD: _ov_button(_t("配置済み：%s（区間%d）を取り外す" % [_gimmick_name(str(g["id"])), int(g["seg"])],
+		// GD: "Remove placed gimmick"),
+		func() -> void: _editor_remove_gimmick(captured), editor_mode == "parts");
+	}
+	// GD: _ov_button(_t("実走行試運転（空の列車を実際に走らせる）", "Real test run"),
+	func() -> void: _editor_test_run(), editor_test_active);
+	if editor_test_text != "" {
+		// GD: _ov_label(editor_test_text, 13,
+		Color(0.30, 0.45, 0.25) if editor_test_ok else Color(0.72, 0.30, 0.20));
+	}
+	// GD: _ov_button(_t("このコースで営業する（適用・%s%d コイン）" % [
+	// GD: "-" if charge >= 0 else "+", absi(charge)], "Apply and operate"),
+	func() -> void: _editor_close(true), not editor_test_ok);
+	// GD: _ov_button(_t("やめる（元のコースに戻す）", "Cancel (restore previous course)"),
+	func() -> void: _editor_close(false));
+	}
+	#[func]
+	pub fn _update_build_camera(&mut self, delta: f64) -> () {
+	let mut pan = Vector3.ZERO;
+	let mut fwd = Vector3(-sin(build_yaw), 0, -cos(build_yaw));
+	let mut right = Vector3(cos(build_yaw), 0, -sin(build_yaw));
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP) {
+		pan += fwd;
+	}
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN) {
+		pan -= fwd;
+	}
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT) {
+		pan += right;
+	}
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT) {
+		pan -= right;
+	}
+	if pan.length() > 0.0 {
+		build_target += pan.normalized() * build_height * 0.55 * delta;
+	}
+	build_target.x = clampf(build_target.x, -24.0, 80.0);
+	build_target.z = clampf(build_target.z, -46.0, 24.0);
+	build_target.y = 0.0;
+	camera.global_position = build_target + Vector3(sin(build_yaw), 0, cos(build_yaw)) * build_height * 0.62 \;
+	// GD: + Vector3(0, build_height, 0)
+	camera.look_at(build_target);
+	// hover point on the ground plane, snapped to 0.5m (last tap on touch)
+	let mut mouse = build_hover_screen if touch_mode and build_hover_screen.x >= 0.0 \;
+	// GD: else get_viewport().get_mouse_position()
+	let mut origin = camera.project_ray_origin(mouse);
+	let mut dir = camera.project_ray_normal(mouse);
+	if dir.y < -0.02 {
+		let mut t = -origin.y / dir.y;
+		let mut hit = origin + dir * t;
+		build_hover = Vector3(round(hit.x * 2.0) / 2.0, 0, round(hit.z * 2.0) / 2.0);
+	}
+	build_hover_ok = _decor_valid(build_hover);
+	if build_ghost {
+		build_ghost.visible = true;
+		build_ghost.position = build_hover;
+		build_ghost.rotation.y = decor_rot;
+		let mut col = Color(0.35, 0.90, 0.40, 0.55) if build_hover_ok else Color(0.92, 0.30, 0.24, 0.55);
+		build_ghost_mat.albedo_color = col;
+		build_ghost_mat.emission = col;
+	}
+	}
+	#[func]
+	pub fn _build_input(&mut self, event: Variant) -> Variant {
+	if event is InputEventMouseButton and event.pressed {
+		let mut vp_w = get_viewport().get_visible_rect().size.x;
+		if event.position.x > vp_w - 500.0 {
+			return false  # clicks on the management card belong to the UI;
+		}
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP {
+			build_height = clampf(build_height * 0.88, 14.0, 70.0);
+			return true;
+		}
+		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN {
+			build_height = clampf(build_height * 1.14, 14.0, 70.0);
+			return true;
+		}
+		if event.button_index == MOUSE_BUTTON_LEFT {
+			if editor_active {
+				_editor_move_selected(build_hover);
+			}
+			} else if terrain_mode {
+			let mut changed = _terrain_apply(build_hover, terrain_tool);
+			if changed > 0 {
+				_play_sfx("click", -10.0);
+				_save_game();
+			}
+			} else {
+			// GD: _show_message(_t("そこは保護エリアです（駅・待ち列・歩行路・コース下）",
+			// GD: "Protected area (station/queue/paths/track)"))
+		}
+		} else {
+		_place_decor(decor_selected, build_hover, decor_rot);
+	}
+	return true;
+	if event.button_index == MOUSE_BUTTON_RIGHT {
+		_remove_decor_at(build_hover);
+		return true;
+	}
+	if event is InputEventKey and event.pressed and not event.echo {
+		if event.keycode == KEY_R {
+			decor_rot = fmod(decor_rot + std::f64::consts::PI / 4.0, std::f64::consts::TAU);
+			return true;
+		}
+		if event.keycode == KEY_Q {
+			build_yaw -= std::f64::consts::PI / 8.0;
+			return true;
+		}
+		if event.keycode == KEY_E {
+			build_yaw += std::f64::consts::PI / 8.0;
+			return true;
+		}
+		if event.keycode == KEY_ESCAPE {
+			if editor_active {
+				_editor_close(false);
+				return true;
+			}
+			build_mode = false;
+			if build_ghost {
+				build_ghost.visible = false;
+			}
+			mgmt_tab = 0;
+			_refresh_overlay();
+			return true;
+		}
+	}
+	return false;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _t(&mut self, ja: GString, en: GString) -> Variant {
+	return en if lang == "en" else ja;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _toggle_lang(&mut self) -> () {
+	lang = "en" if lang == "ja" else "ja";
+	_play_sfx("click", -10.0);
+	if phase != Phase.OPEN {
+		_save_game();
+	}
+	_refresh_dynamic_signs();
+	_refresh_overlay();
+	_refresh_complaint_panel();
+	_refresh_review_overlay();
+	tutorial_cache = "";
+	}
+	#[func]
+	pub fn _price_label_disp(&mut self, slot: Variant) -> Variant {
+	if true { // GD: match _price_label_of(slot):
+		// GD: "安め": return _t("安め", "Low")
+		// GD: "高め": return _t("高め", "High")
+	}
+	return _t("標準", "Standard");
+		Variant::nil()
+	}
+	#[func]
+	pub fn _post_name(&mut self, post: GString) -> Variant {
+	if true { // GD: match post:
+		// GD: "operator": return _t("発車オペレーター", "Dispatch operator")
+		// GD: "guide": return _t("案内・行列整理", "Guide / queue")
+		// GD: "complaint": return _t("クレーム対応", "Guest complaints")
+		// GD: "cleaning": return _t("清掃", "Cleaning")
+		// GD: "shop": return _t("物販店員", "Shop clerk")
+		// GD: "maintenance": return _t("整備", "Maintenance")
+	}
+	return _t("未配置", "Unassigned");
+		Variant::nil()
+	}
+	#[func]
+	pub fn _color_name(&mut self, idx: i64) -> Variant {
+	let mut en_names = ["Wood", "Red", "Blue", "Green", "Yellow", "Purple", "Pink", "White"];
+	return en_names[clampi(idx, 0, 7)] if lang == "en" else CAR_COLOR_NAMES[clampi(idx, 0, 7)];
+		Variant::nil()
+	}
+	#[func]
+	pub fn _gimmick_names(&mut self, slot: i64) -> Variant {
+	let mut gim = PREFAB_GIMMICKS[clampi(c_lv[slot], 0, 5)];
+	if gim.is_empty() {
+		return _t("ギミックなし", "no gimmicks");
+	}
+	if lang != "en" {
+		return "・".join(gim);
+	}
+	let mut en_map = {"ヘリックス": "Helix", "ループ": "Loop", "コークスクリュー": "Corkscrew",;
+	// GD: "インメルマン": "Immelmann", "ゼロGロール": "Zero-G roll",
+	// GD: "コブラロール": "Cobra roll", "ランチ": "Launch"}
+	let mut parts = [];
+	for g in gim {
+		parts.append(en_map.get(g, g));
+	}
+	return " / ".join(parts);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _midi_hz(&mut self, midi: i64) -> Variant {
+	return 440.0 * pow(2.0, float(midi - 69) / 12.0);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _wav_from_samples(&mut self, samples: Variant, rate: i64, loop_: Variant) -> Variant {
+	let mut data = PackedByteArray();
+	data.resize(samples.size() * 2);
+	for i in samples.size() {
+		data.encode_s16(i * 2, int(clampf(samples[i], -1.0, 1.0) * 32767.0));
+	}
+	let mut w = AudioStreamWAV.new();
+	w.format = AudioStreamWAV.FORMAT_16_BITS;
+	w.mix_rate = rate;
+	w.stereo = false;
+	w.data = data;
+	if loop {
+		w.loop_mode = AudioStreamWAV.LOOP_FORWARD;
+		w.loop_begin = 0;
+		w.loop_end = samples.size();
+	}
+	return w;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _synth_tones(&mut self, notes: Variant, total: f64, rate: Variant, loop_: Variant) -> Variant {
+	let mut n = int(total * rate);
+	let mut s = PackedFloat32Array();
+	s.resize(n);
+	let mut nrng = RandomNumberGenerator.new();
+	nrng.seed = 987654;
+	for note in notes {
+		let mut freq = float(note[0]);
+		let mut start = int(float(note[1]) * rate);
+		let mut dur = int(float(note[2]) * rate);
+		let mut gain = float(note[3]);
+		let mut wave = int(note[4]) if note.size() > 4 else 0;
+		if start >= n or dur <= 0 {
+			continue;
+		}
+		dur = mini(dur, n - start);
+		let mut attack = maxi(1, int(0.008 * rate));
+		let mut release = maxi(1, int(0.05 * rate));
+		// GD: if wave == 8:  # pad: slow swell in and out
+		attack = maxi(1, int(0.30 * rate));
+		release = maxi(1, int(0.30 * rate));
+		if wave == 3 or wave == 7 {
+			let mut state = 0.0;
+			let mut smooth = 0.72 if wave == 3 else 0.25;
+			for i in dur {
+				state = state * smooth + nrng.randf_range(-1.0, 1.0) * (1.0 - smooth);
+				let mut env = minf(1.0, float(i) / attack) * minf(1.0, float(dur - i) / release);
+				// GD: s[start + i] += state * 2.6 * gain * env
+			}
+			continue;
+		}
+		// GD: if wave == 6:  # cheer voice: pitch glides up with a little vibrato
+		let mut phase = 0.0;
+		for i in dur {
+			let mut frac = float(i) / float(dur);
+			let mut f = freq * (1.0 + 0.38 * frac);
+			phase += std::f64::consts::TAU * f / rate;
+			let mut env = minf(1.0, frac / 0.18) * minf(1.0, (1.0 - frac) / 0.30);
+			let mut vib = 0.82 + 0.18 * sin(std::f64::consts::TAU * 5.5 * float(i) / rate);
+			// GD: s[start + i] += (sin(phase) + 0.35 * sin(phase * 2.0)
+			// GD: + 0.15 * sin(phase * 3.0)) * gain * env * vib
+		}
+		continue;
+		let mut m1 = 1.0;
+		let mut a1 = 1.0;
+		let mut m2 = 0.0;
+		let mut a2 = 0.0;
+		let mut m3 = 0.0;
+		let mut a3 = 0.0;
+		if true { // GD: match wave:
+			// GD: 1: m2 = 3.0; a2 = 0.20
+			// GD: 2: m2 = 3.0; a2 = 0.30; m3 = 5.0; a3 = 0.10
+			// GD: 4: m2 = 2.76; a2 = 0.38; m3 = 5.40; a3 = 0.14
+			// GD: 5: m2 = 2.0; a2 = 0.35; m3 = 3.0; a3 = 0.15
+		}
+		let mut bell_decay = exp(-3.0 / rate) if wave == 4 else 1.0;
+		let mut env_bell = 1.0;
+		let mut step = std::f64::consts::TAU * freq / rate;
+		let mut phase2 = 0.0;
+		for i in dur {
+			let mut env = minf(1.0, float(i) / attack) * minf(1.0, float(dur - i) / release);
+			let mut v = a1 * sin(phase2 * m1);
+			if a2 != 0.0 {
+				v += a2 * sin(phase2 * m2);
+			}
+			if a3 != 0.0 {
+				v += a3 * sin(phase2 * m3);
+			}
+			// GD: s[start + i] += v * gain * env * env_bell
+			env_bell *= bell_decay;
+			phase2 += step;
+		}
+	}
+	for i in n {
+		s[i] = clampf(s[i], -0.92, 0.92);
+	}
+	if loop and n > rate / 5 {
+		// crossfade the tail into the head so the loop point does not click
+		let mut fade = rate / 10;
+		for i in fade {
+			let mut wgt = float(i) / float(fade);
+			s[i] = s[i] * wgt + s[n - fade + i] * (1.0 - wgt);
+		}
+	}
+	return _wav_from_samples(s, rate, loop);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _synth_loop_noise(&mut self, kind: GString) -> Variant {
+	// running: filtered noise with a rail-joint pulse; lift: chain clatter;
+	// motor: low hum plus soft noise
+	let mut rate = AUDIO_RATE;
+	let mut total = 1.28;
+	let mut n = int(total * rate);
+	let mut s = PackedFloat32Array();
+	s.resize(n);
+	let mut nrng = RandomNumberGenerator.new();
+	nrng.seed = 24680;
+	let mut state = 0.0;
+	for i in n {
+		let mut t = float(i) / rate;
+		let mut v = 0.0;
+		if kind == "run" {
+			state = state * 0.82 + nrng.randf_range(-1.0, 1.0) * 0.18;
+			let mut pulse = 0.62 + 0.38 * sin(std::f64::consts::TAU * 6.25 * t);
+			v = state * 1.9 * pulse;
+		}
+		} else if kind == "lift" {
+		state = state * 0.55 + nrng.randf_range(-1.0, 1.0) * 0.45;
+		let mut click = exp(-fmod(t, 0.16) * 55.0);
+		v = state * (0.25 + 0.95 * click) + 0.10 * sin(std::f64::consts::TAU * 82.0 * t);
+	}
+	// GD: else:  # motor
+	state = state * 0.90 + nrng.randf_range(-1.0, 1.0) * 0.10;
+	v = state * 0.8 + 0.22 * sin(std::f64::consts::TAU * 118.0 * t) + 0.10 * sin(std::f64::consts::TAU * 236.0 * t);
+	s[i] = clampf(v, -0.9, 0.9);
+	let mut fade = rate / 10;
+	for i in fade {
+		let mut wgt = float(i) / float(fade);
+		s[i] = s[i] * wgt + s[n - fade + i] * (1.0 - wgt);
+	}
+	return _wav_from_samples(s, rate, true);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _synth_song(&mut self, bpm: f64, chords: Variant, melody: Variant, wave: i64) -> Variant {
+	// chords: per bar [root_midi, [intervals]]; melody: [midi, beat, beats]
+	let mut beat = 60.0 / bpm;
+	let mut total = beat * 4.0 * chords.size();
+	let mut notes = [];
+	for bar in chords.size() {
+		let mut root = int(chords[bar][0]);
+		let mut ivs = chords[bar][1];
+		let mut t0 = bar * 4.0 * beat;
+		notes.append([_midi_hz(root - 12), t0, beat * 1.8, 0.20, 0]);
+		notes.append([_midi_hz(root - 5), t0 + beat * 2.0, beat * 1.8, 0.13, 0]);
+		for iv in ivs {
+			notes.append([_midi_hz(root + int(iv)), t0, beat * 4.0, 0.042, 8]);
+		}
+		for k in 4 {
+			let mut iv2 = int(ivs[k % ivs.size()]);
+			notes.append([_midi_hz(root + 12 + iv2), t0 + beat * (0.5 + k), beat * 0.45, 0.04, 0]);
+		}
+	}
+	for m in melody {
+		notes.append([_midi_hz(int(m[0])), float(m[1]) * beat, float(m[2]) * beat * 0.96, 0.16, wave]);
+	}
+	return _synth_tones(notes, total, BGM_RATE, true);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _build_audio(&mut self) -> () {
+	let mut t0 = Time.get_ticks_msec();
+	sfx_streams = {;
+	// GD: "gate_open": _synth_tones([[0, 0.0, 0.42, 0.16, 3], [150, 0.40, 0.12, 0.30, 0],
+	// GD: [225, 0.40, 0.09, 0.16, 1]], 0.56),
+	// GD: "gate_close": _synth_tones([[0, 0.0, 0.34, 0.16, 3], [120, 0.32, 0.14, 0.34, 0],
+	// GD: [180, 0.32, 0.10, 0.18, 1]], 0.50),
+	// GD: "bar_check": _synth_tones([[0, 0.0, 0.035, 0.20, 7], [1318, 0.02, 0.09, 0.15, 0]], 0.16),
+	// GD: "bar_ratchet": _synth_tones([[0, 0.0, 0.022, 0.30, 7], [2400, 0.0, 0.03, 0.10, 0]], 0.05),
+	// GD: "bar_all": _synth_tones([[880, 0.0, 0.12, 0.16, 0], [1318, 0.12, 0.22, 0.16, 0]], 0.40),
+	// GD: "dispatch": _synth_tones([[659, 0.0, 0.34, 0.20, 4], [523, 0.30, 0.44, 0.20, 4],
+	// GD: [740, 0.82, 0.18, 0.13, 2], [740, 1.08, 0.30, 0.13, 2]], 1.45),
+	// GD: "coin": _synth_tones([[1568, 0.0, 0.07, 0.15, 0], [2093, 0.07, 0.34, 0.15, 4]], 0.46),
+	// GD: "purchase": _synth_tones([[523, 0.0, 0.14, 0.16, 1], [659, 0.09, 0.14, 0.16, 1],
+	// GD: [784, 0.18, 0.14, 0.16, 1], [1046, 0.27, 0.34, 0.17, 4]], 0.66),
+	// GD: "denied": _synth_tones([[220, 0.0, 0.14, 0.13, 2], [185, 0.13, 0.20, 0.13, 2]], 0.38),
+	// GD: "complaint": _synth_tones([[988, 0.0, 0.16, 0.13, 0], [784, 0.17, 0.16, 0.13, 0],
+	// GD: [988, 0.36, 0.16, 0.13, 0], [784, 0.53, 0.26, 0.13, 0]], 0.85),
+	// GD: "cheer": _synth_tones([[520, 0.0, 1.05, 0.055, 6], [645, 0.06, 1.0, 0.055, 6],
+	// GD: [775, 0.03, 1.08, 0.05, 6], [920, 0.10, 0.95, 0.045, 6],
+	// GD: [0, 0.0, 1.15, 0.05, 3]], 1.25),
+	// GD: "photo": _synth_tones([[0, 0.0, 0.04, 0.30, 7], [0, 0.10, 0.05, 0.22, 7]], 0.20),
+	// GD: "levelup": _synth_tones([[523, 0.0, 0.16, 0.17, 1], [659, 0.11, 0.16, 0.17, 1],
+	// GD: [784, 0.22, 0.16, 0.17, 1], [1046, 0.33, 0.20, 0.18, 1],
+	// GD: [1318, 0.46, 0.55, 0.16, 4]], 1.10),
+	// GD: "open_jingle": _synth_tones([[392, 0.0, 0.18, 0.16, 1], [523, 0.14, 0.18, 0.16, 1],
+	// GD: [659, 0.28, 0.18, 0.16, 1], [784, 0.42, 0.50, 0.16, 4]], 1.00),
+	// GD: "day_end": _synth_tones([[784, 0.0, 0.24, 0.15, 4], [659, 0.22, 0.24, 0.15, 4],
+	// GD: [523, 0.44, 0.60, 0.15, 4]], 1.15),
+	// GD: "click": _synth_tones([[0, 0.0, 0.025, 0.16, 7], [920, 0.0, 0.045, 0.08, 0]], 0.08),
+	// GD: "pedal": _synth_tones([[0, 0.0, 0.045, 0.22, 7], [290, 0.0, 0.05, 0.14, 0]], 0.09),
+	// GD: "arrive": _synth_tones([[0, 0.0, 0.55, 0.13, 3], [130, 0.52, 0.16, 0.30, 0],
+	// GD: [196, 0.52, 0.12, 0.15, 1]], 0.74),
+	// GD: "signal_buzzer": _synth_tones([[196, 0.0, 0.55, 0.22, 2], [392, 0.0, 0.55, 0.10, 2]], 0.62),
+	// GD: "announce": _synth_tones([[880, 0.0, 0.22, 0.16, 4], [659, 0.24, 0.34, 0.16, 4]], 0.66),
+	// GD: "bar_rattle": _synth_tones([[0, 0.0, 0.05, 0.26, 7], [0, 0.07, 0.05, 0.22, 7],
+	// GD: [0, 0.14, 0.07, 0.18, 7], [340, 0.02, 0.16, 0.10, 2]], 0.28),
+	// GD: }
+	loop_streams = {;
+	// GD: "run": _synth_loop_noise("run"),
+	// GD: "lift": _synth_loop_noise("lift"),
+	// GD: "motor": _synth_loop_noise("motor"),
+	// GD: }
+	let mut maj = [0, 4, 7];
+	let mut minr = [0, 3, 7];
+	bgm_streams = [;
+	// GD: _synth_song(112.0,
+	// GD: [[60, maj], [65, maj], [60, maj], [67, maj], [60, maj], [65, maj], [67, maj], [60, maj]],
+	// GD: [[76, 0, 1], [79, 1, 1], [84, 2, 1.5], [83, 3.5, 0.5], [81, 4, 1.5], [79, 5.5, 0.5],
+	// GD: [77, 6, 1], [76, 7, 1], [74, 8, 1], [76, 9, 1], [79, 10, 2], [81, 12, 1],
+	// GD: [79, 13, 1], [78, 14, 1], [79, 15, 1], [76, 16, 1], [79, 17, 1], [84, 18, 1.5],
+	// GD: [83, 19.5, 0.5], [81, 20, 1], [84, 21, 1], [83, 22, 1], [81, 23, 1],
+	// GD: [79, 24, 1.5], [77, 25.5, 0.5], [76, 26, 1], [74, 27, 1], [72, 28, 3.5]], 1),
+	// GD: _synth_song(96.0,
+	// GD: [[65, maj], [62, minr], [58, maj], [60, maj], [65, maj], [62, minr], [60, maj], [65, maj]],
+	// GD: [[77, 0, 1], [81, 1, 1], [84, 2, 2], [86, 4, 1], [84, 5, 1], [81, 6, 2],
+	// GD: [79, 8, 1], [81, 9, 1], [82, 10, 2], [81, 12, 1], [79, 13, 1], [77, 14, 2],
+	// GD: [77, 16, 1], [81, 17, 1], [84, 18, 1], [86, 19, 1], [89, 20, 2], [86, 22, 1],
+	// GD: [84, 23, 1], [86, 24, 1.5], [84, 25.5, 0.5], [81, 26, 1], [79, 27, 1],
+	// GD: [77, 28, 3.5]], 4),
+	// GD: _synth_song(84.0,
+	// GD: [[57, minr], [53, maj], [60, maj], [55, maj], [57, minr], [53, maj], [52, maj], [57, minr]],
+	// GD: [[76, 0, 2], [72, 2, 1], [74, 3, 1], [77, 4, 2], [76, 6, 2], [79, 8, 2],
+	// GD: [76, 10, 1], [74, 11, 1], [74, 12, 2], [71, 14, 2], [72, 16, 2], [76, 18, 2],
+	// GD: [77, 20, 1], [76, 21, 1], [74, 22, 2], [76, 24, 2], [71, 26, 1], [68, 27, 1],
+	// GD: [69, 28, 3.5]], 1),
+	// GD: ]
+	bgm_durations = [32.0 * 60.0 / 112.0, 32.0 * 60.0 / 96.0, 32.0 * 60.0 / 84.0];
+	for i in 10 {
+		let mut p = AudioStreamPlayer.new();
+		add_child(p);
+		sfx_players.append(p);
+	}
+	bgm_player = AudioStreamPlayer.new();
+	bgm_player.volume_db = -15.0;
+	add_child(bgm_player);
+	run_player = AudioStreamPlayer.new();
+	run_player.stream = loop_streams["run"];
+	run_player.volume_db = -60.0;
+	add_child(run_player);
+	lift_player = AudioStreamPlayer.new();
+	lift_player.stream = loop_streams["lift"];
+	lift_player.volume_db = -60.0;
+	add_child(lift_player);
+	audio_ready = true;
+	audio_init_ms = Time.get_ticks_msec() - t0;
+	_apply_volume();
+	if shot_mode == 0 and not movie_mode {
+		_start_bgm(0);
+	}
+	// GD: print("[audio] ready in %d ms (sfx=%d bgm=%d)" % [
+	// GD: audio_init_ms, sfx_streams.size(), bgm_streams.size()])
+	}
+	#[func]
+	pub fn _renderer_switchable(&mut self) -> Variant {
+	return not OS.has_feature("web") and not OS.has_feature("android");
+		Variant::nil()
+	}
+	#[func]
+	pub fn _renderer_cfg(&mut self) -> Variant {
+	let mut cfg = ConfigFile.new();
+	cfg.load("user://renderer.cfg");
+	return cfg;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _save_renderer_pref(&mut self, pending: bool) -> () {
+	let mut cfg = ConfigFile.new();
+	cfg.set_value("renderer", "pref", renderer_pref);
+	cfg.set_value("renderer", "pending", pending);
+	cfg.save("user://renderer.cfg");
+	}
+	#[func]
+	pub fn _renderer_relaunch_if_needed(&mut self) -> Variant {
+	let mut method = RenderingServer.get_current_rendering_method();
+	renderer_current = "vulkan" if (method == "forward_plus" or method == "mobile") else "opengl";
+	let mut cfg = _renderer_cfg();
+	renderer_pref = str(cfg.get_value("renderer", "pref", "opengl"));
+	if renderer_pref != "vulkan" {
+		renderer_pref = "opengl";
+	}
+	if not _renderer_switchable() {
+		renderer_pref = renderer_current;
+		return false;
+	}
+	if bool(cfg.get_value("renderer", "pending", false)) {
+		// A relaunch was attempted last time. If we are not on the chosen
+		// renderer now, that attempt failed (e.g. no Vulkan support), so
+		// fall back to the running renderer instead of looping.
+		if renderer_current != renderer_pref {
+			print("[renderer] ", renderer_pref, " did not start; running on ", renderer_current);
+			renderer_fallback = true;
+			cfg.set_value("renderer", "fallback", true);
+			cfg.set_value("renderer", "pending", false);
+			cfg.save("user://renderer.cfg");
+			return false;
+		}
+		cfg.set_value("renderer", "fallback", false);
+		_save_renderer_pref(false);
+		return false;
+	}
+	if bool(cfg.get_value("renderer", "fallback", false)) and renderer_current != renderer_pref {
+		renderer_fallback = true;
+		return false;
+	}
+	if renderer_pref == renderer_current {
+		return false;
+	}
+	if OS.has_feature("editor") {
+		return false  # editor/dev run: applies to the exported game;
+	}
+	if DisplayServer.get_name() == "headless" {
+		return false;
+	}
+	for arg in OS.get_cmdline_user_args() {
+		if arg == "--autotest" or arg == "--movie" or arg.begins_with("--shot=") {
+			return false;
+		}
+	}
+	_save_renderer_pref(true);
+	let mut args = PackedStringArray(["--rendering-method",;
+	// GD: "forward_plus" if renderer_pref == "vulkan" else "gl_compatibility",
+	// GD: "--rendering-driver",
+	// GD: "vulkan" if renderer_pref == "vulkan" else "opengl3", "--"])
+	args.append_array(OS.get_cmdline_user_args());
+	let mut pid = OS.create_instance(args);
+	if pid <= 0 {
+		_save_renderer_pref(false);
+		print("[renderer] relaunch failed; staying on ", renderer_current);
+		return false;
+	}
+	print("[renderer] relaunching as ", renderer_pref);
+	get_tree().quit();
+	return true;
+		Variant::nil()
+	}
+	#[func]
 	pub fn _set_renderer(&mut self, pref: GString) -> () {
 	if not _renderer_switchable() {
 		return;
@@ -2550,298 +3328,5 @@ impl Main {
 	}
 	return 1.0;
 		Variant::nil()
-	}
-	#[func]
-	pub fn _expected_visitors(&mut self) -> Variant {
-	let mut base = float(30 + _rep_lv_disp() * 12) * _weather_factor() * _price_factor() \;
-	// GD: * _attract_factor()
-	if c_lv[1] > 0 {
-		base *= 1.45;
-	}
-	base *= 1.0 + minf(0.15, _decor_score() * 0.006);
-	return int(round(base));
-		Variant::nil()
-	}
-	#[func]
-	pub fn _date_parts(&mut self) -> Variant {
-	// day 1 = April 1; returns [month, day_of_month]
-	let mut mdays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-	let mut doy = (90 + day - 1) % 365;
-	let mut m = 0;
-	while doy >= mdays[m] {
-		doy -= mdays[m];
-		m += 1;
-	}
-	return [m + 1, doy + 1];
-		Variant::nil()
-	}
-	#[func]
-	pub fn _season(&mut self) -> Variant {
-	if forced_season != "" {
-		return forced_season;
-	}
-	if _season_cache_day == day and _season_cache != "" {
-		return _season_cache;
-	}
-	let mut m = _date_parts()[0];
-	_season_cache_day = day;
-	if m >= 3 and m <= 5 {
-		_season_cache = "spring";
-	}
-	} else if m >= 6 and m <= 8 {
-		_season_cache = "summer";
-	}
-	} else if m >= 9 and m <= 11 {
-		_season_cache = "autumn";
-	}
-	} else {
-		_season_cache = "winter";
-	}
-	return _season_cache;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _season_name(&mut self) -> Variant {
-	if true { // GD: match _season():
-		// GD: "spring": return _t("春", "Spring")
-		// GD: "summer": return _t("夏", "Summer")
-		// GD: "autumn": return _t("秋", "Autumn")
-	}
-	return _t("冬", "Winter");
-		Variant::nil()
-	}
-	#[func]
-	pub fn _roll_weather(&mut self) -> () {
-	if forced_weather != "" {
-		weather = forced_weather;
-		return;
-	}
-	if day <= 1 {
-		weather = "sunny"  # opening day is always fine;
-		return;
-	}
-	let mut r = rng.randf();
-	weather = "sunny" if r < 0.55 else ("cloudy" if r < 0.85 else "rain");
-	}
-	#[func]
-	pub fn _daylight_fraction(&mut self) -> Variant {
-	if forced_day_t >= 0.0 and shot_mode > 0 {
-		return forced_day_t;
-	}
-	if true { // GD: match phase:
-		if true { // GD: Phase.PREOPEN:
-			return 0.0;
-		}
-		if true { // GD: Phase.OPEN:
-			return clampf(day_elapsed / maxf(day_length, 1.0), 0.0, 1.0);
-		}
-		if true { // GD: _:
-			return 1.0;
-		}
-	}
-		Variant::nil()
-	}
-	#[func]
-	pub fn _update_daylight(&mut self, force: Variant) -> () {
-	if sun_light == Variant::nil() or sky_mat == Variant::nil() or env_ref == Variant::nil() {
-		return;
-	}
-	let mut t = _daylight_fraction();
-	if not force and absf(t - daylight_t) < 0.0008 {
-		return;
-	}
-	daylight_t = t;
-	// keyframes: [morning 9:00, noon 13:00, evening 17:00]
-	let mut keys = [;
-	// GD: {"elev": 24.0, "sun_x": 0.85, "sun_z": 0.45,
-	// GD: "sun_col": Color(1.0, 0.82, 0.62), "sun_e": 1.04,
-	// GD: "top": Color(0.24, 0.46, 0.72), "hor": Color(0.96, 0.81, 0.64), "curve": 0.045,
-	// GD: "ghor": Color(0.72, 0.62, 0.52), "sky_e": 0.98,
-	// GD: "amb": Color(0.70, 0.72, 0.76), "amb_e": 0.78,
-	// GD: "fog": Color(0.81, 0.81, 0.79), "scatter": 0.34,
-	// GD: "cloud": Color(1.0, 0.88, 0.80, 0.82), "expo": 0.99},
-	// GD: {"elev": 58.0, "sun_x": 0.0, "sun_z": 0.78,
-	// GD: "sun_col": Color(1.0, 0.95, 0.86), "sun_e": 1.16,
-	// GD: "top": Color(0.18, 0.40, 0.68), "hor": Color(0.60, 0.73, 0.85), "curve": 0.07,
-	// GD: "ghor": Color(0.55, 0.64, 0.68), "sky_e": 1.05,
-	// GD: "amb": Color(0.62, 0.67, 0.72), "amb_e": 0.82,
-	// GD: "fog": Color(0.66, 0.76, 0.84), "scatter": 0.22,
-	// GD: "cloud": Color(0.97, 0.98, 1.0, 0.82), "expo": 0.99},
-	// GD: {"elev": 11.0, "sun_x": -0.95, "sun_z": 0.42,
-	// GD: "sun_col": Color(1.0, 0.55, 0.32), "sun_e": 0.94,
-	// GD: "top": Color(0.13, 0.23, 0.50), "hor": Color(1.0, 0.50, 0.26), "curve": 0.05,
-	// GD: "ghor": Color(0.55, 0.38, 0.34), "sky_e": 0.92,
-	// GD: "amb": Color(0.56, 0.53, 0.64), "amb_e": 0.68,
-	// GD: "fog": Color(0.92, 0.58, 0.42), "scatter": 0.48,
-	// GD: "cloud": Color(1.0, 0.66, 0.55, 0.82), "expo": 0.97},
-	// GD: ]
-	let mut a = keys[0] if t < 0.5 else keys[1];
-	let mut b = keys[1] if t < 0.5 else keys[2];
-	let mut f = clampf(t * 2.0, 0.0, 1.0) if t < 0.5 else clampf((t - 0.5) * 2.0, 0.0, 1.0);
-	f = f * f * (3.0 - 2.0 * f)  # smoothstep: linger near keyframes;
-	let mut elev = deg_to_rad(lerpf(float(a["elev"]), float(b["elev"]), f));
-	let mut horiz = Vector2(lerpf(float(a["sun_x"]), float(b["sun_x"]), f),;
-	lerpf(float(a["sun_z"]), float(b["sun_z"]), f)).normalized();
-	let mut sun_dir = Vector3(horiz.x * cos(elev), sin(elev), horiz.y * cos(elev));
-	// light shines along -Z, so point -Z from the sun toward the park
-	sun_light.transform = Transform3D(Basis.looking_at(-sun_dir, Vector3.UP), Vector3.ZERO);
-	// weather: grey the colours out and dim, strongest in rain
-	let mut grey = 0.0 if weather == "sunny" else (0.55 if weather == "cloudy" else 0.78);
-	let mut dim = 1.0 if weather == "sunny" else (0.72 if weather == "cloudy" else 0.50);
-	let mut grey_col = Color(0.62, 0.66, 0.70);
-	let mut pick = func(key: String) -> Color:;
-	let mut c = (a[key] as Color).lerp(b[key] as Color, f);
-	let mut g = grey_col;
-	g.a = c.a;
-	return c.lerp(g, grey);
-	let mut num = func(key: String) -> float:;
-	return lerpf(float(a[key]), float(b[key]), f);
-	sun_light.light_color = pick.call("sun_col");
-	sun_light.light_energy = num.call("sun_e") * dim;
-	sun_light.shadow_opacity = 0.92 if weather == "sunny" else (0.72 if weather == "cloudy" else 0.55);
-	sky_mat.sky_top_color = pick.call("top");
-	sky_mat.sky_horizon_color = pick.call("hor");
-	sky_mat.ground_horizon_color = pick.call("ghor");
-	sky_mat.ground_bottom_color = pick.call("ghor").darkened(0.45);
-	sky_mat.sky_curve = num.call("curve");
-	sky_mat.energy_multiplier = num.call("sky_e") * lerpf(1.0, 0.82, grey);
-	env_ref.ambient_light_color = pick.call("amb");
-	env_ref.ambient_light_energy = num.call("amb_e") * lerpf(1.0, 0.90, grey);
-	env_ref.fog_light_color = pick.call("fog");
-	env_ref.fog_sun_scatter = num.call("scatter") * (1.0 - grey * 0.7);
-	env_ref.tonemap_exposure = num.call("expo");
-	if cloud_mat {
-		cloud_mat.albedo_color = pick.call("cloud");
-	}
-	}
-	#[func]
-	pub fn _apply_weather_season(&mut self) -> () {
-	// lighting / sky / fog per weather + time of day; foliage per season
-	_update_daylight(true);
-	if env_ref {
-		env_ref.fog_density = 0.0014 if weather == "sunny" else (0.0022 if weather == "cloudy" else 0.0040);
-		let mut q = _quality_settings();
-		let mut fog_scale = 1.0 if weather == "sunny" else (0.74 if weather == "cloudy" else 0.52);
-		env_ref.fog_depth_begin = float(q["fog_begin"]) * fog_scale;
-		env_ref.fog_depth_end = float(q["fog_end"]) * fog_scale;
-	}
-	let mut season_now = _season();
-	if rain_node {
-		rain_node.visible = weather == "rain" and season_now != "winter";
-	}
-	if snow_node {
-		snow_node.visible = season_now == "winter";
-	}
-	if snow_ground_root {
-		snow_ground_root.visible = season_now == "winter";
-	}
-	_apply_all_season_outfits();
-	for p in passengers {
-		if p.has("umbrella") {
-			p["umbrella"].visible = weather == "rain" and season_now != "winter" \;
-			// GD: and p["phase"] in ["queue", "walk", "staged"]
-		}
-	}
-	let mut fol = {;
-	// GD: "spring": [Color(0.31, 0.52, 0.24), Color(0.41, 0.59, 0.28), Color(0.24, 0.47, 0.24)],
-	// GD: "summer": [Color(0.22, 0.45, 0.19), Color(0.29, 0.52, 0.21), Color(0.17, 0.40, 0.19)],
-	// GD: "autumn": [Color(0.65, 0.40, 0.18), Color(0.72, 0.50, 0.20), Color(0.56, 0.30, 0.16)],
-	// GD: "winter": [Color(0.72, 0.78, 0.76), Color(0.80, 0.84, 0.80), Color(0.62, 0.72, 0.68)],
-	// GD: }
-	let mut grass_c = {;
-	// GD: "spring": Color(0.31, 0.52, 0.24), "summer": Color(0.26, 0.47, 0.21),
-	// GD: "autumn": Color(0.44, 0.46, 0.25), "winter": Color(0.88, 0.91, 0.94),
-	// GD: }
-	let mut season = _season();
-	// foliage PBR: seasonal tint multiplier + luminance-preserving blend
-	// toward autumn/snow colours; evergreens (pine/palm) only take snow
-	let mut fol_season = {;
-	// GD: "spring": [Color(0.94, 1.08, 0.88), Color(0.36, 0.54, 0.26), 0.0],
-	// GD: "summer": [Color(0.80, 0.94, 0.76), Color(0.28, 0.48, 0.22), 0.0],
-	// GD: "autumn": [Color(1.38, 0.86, 0.44), Color(0.68, 0.38, 0.15), 0.34],
-	// GD: "winter": [Color(1.06, 1.10, 1.06), Color(0.84, 0.88, 0.86), 0.58],
-	// GD: }
-	let mut fol_evergreen = {;
-	// GD: "spring": [Color(0.96, 1.06, 0.90), Color(0.32, 0.52, 0.28), 0.0],
-	// GD: "summer": [Color(0.90, 1.0, 0.86), Color(0.26, 0.46, 0.24), 0.0],
-	// GD: "autumn": [Color(1.02, 0.98, 0.84), Color(0.44, 0.44, 0.24), 0.08],
-	// GD: "winter": [Color(1.04, 1.08, 1.04), Color(0.84, 0.88, 0.86), 0.34],
-	// GD: }
-	// GD: for fk in ["foliage1", "foliage2", "foliage3", "foliage_palm",
-	if true { // GD: "conifer", "tree_leaf", "tree_pine"]:
-	}
-	if not MATS.has(fk) {
-		continue;
-	}
-	if MATS[fk] is ShaderMaterial {
-		let mut fm = MATS[fk] as ShaderMaterial;
-		let mut table = fol_evergreen if fm.get_meta(;
-		// GD: "evergreen", false) else fol_season
-		let mut fbase = fm.get_meta("base_tint", Color.WHITE);
-		let mut fmul = table[season][0];
-		// GD: fm.set_shader_parameter("tint", Color(fbase.r * fmul.r,
-		// GD: fbase.g * fmul.g, fbase.b * fmul.b))
-		fm.set_shader_parameter("season_color", table[season][1]);
-		fm.set_shader_parameter("season_mix", table[season][2]);
-	}
-	} else if fk.begins_with("foliage") and fk.length() == 8 {
-		// GD: (MATS[fk] as StandardMaterial3D).albedo_color = \
-		// GD: fol[season][int(fk.substr(7)) - 1]
-	}
-	// grass PBR: seasonal tint multiplier + flat-colour blend (winter snow)
-	let mut grass_season = {;
-	// GD: "spring": [Color(1.0, 1.0, 1.0), 0.0],
-	// GD: "summer": [Color(0.90, 1.0, 0.86), 0.0],
-	// GD: "autumn": [Color(1.30, 1.02, 0.55), 0.28],
-	// GD: "winter": [Color(1.0, 1.0, 1.0), 0.60],
-	// GD: }
-	for gkey in ["grass", "grass_park"] {
-		if not MATS.has(gkey) {
-			continue;
-		}
-		if MATS[gkey] is ShaderMaterial {
-			let mut gm = MATS[gkey] as ShaderMaterial;
-			let mut base_tint = gm.get_meta("base_tint", Color.WHITE);
-			let mut mul = grass_season[season][0];
-			// GD: gm.set_shader_parameter("tint", Color(base_tint.r * mul.r,
-			// GD: base_tint.g * mul.g, base_tint.b * mul.b))
-			gm.set_shader_parameter("season_color", grass_c[season]);
-			gm.set_shader_parameter("season_mix", grass_season[season][1]);
-		}
-		} else {
-		// GD: (MATS[gkey] as StandardMaterial3D).albedo_color = \
-		// GD: grass_c[season].lightened(0.08) if gkey == "grass_park" \
-		// GD: else grass_c[season]
-	}
-	for pm_v in _grass_patch_mats {
-		let mut pm = pm_v as ShaderMaterial;
-		let mut pbase = pm.get_meta("base_tint", Color.WHITE);
-		let mut pmul = grass_season[season][0];
-		// GD: pm.set_shader_parameter("tint", Color(pbase.r * pmul.r,
-		// GD: pbase.g * pmul.g, pbase.b * pmul.b))
-		pm.set_shader_parameter("season_color", grass_c[season]);
-		pm.set_shader_parameter("season_mix", grass_season[season][1]);
-	}
-	}
-	#[func]
-	pub fn _build_rain(&mut self) -> () {
-	// falling streaks as one MultiMesh around the park (visible on rainy days)
-	let mut mesh = BoxMesh.new();
-	mesh.size = Vector3(0.014, 0.55, 0.014);
-	let mut m = StandardMaterial3D.new();
-	m.albedo_color = Color(0.75, 0.84, 0.92, 0.55);
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA;
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED;
-	mesh.material = m;
-	rain_mm = MultiMesh.new();
-	rain_mm.transform_format = MultiMesh.TRANSFORM_3D;
-	rain_mm.mesh = mesh;
-	rain_mm.instance_count = 700;
-	rain_node = MultiMeshInstance3D.new();
-	rain_node.multimesh = rain_mm;
-	rain_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
-	rain_node.visible = false;
-	add_child(rain_node);
-	_update_rain(0.0);
 	}
 }

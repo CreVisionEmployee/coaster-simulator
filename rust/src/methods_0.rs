@@ -115,6 +115,15 @@ impl Main {
 	p["cur_anim"] = anim;
 	p["cur_anim_season"] = _season();
 	let mut ap = p.get("anim");
+	if ap {
+		// skinning LOD (commit 507f872): idle people and far-LOD
+		// people advance manually at ~10Hz in _process; everyone
+		// else (walking / seated / pedalling near the camera)
+		// keeps the normal per-frame process callback
+		ap.callback_mode_process = AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL \;
+		// GD: if (anim == "idle" or p.get("lod_far", false)) \
+		// GD: else AnimationPlayer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
+	}
 	if ap and ap.has_animation(anim) {
 		if ap.current_animation != anim {
 			ap.play(anim, 0.18);
@@ -1416,6 +1425,106 @@ impl Main {
 		Variant::nil()
 	}
 	#[func]
+	pub fn _palm_frond_mat(&mut self, tint: Color) -> Variant {
+	// PC keeps the 1K maps; Web/Android (merged) and low tier use 512px.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/foliage/hedge";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _palm_frond_shader == Variant::nil() {
+		_palm_frond_shader = Shader.new();
+		_palm_frond_shader.code = PALM_FROND_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _palm_frond_shader;
+	m.set_meta("base_tint", tint);
+	m.set_meta("evergreen", true);
+	// GD: m.set_shader_parameter("albedo_tex",
+	load(base + "_color" + suffix + ".jpg"));
+	// GD: m.set_shader_parameter("normal_tex",
+	load(base + "_normal" + suffix + ".jpg"));
+	// GD: m.set_shader_parameter("roughness_tex",
+	load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.34 if geometry_merge_enabled else 0.5)
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _palm_frond_mesh(&mut self) -> Variant {
+	// unit frond: base at origin, +X out to 1, width Z -0.5..0.5,
+	// drooping arc (tip 0.40 below base), V-fold + slight twist.
+	// Instances scale (length, length, width). Explicit arrays with
+	// vertex colours + tangents + index, like _wood_box_mesh, so the
+	// merged Web build keeps UVs/attributes intact.
+	if _palm_frond_mesh_cache != Variant::nil() {
+		return _palm_frond_mesh_cache;
+	}
+	let mut across = [-0.5, -0.28, -0.12, 0.0, 0.12, 0.28, 0.5];
+	let mut segs = 14;
+	let mut verts = PackedVector3Array();
+	let mut normals = PackedVector3Array();
+	let mut uvs = PackedVector2Array();
+	let mut colors = PackedColorArray();
+	let mut tangents = PackedFloat32Array();
+	let mut idx = PackedInt32Array();
+	for i in segs + 1 {
+		let mut t = float(i) / float(segs);
+		for z_v in across {
+			let mut z = z_v;
+			let mut y = 0.55 * t - 0.95 * t * t \;
+			// GD: - 0.22 * z * z - 0.10 * absf(z) * t * t \
+			// GD: + 0.10 * z * t
+			let mut dydt = 0.55 - 1.9 * t - 0.20 * absf(z) * t + 0.10 * z;
+			let mut dydz = -0.44 * z - 0.10 * signf(z) * t * t + 0.10 * t;
+			verts.append(Vector3(t, y, z));
+			normals.append(Vector3(-dydt, 1.0, -dydz).normalized());
+			uvs.append(Vector2(t, z + 0.5));
+			colors.append(Color.WHITE);
+			let mut tang = Vector3(1.0, dydt, 0.0).normalized();
+			tangents.append_array([tang.x, tang.y, tang.z, -1.0]);
+		}
+	}
+	let mut cols = across.size();
+	for i in segs {
+		for j in cols - 1 {
+			let mut a0 = i * cols + j;
+			// GD: idx.append_array([a0, a0 + cols, a0 + cols + 1,
+			// GD: a0, a0 + cols + 1, a0 + 1])
+		}
+	}
+	let mut arrays = [];
+	arrays.resize(Mesh.ARRAY_MAX);
+	arrays[Mesh.ARRAY_VERTEX] = verts;
+	arrays[Mesh.ARRAY_NORMAL] = normals;
+	arrays[Mesh.ARRAY_TEX_UV] = uvs;
+	arrays[Mesh.ARRAY_COLOR] = colors;
+	arrays[Mesh.ARRAY_TANGENT] = tangents;
+	arrays[Mesh.ARRAY_INDEX] = idx;
+	let mut mesh = ArrayMesh.new();
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
+	_palm_frond_mesh_cache = mesh;
+	return _palm_frond_mesh_cache;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _palm_frond(&mut self, parent: Gd<Node>, top: Vector3, a: f64, length: f64, width: f64, pitch: f64, roll: f64) -> Variant {
+	let mut mi = MeshInstance3D.new();
+	mi.mesh = _palm_frond_mesh();
+	// surface override (not material_override): the geometry merger
+	// reads get_surface_override_material, else fronds merge as white
+	mi.set_surface_override_material(0, MATS["foliage_palm"]);
+	mi.position = top;
+	mi.scale = Vector3(length, length, width);
+	mi.rotation = Vector3(roll, -a, pitch);
+	parent.add_child(mi);
+	return mi;
+		Variant::nil()
+	}
+	#[func]
 	pub fn _bark_mat(&mut self, tint: Color, uv_scale: Vector2, uv_offset: Variant) -> Variant {
 	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
 	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
@@ -1444,7 +1553,191 @@ impl Main {
 		Variant::nil()
 	}
 	#[func]
-	pub fn _wood_mat(&mut self, set_name: GString, tint: Color, tile_m: f64, uv_offset: Variant, rough_mul: Variant) -> Variant {
+	pub fn _set_snow_params(&mut self, mat: Variant, strength: f64, mode: f64, top_lo: f64, top_hi: f64, snow_local: Variant, snow_seed: Variant) -> () {
+	// winter snow cap settings for wood / bark shader materials
+	// (batches 47-48); also sets the cylinder variant wood parts
+	// swap to in beam()/cylm(), so round handrails cap too.
+	// mode < 0 = bark shader (no snow_mode uniform there);
+	// snow_local / snow_seed are wood-only (batch 61 pedals)
+	let mut targets = [mat];
+	if mat != Variant::nil() and mat.has_meta("cyl_mat") {
+		targets.append(mat.get_meta("cyl_mat"));
+	}
+	for t in targets {
+		if t is ShaderMaterial {
+			let mut sm = t as ShaderMaterial;
+			sm.set_shader_parameter("snow_strength", strength);
+			if mode >= 0.0 {
+				sm.set_shader_parameter("snow_mode", mode);
+				sm.set_shader_parameter("snow_local", snow_local);
+				sm.set_shader_parameter("snow_seed", snow_seed);
+			}
+			sm.set_shader_parameter("snow_top_lo", top_lo);
+			sm.set_shader_parameter("snow_top_hi", top_hi);
+		}
+	}
+	}
+	#[func]
+	pub fn _bamboo_rope_mat(&mut self, dir: GString, set_name: GString, tint: Color, kind: f64, rough_min: f64) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/" + dir + "/" + set_name;
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _bamboo_rope_shader == Variant::nil() {
+		_bamboo_rope_shader = Shader.new();
+		_bamboo_rope_shader.code = BAMBOO_ROPE_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _bamboo_rope_shader;
+	m.set_meta("base_tint", tint);
+	if kind < 0.5 {
+		// GD: m.set_meta("wood_grain", true)  # box rails get metre UVs
+	}
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	m.set_shader_parameter("kind", kind);
+	m.set_shader_parameter("rough_min", rough_min);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.65 if geometry_merge_enabled else 0.95)
+	// cylinder variant for poles / rope runs (beams swap via cylm/beam)
+	let mut cm = m.duplicate() as ShaderMaterial;
+	cm.set_shader_parameter("uv_mode", 1.0);
+	m.set_meta("cyl_mat", cm);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _leather_mat(&mut self, tint: Color, snow: Variant, snow_cover_floor: Variant, snow_local: Variant, snow_seed: Variant) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/leather/leather";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _leather_shader == Variant::nil() {
+		_leather_shader = Shader.new();
+		_leather_shader.code = LEATHER_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _leather_shader;
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.6 if geometry_merge_enabled else 0.9)
+	if snow > 0.001 {
+		// winter snow cap (batches 57-60): registered with the
+		// slope snow drive so sun / sparkle / shade follow the
+		// day cycle and snow_amount follows the season
+		m.set_shader_parameter("snow_strength", snow);
+		m.set_shader_parameter("snow_cover_floor", snow_cover_floor);
+		m.set_shader_parameter("snow_local", snow_local);
+		m.set_shader_parameter("snow_seed", snow_seed);
+		// GD: m.set_shader_parameter("snow_amount",
+		// GD: 1.0 if _season() == "winter" else 0.0)
+		_slope_snow_mats.append(m);
+	}
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _rubber_mat(&mut self, kind: f64, tint: Color) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/rubber/rubber";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _rubber_shader == Variant::nil() {
+		_rubber_shader = Shader.new();
+		_rubber_shader.code = RUBBER_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _rubber_shader;
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	m.set_shader_parameter("kind", kind);
+	m.set_shader_parameter("tile_m", 0.16 if kind > 0.5 else 0.34);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.55 if geometry_merge_enabled else 0.85)
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _plastic_glass_mat(&mut self, kind: f64, tint: Color, seed_v: f64, emission_energy: Variant) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/plastic/" + ("glass" if kind > 0.5 else "button");
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		let mut fb = _pmat(tint, 0.14 if kind > 0.5 else 0.28,;
+		// GD: 0.4 if kind > 0.5 else 0.1)
+		if emission_energy > 0.0 {
+			fb.emission_enabled = true;
+			fb.emission = tint;
+			fb.emission_energy_multiplier = emission_energy;
+		}
+		return fb;
+	}
+	if _plastic_glass_shader == Variant::nil() {
+		_plastic_glass_shader = Shader.new();
+		_plastic_glass_shader.code = PLASTIC_GLASS_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _plastic_glass_shader;
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	m.set_shader_parameter("emission_color", tint);
+	m.set_shader_parameter("emission_energy", emission_energy);
+	m.set_shader_parameter("kind", kind);
+	m.set_shader_parameter("tile_m", 0.42 if kind > 0.5 else 0.13);
+	m.set_shader_parameter("seed_v", seed_v);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: (0.35 if kind > 0.5 else 0.55)
+	// GD: * (0.7 if geometry_merge_enabled else 1.0))
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _panel_mat_set(&mut self, m: Variant, tint: Color, emission_energy: f64) -> () {
+	// button/lamp state changes work on both the PBR shader and the
+	// plain-material fallback
+	let mut sm = m as ShaderMaterial;
+	if sm {
+		sm.set_shader_parameter("tint", tint);
+		sm.set_shader_parameter("emission_color", tint);
+		sm.set_shader_parameter("emission_energy", emission_energy);
+	}
+	} else {
+		let mut pm = m as StandardMaterial3D;
+		if pm {
+			pm.albedo_color = tint;
+			pm.emission = tint;
+			pm.emission_energy_multiplier = emission_energy;
+		}
+	}
+	}
+	#[func]
+	pub fn _wood_mat(&mut self, set_name: GString, tint: Color, tile_m: f64, uv_offset: Variant, rough_mul: Variant, weather: Variant) -> Variant {
 	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
 	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
 	let mut base = "res://assets/wood/" + set_name;
@@ -1468,6 +1761,7 @@ impl Main {
 	m.set_shader_parameter("tile_m", tile_m);
 	m.set_shader_parameter("uv_offset", uv_offset);
 	m.set_shader_parameter("rough_mul", rough_mul);
+	m.set_shader_parameter("weather", weather);
 	// GD: m.set_shader_parameter("normal_strength",
 	// GD: 0.6 if geometry_merge_enabled else 0.85)
 	// rotated variant for cylinder parts (beams / posts / barrels)
@@ -1587,975 +1881,907 @@ impl Main {
 		Variant::nil()
 	}
 	#[func]
-	pub fn _facade_tex(&mut self, base: Color, win: Color, cols: i64, rows: i64, seed_v: i64) -> Variant {
-	let mut img = Image.create(256, 256, false, Image.FORMAT_RGB8);
-	img.fill(base);
-	let mut r = RandomNumberGenerator.new();
-	r.seed = seed_v;
-	let mut cw = 256.0 / cols;
-	let mut ch = 256.0 / rows;
-	for row in rows {
-		img.fill_rect(Rect2i(0, int(row * ch), 256, 2), base.darkened(0.18));
-		for col in cols {
-			let mut x = int(col * cw + cw * 0.22);
-			let mut y = int(row * ch + ch * 0.20);
-			let mut w = int(cw * 0.56);
-			let mut h = int(ch * 0.58);
-			let mut wc = win.lerp(Color(0.62, 0.72, 0.80), r.randf() * 0.38);
-			if r.randf() < 0.08 {
-				wc = Color(0.92, 0.78, 0.52);
+	pub fn _moss_mat(&mut self) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/moss/moss";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _moss_shader == Variant::nil() {
+		_moss_shader = Shader.new();
+		_moss_shader.code = MOSS_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _moss_shader;
+	let mut tint = Color(0.92, 1.0, 0.86);
+	m.set_meta("base_tint", tint);
+	m.set_meta("evergreen", true);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.65 if geometry_merge_enabled else 0.95)
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _moss_clump(&mut self, parent: Gd<Node>, pos: Vector3, radius: f64, r: Variant) -> () {
+	let mut blobs = r.randi_range(6, 9);
+	for i in blobs {
+		let mut a = r.randf() * std::f64::consts::TAU;
+		let mut d = radius * 0.72 * sqrt(r.randf());
+		let mut br = radius * r.randf_range(0.34, 0.58);
+		let mut squash = r.randf_range(0.30, 0.48);
+		let mut mi = spherem(parent,;
+		// GD: pos + Vector3(cos(a) * d, br * squash * 0.55, sin(a) * d * 0.85),
+		// GD: br, MATS["moss"],
+		// GD: Vector3(r.randf_range(0.85, 1.25), squash,
+		r.randf_range(0.8, 1.15)));
+		mi.rotation = Vector3(r.randf_range(-0.14, 0.14),;
+		r.randf() * std::f64::consts::TAU, r.randf_range(-0.14, 0.14));
+	}
+	}
+	#[func]
+	pub fn _rock_mat(&mut self) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/rock/rock";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _rock_shader == Variant::nil() {
+		_rock_shader = Shader.new();
+		_rock_shader.code = ROCK_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _rock_shader;
+	let mut tint = Color(0.94, 0.95, 0.93);
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	// GD: m.set_shader_parameter("moss_tex",
+	load("res://assets/moss/moss_color" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.65 if geometry_merge_enabled else 0.95)
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _roof_mat(&mut self, course_axis: Variant) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/roof/thatch";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _roof_shader == Variant::nil() {
+		_roof_shader = Shader.new();
+		_roof_shader.code = ROOF_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _roof_shader;
+	let mut tint = Color(1.52, 1.40, 1.20);
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	m.set_shader_parameter("course_axis", course_axis);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.65 if geometry_merge_enabled else 0.95)
+	// winter snow (batch 52): station roof (axis 0) is a near-flat
+	// slab at PLATFORM_Y + 4.42, shop gable (axis 1) ridges at
+	// ~4.7 m and eaves at ~3.0 m; snow_amount follows the season
+	m.set_shader_parameter("snow_strength", 1.0);
+	// GD: m.set_shader_parameter("snow_low_y",
+	// GD: 7.3 if course_axis < 0.5 else 3.0)
+	// GD: m.set_shader_parameter("snow_high_y",
+	// GD: 7.7 if course_axis < 0.5 else 4.75)
+	// GD: m.set_shader_parameter("snow_amount",
+	// GD: 1.0 if _season() == "winter" else 0.0)
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _canvas_mat(&mut self) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/canvas/canvas";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _canvas_shader == Variant::nil() {
+		_canvas_shader = Shader.new();
+		_canvas_shader.code = CANVAS_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _canvas_shader;
+	let mut tint = Color(1.16, 1.04, 0.86);
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.6 if geometry_merge_enabled else 0.85)
+	// winter snow (batch 54): season + day-cycle driven
+	// GD: m.set_shader_parameter("snow_amount",
+	// GD: 1.0 if _season() == "winter" else 0.0)
+	_slope_snow_mats.append(m);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _awning_canvas_mat(&mut self, tint: Color, fallback: Color, seam_axis: Variant, seam_period: Variant, seam_offset: Variant, seed_v: Variant) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/canvas/canvas";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		let mut fb = _pmat(fallback, 0.85);
+		fb.set_meta("base_tint", fallback);
+		return fb;
+	}
+	if _awning_shader == Variant::nil() {
+		_awning_shader = Shader.new();
+		_awning_shader.code = AWNING_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _awning_shader;
+	m.set_meta("base_tint", fallback);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	m.set_shader_parameter("seam_axis", seam_axis);
+	m.set_shader_parameter("seam_period", seam_period);
+	m.set_shader_parameter("seam_offset", seam_offset);
+	m.set_shader_parameter("seed_v", seed_v);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.6 if geometry_merge_enabled else 0.85)
+	// winter snow (batch 53): season + day-cycle driven
+	// GD: m.set_shader_parameter("snow_amount",
+	// GD: 1.0 if _season() == "winter" else 0.0)
+	_slope_snow_mats.append(m);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _flag_cloth_mat(&mut self, tint: Color, fallback: Color, seed_v: Variant, hem_amount: Variant, colormap: Variant) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/canvas/canvas";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		let mut fb = _pmat(fallback, 0.9);
+		fb.set_meta("base_tint", fallback);
+		return fb;
+	}
+	if _flag_cloth_shader == Variant::nil() {
+		_flag_cloth_shader = Shader.new();
+		_flag_cloth_shader.code = FLAG_CLOTH_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _flag_cloth_shader;
+	m.set_meta("base_tint", fallback);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	m.set_shader_parameter("seed_v", seed_v);
+	m.set_shader_parameter("hem_amount", hem_amount);
+	if colormap != Variant::nil() {
+		m.set_shader_parameter("colormap_tex", colormap);
+		m.set_shader_parameter("use_colormap", 1.0);
+	}
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.6 if geometry_merge_enabled else 0.85)
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _banner_cloth_apply(&mut self, inst: Gd<Node>) -> () {
+	// Kenney banner: keep the colormap design, add cloth weave /
+	// fade / backlight over it (hem off: UVs are atlas coords)
+	if inst == Variant::nil() {
+		return;
+	}
+	if inst is MeshInstance3D {
+		let mut mi = inst as MeshInstance3D;
+		if mi.mesh {
+			for si in mi.mesh.get_surface_count() {
+				let mut m = mi.get_surface_override_material(si);
+				if m == Variant::nil() {
+					m = mi.mesh.surface_get_material(si);
+				}
+				// GD: if m is BaseMaterial3D \
+				if true { // GD: and (m as BaseMaterial3D).albedo_texture != null:
+				}
+				// GD: mi.set_surface_override_material(si,
+				// GD: _flag_cloth_mat(Color.WHITE, Color(0.7, 0.3, 0.2),
+				// GD: 0.43, 0.0,
+				// GD: (m as BaseMaterial3D).albedo_texture))
 			}
-			img.fill_rect(Rect2i(x - 1, y - 1, w + 2, h + 2), base.darkened(0.30));
-			img.fill_rect(Rect2i(x, y, w, h), wc);
-			img.fill_rect(Rect2i(x, y, w, 2), wc.lightened(0.35));
 		}
 	}
-	return ImageTexture.create_from_image(img);
-		Variant::nil()
+	for c in inst.get_children() {
+		_banner_cloth_apply(c);
+	}
 	}
 	#[func]
-	pub fn _brick_tex(&mut self) -> Variant {
-	let mut img = Image.create(256, 256, false, Image.FORMAT_RGB8);
-	img.fill(Color(0.46, 0.30, 0.24));
-	let mut r = RandomNumberGenerator.new();
-	r.seed = 777;
-	for row in 16 {
-		let mut y = row * 16;
-		img.fill_rect(Rect2i(0, y, 256, 2), Color(0.56, 0.51, 0.45));
-		let mut off = 32 if row % 2 == 0 else 0;
-		for col in 5 {
-			let mut x = (col * 64 + off) % 256;
-			img.fill_rect(Rect2i(x, y, 2, 16), Color(0.56, 0.51, 0.45));
-		}
-		for i in 26 {
-			// GD: img.fill_rect(Rect2i(r.randi_range(0, 250), y + r.randi_range(2, 12), r.randi_range(3, 9), 2),
-			Color(0.45, 0.30, 0.25).lerp(Color(0.62, 0.44, 0.34), r.randf()));
-		}
+	pub fn _person_mat(&mut self, kind: GString, tint: Color, seed_v: Variant, quilt: Variant) -> Variant {
+	let mut cache_key = kind + "|" + str(tint) + "|" + str(seed_v) \;
+	// GD: + "|" + str(quilt) + "|" + str(geometry_merge_enabled) \
+	// GD: + quality_tier
+	if _person_mat_cache.has(cache_key) {
+		return _person_mat_cache[cache_key];
 	}
-	return ImageTexture.create_from_image(img);
-		Variant::nil()
-	}
-	#[func]
-	pub fn _paving_tex(&mut self) -> Variant {
-	let mut size = int(_quality_settings()["texture_size"]);
-	let mut img = _noise_img(4242, 0.055, 0.30, 0.55, size);
-	img.convert(Image.FORMAT_RGB8);
-	let mut step = size / 4;
-	let mut joint = maxi(2, size / 128);
-	for i in range(0, size + 1, step) {
-		img.fill_rect(Rect2i(i - joint / 2, 0, joint, size), Color(0.62, 0.61, 0.57));
-		img.fill_rect(Rect2i(0, i - joint / 2, size, joint), Color(0.62, 0.61, 0.57));
-	}
-	return ImageTexture.create_from_image(img);
-		Variant::nil()
-	}
-	#[func]
-	pub fn _wood_tex(&mut self) -> Variant {
-	let mut img = Image.create(256, 256, false, Image.FORMAT_RGB8);
-	let mut r = RandomNumberGenerator.new();
-	r.seed = 31337;
-	for band in 6 {
-		let mut y = band * 43;
-		let mut c = Color(0.48, 0.34, 0.20).lerp(Color(0.60, 0.44, 0.27), r.randf());
-		img.fill_rect(Rect2i(0, y, 256, 43), c);
-		img.fill_rect(Rect2i(0, y, 256, 3), Color(0.30, 0.20, 0.12));
-		for i in 34 {
-			let mut gy = y + r.randi_range(5, 38);
-			// GD: img.fill_rect(Rect2i(r.randi_range(0, 180), gy, r.randi_range(30, 76), 1),
-			c.darkened(r.randf_range(0.10, 0.30)));
-		}
-	}
-	return ImageTexture.create_from_image(img);
-		Variant::nil()
-	}
-	#[func]
-	pub fn _roof_tex(&mut self) -> Variant {
-	let mut img = Image.create(256, 256, false, Image.FORMAT_RGB8);
-	img.fill(Color(0.13, 0.28, 0.31));
-	let mut r = RandomNumberGenerator.new();
-	r.seed = 909;
-	for i in range(0, 257, 32) {
-		img.fill_rect(Rect2i(i, 0, 3, 256), Color(0.11, 0.22, 0.24));
-		img.fill_rect(Rect2i(i + 3, 0, 2, 256), Color(0.26, 0.44, 0.46));
-	}
-	for i in 300 {
-		let mut v = r.randf_range(-0.05, 0.05);
-		// GD: img.fill_rect(Rect2i(r.randi_range(0, 252), r.randi_range(0, 252), 4, 4),
-		Color(0.17 + v, 0.33 + v, 0.36 + v));
-	}
-	return ImageTexture.create_from_image(img);
-		Variant::nil()
-	}
-	#[func]
-	pub fn _chainlink_tex(&mut self) -> Variant {
-	let mut img = Image.create(128, 128, false, Image.FORMAT_RGBA8);
-	img.fill(Color(0, 0, 0, 0));
-	for y in 128 {
-		for x in 128 {
-			if (x + y) % 16 < 2 or (x - y + 128) % 16 < 2 {
-				img.set_pixel(x, y, Color(0.62, 0.65, 0.68, 1.0));
-			}
-		}
-	}
-	return ImageTexture.create_from_image(img);
-		Variant::nil()
-	}
-	#[func]
-	pub fn _sign_stone_tex(&mut self) -> Variant {
-	// weathered sandstone slab: block joints, chisel speckle, cracks, moss
-	let mut img = Image.create(512, 256, false, Image.FORMAT_RGB8);
-	let mut r = RandomNumberGenerator.new();
-	r.seed = 20261213;
-	img.fill(Color(0.50, 0.43, 0.32));
-	for i in 2600 {
-		let mut v = r.randf_range(-0.09, 0.09);
-		// GD: img.fill_rect(Rect2i(r.randi_range(0, 506), r.randi_range(0, 250),
-		// GD: r.randi_range(2, 7), r.randi_range(2, 5)),
-		Color(0.50 + v, 0.43 + v * 0.9, 0.32 + v * 0.7));
-	}
-	// horizontal block joints
-	for jy in [64, 128, 192] {
-		img.fill_rect(Rect2i(0, jy, 512, 3), Color(0.30, 0.25, 0.18));
-		img.fill_rect(Rect2i(0, jy + 3, 512, 2), Color(0.62, 0.55, 0.42));
-	}
-	for jx in [128, 320] {
-		img.fill_rect(Rect2i(jx, 0, 3, 64), Color(0.42, 0.36, 0.27));
-		img.fill_rect(Rect2i(jx + 170, 128, 3, 64), Color(0.42, 0.36, 0.27));
-	}
-	// carved inner groove border
-	for t in 3 {
-		let mut m = 14 + t * 3;
-		let mut gc = Color(0.28, 0.23, 0.16) if t == 0 else Color(0.66, 0.58, 0.44);
-		img.fill_rect(Rect2i(m, m, 512 - m * 2, 2), gc);
-		img.fill_rect(Rect2i(m, 256 - m - 2, 512 - m * 2, 2), gc);
-		img.fill_rect(Rect2i(m, m, 2, 256 - m * 2), gc);
-		img.fill_rect(Rect2i(512 - m - 2, m, 2, 256 - m * 2), gc);
-	}
-	// cracks: dark random walks
-	for c in 7 {
-		let mut px = r.randi_range(20, 490);
-		let mut py = r.randi_range(0, 60) if c % 2 == 0 else r.randi_range(190, 250);
-		for s in r.randi_range(14, 30) {
-			img.fill_rect(Rect2i(px, py, 2, 3), Color(0.30, 0.25, 0.18));
-			px += r.randi_range(-4, 4);
-			py += r.randi_range(1, 6) if c % 2 == 0 else -r.randi_range(1, 6);
-			px = clampi(px, 2, 508);
-			py = clampi(py, 2, 252);
-		}
-	}
-	// moss blotches creeping from the edges
-	for i in 110 {
-		let mut edge = r.randi_range(0, 3);
-		let mut mx = r.randi_range(0, 505);
-		let mut my = r.randi_range(0, 249);
-		if edge == 0 {
-			my = r.randi_range(0, 34);
-		}
-		} else if edge == 1 {
-		my = r.randi_range(218, 249);
-	}
-	} else if edge == 2 {
-		mx = r.randi_range(0, 40);
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/canvas/canvas";
+	let mut result = Variant::nil();
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		let mut fb_rough = 0.9 if kind == "cloth" else \;
+		// GD: (0.56 if kind == "skin" else 0.6)
+		let mut fb = _pmat(tint, fb_rough);
+		fb.set_meta("base_tint", tint);
+		result = fb;
 	}
 	} else {
-		mx = r.randi_range(468, 505);
-	}
-	let mut g = r.randf_range(0.22, 0.36);
-	// GD: img.fill_rect(Rect2i(mx, my, r.randi_range(2, 6), r.randi_range(2, 5)),
-	Color(g * 0.62, g, g * 0.45));
-	return ImageTexture.create_from_image(img);
-		Variant::nil()
-	}
-	#[func]
-	pub fn _carved_text_width(&mut self, text: GString, height: f64) -> Variant {
-	// TextMesh: font_size 256, pixel_size height/128, so one em is
-	// 2*height metres. Measure with the real sign font (both languages).
-	let mut f = sign_font if sign_font else font;
-	if f == Variant::nil() {
-		return float(text.length()) * height;
-	}
-	let mut widest = 0.0;
-	for line in text.split("\n") {
-		widest = maxf(widest, f.get_string_size(line,;
-		// GD: HORIZONTAL_ALIGNMENT_LEFT, -1, 256).x * height / 128.0)
-	}
-	return widest;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _fit_carved(&mut self, text: GString, height: f64, max_w: f64, max_h: f64) -> Variant {
-	// Fit carved lettering inside its board: wrap long phrases at a
-	// space when that keeps them larger, otherwise shrink uniformly.
-	// Japanese and English both go through the same measured fit.
-	let mut h = height;
-	if max_h > 0.0 {
-		h = minf(h, max_h / 1.45);
-	}
-	let mut w = _carved_text_width(text, h);
-	if max_w <= 0.0 or w <= max_w {
-		return {"text": text, "height": h, "width": w};
-	}
-	let mut words = text.split(" ");
-	if words.size() >= 2 and max_h > 0.0 {
-		let mut best = {};
-		for cut in range(1, words.size()) {
-			let mut line1 = " ".join(words.slice(0, cut));
-			let mut line2 = " ".join(words.slice(cut));
-			let mut wrapped = line1 + "\n" + line2;
-			let mut wh = minf(h, max_h / 2.55);
-			let mut ww = _carved_text_width(wrapped, wh);
-			if ww > max_w {
-				wh *= max_w / ww;
-				ww = max_w;
+		if _person_shader == Variant::nil() {
+			_person_shader = Shader.new();
+			_person_shader.code = PERSON_SHADER;
+		}
+		let mut m = ShaderMaterial.new();
+		m.shader = _person_shader;
+		m.set_meta("base_tint", tint);
+		// GD: m.set_shader_parameter("albedo_tex",
+		load(base + "_color" + suffix + ".jpg"));
+		// GD: m.set_shader_parameter("normal_tex",
+		load(base + "_normal" + suffix + ".jpg"));
+		// GD: m.set_shader_parameter("roughness_tex",
+		load(base + "_rough" + suffix + ".jpg"));
+		// GD: m.set_shader_parameter("ao_tex",
+		load(base + "_ao" + suffix + ".jpg"));
+		// GD: m.set_shader_parameter("macro_tex",
+		_noise_tex(7331, 0.05, 0.5, 0.9));
+		m.set_shader_parameter("tint", tint);
+		m.set_shader_parameter("seed_v", float(seed_v % 13) * 0.37);
+		m.set_shader_parameter("quilt", 1.0 if quilt else 0.0);
+		if true { // GD: match kind:
+			if true { // GD: "skin":
+				m.set_shader_parameter("mode", 1.0);
+				m.set_shader_parameter("tile_m", 0.09);
+				m.set_shader_parameter("normal_strength", 0.18);
 			}
-			if best.is_empty() or wh > float(best["height"]) {
-				best = {"text": wrapped, "height": wh, "width": ww};
+			if true { // GD: "hair":
+				m.set_shader_parameter("mode", 2.0);
+				m.set_shader_parameter("tile_m", 0.12);
+				m.set_shader_parameter("normal_strength", 0.25);
+			}
+			if true { // GD: _:
+				m.set_shader_parameter("mode", 0.0);
+				m.set_shader_parameter("tile_m", 0.24);
+				// GD: m.set_shader_parameter("normal_strength",
+				// GD: 0.65 if geometry_merge_enabled else 0.90)
 			}
 		}
-		// wrapped text wins only if it stays at least as large as the
-		// single-line shrink would be
-		if not best.is_empty() and float(best["height"]) >= h * max_w / w {
-			return best;
-		}
+		result = m;
 	}
-	h *= max_w / w;
-	return {"text": text, "height": h, "width": max_w};
+	_person_mat_cache[cache_key] = result;
+	return result;
 		Variant::nil()
 	}
 	#[func]
-	pub fn _carved_text(&mut self, parent: Gd<Node>, pos: Vector3, text: GString, height: f64, rot_y: Variant, material: Variant, max_w: Variant, max_h: Variant) -> Variant {
-	// Real extruded lettering (TextMesh) in gilt metal over a dark bronze
-	// shadow layer, so the glyphs catch light like carved, gold-filled stone.
-	let mut fit = _fit_carved(text, height, max_w, max_h);
-	text = str(fit["text"]);
-	height = float(fit["height"]);
-	let mut root = Node3D.new();
-	root.position = pos;
-	root.rotation.y = rot_y;
-	root.set_meta("fitted_width", float(fit["width"]));
-	root.set_meta("fitted_height", height);
-	root.set_meta("max_width", max_w);
-	root.set_meta("max_height", max_h);
-	root.set_meta("base_height", height);
-	parent.add_child(root);
-	let mut depth = height * 0.20;
-	for layer in 2 {
-		let mut tm = TextMesh.new();
-		tm.text = text;
-		if sign_font {
-			tm.font = sign_font;
+	pub fn _hand_item_mat(&mut self, mode: i64, tint: Color, seed_v: Variant, print_amount: Variant) -> Variant {
+	let mut cache_key = str(mode) + "|" + str(tint) + "|" + str(seed_v) \;
+	// GD: + "|" + str(print_amount) + "|" \
+	// GD: + str(geometry_merge_enabled) + quality_tier
+	if _hand_item_cache.has(cache_key) {
+		return _hand_item_cache[cache_key];
+	}
+	let mut suffix = "_1k" if geometry_merge_enabled \;
+	// GD: or quality_tier == "low" else ""
+	let mut base = "res://assets/canvas/canvas";
+	let mut tile = 0.16;
+	let mut fb_rough = 0.85;
+	if true { // GD: match mode:
+		if true { // GD: 1, 2:
+			base = "res://assets/paper/paper";
+			tile = 0.20 if mode == 1 else 0.12;
+			fb_rough = 0.9;
 		}
-		} else if font {
-		tm.font = font;
-	}
-	tm.font_size = 256;
-	tm.pixel_size = height / 128.0;
-	tm.depth = depth;
-	tm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER;
-	tm.vertical_alignment = VERTICAL_ALIGNMENT_CENTER;
-	tm.material = MATS["bronze_dark"] if layer == 0 else (material if material else MATS["gold_letter"]);
-	let mut mi = MeshInstance3D.new();
-	mi.mesh = tm;
-	if layer == 0 {
-		mi.scale = Vector3(1.045, 1.07, 1.0);
-		mi.position = Vector3(0, -height * 0.035, -depth * 0.62);
-	}
-	root.add_child(mi);
-	return root;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _set_carved_text(&mut self, root: Gd<Node3D>, text: GString) -> () {
-	// dynamic carved text (wait-time board): refit on every change so
-	// "~12 min" can never spill out of the frame either.
-	if root == Variant::nil() or not is_instance_valid(root) {
-		return;
-	}
-	let mut base_h = float(root.get_meta("base_height", 0.4));
-	let mut fit = _fit_carved(text, base_h, float(root.get_meta("max_width", 0.0)),;
-	float(root.get_meta("max_height", 0.0)));
-	let mut ratio = float(fit["height"]) / maxf(0.001, base_h);
-	root.scale = Vector3(ratio, ratio, 1.0);
-	root.set_meta("fitted_width", float(fit["width"]));
-	for child in root.get_children() {
-		let mut mi = child as MeshInstance3D;
-		if mi and mi.mesh is TextMesh {
-			// GD: (mi.mesh as TextMesh).text = str(fit["text"])
+		if true { // GD: 3:
+			base = "res://assets/plastic/button";
+			tile = 0.05;
+			fb_rough = 0.3;
+		}
+		if true { // GD: 4:
+			base = "res://assets/plastic/glass";
+			tile = 0.10;
+			fb_rough = 0.15;
 		}
 	}
-	}
-	#[func]
-	pub fn _sign_text(&mut self, parent: Gd<Node>, pos: Vector3, ja: GString, en: GString, height: f64, rot_y: Variant, material: Variant, group: Variant, max_w: Variant, max_h: Variant) -> Variant {
-	// Registered carved sign with an explicit board inner size: the
-	// lettering is measured with the real font and wrapped/shrunk to
-	// fit inside the frame in both languages (2026-12-16 fix).
-	let mut text = en if lang == "en" else ja;
-	let mut node = _carved_text(parent, pos, text, height, rot_y, material, max_w, max_h);
-	// GD: dynamic_signs.append({"parent": parent, "pos": pos, "height": height,
-	// GD: "rot": rot_y, "ja": ja, "en": en, "node": node, "material": material,
-	// GD: "group": group, "max_w": max_w, "max_h": max_h})
-	return node;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _refresh_dynamic_signs(&mut self) -> () {
-	let mut kept = [];
-	for e in dynamic_signs {
-		if not is_instance_valid(e["parent"]) {
-			continue;
-		}
-		if is_instance_valid(e["node"]) {
-			// GD: e["node"].queue_free()
-		}
-		let mut text = e["en"] if lang == "en" else e["ja"];
-		e["node"] = _carved_text(e["parent"], e["pos"], text, float(e["height"]),;
-		// GD: float(e["rot"]), e["material"], float(e.get("max_w", 0.0)),
-		float(e.get("max_h", 0.0)));
-		kept.append(e);
-	}
-	dynamic_signs = kept;
-	for e in panel_sign_labels {
-		if is_instance_valid(e["label"]) {
-			e["label"].text = e["en"] if lang == "en" else e["ja"];
-			_fit_label3d(e["label"], float(e.get("max_w", 0.0)));
-		}
-	}
-	_refresh_name_signs();
-	wait_sign_text = "";
-	wait2_sign_text = "";
-	_update_wait_sign();
-	_update_wait2_sign();
-	_apply_upgrades_visual();
-	}
-	#[func]
-	pub fn _coaster_name_disp(&mut self, slot: i64) -> Variant {
-	// Preset names translate; a name the player typed stays as entered.
-	if lang != "en" {
-		return c_name[slot];
-	}
-	let mut presets = {;
-	// GD: "遺跡探検トロッコ": "Ruins Expedition Trolley",
-	// GD: "神殿トロッコ": "Temple Trolley",
-	// GD: "ジャングル探検号": "Jungle Expedition",
-	// GD: "黄金遺跡号": "Golden Ruins Express",
-	// GD: "石像トロッコ": "Stone Statue Trolley",
-	// GD: "探検トロッコ": "Expedition Trolley",
-	// GD: "遺跡急行": "Ruins Express",
-	// GD: "トロッコ探検隊": "Trolley Expedition Team",
-	// GD: }
-	return str(presets.get(c_name[slot], c_name[slot]));
-		Variant::nil()
-	}
-	#[func]
-	pub fn _sign_board(&mut self, parent: Gd<Node>, pos: Vector3, w: f64, h: f64, rot_y: Variant, dark: Variant) -> Variant {
-	// Stone slab in a heavy timber frame: gilt corner brackets + bolts,
-	// moss at the corners, a vine creeping over one edge. Front faces +Z.
-	let mut root = Node3D.new();
-	root.position = pos;
-	root.rotation.y = rot_y;
-	parent.add_child(root);
-	sign_positions.append(pos);
-	let mut slab = MATS["sign_stone_dark"] if dark else MATS["sign_stone"];
-	boxm(root, Vector3(0, 0, -0.055), Vector3(w + 0.10, h + 0.10, 0.09), MATS["stone_dark"]);
-	boxm(root, Vector3(0, 0, 0.0), Vector3(w, h, 0.15), slab);
-	// timber frame
-	let mut ft = minf(0.13, h * 0.16);
-	boxm(root, Vector3(0, h * 0.5 + ft * 0.32, 0.02), Vector3(w + ft * 1.7, ft, 0.20), MATS["wood_dark"]);
-	boxm(root, Vector3(0, -h * 0.5 - ft * 0.32, 0.02), Vector3(w + ft * 1.7, ft, 0.20), MATS["wood_dark"]);
-	boxm(root, Vector3(-w * 0.5 - ft * 0.32, 0, 0.02), Vector3(ft, h, 0.20), MATS["wood_dark"]);
-	boxm(root, Vector3(w * 0.5 + ft * 0.32, 0, 0.02), Vector3(ft, h, 0.20), MATS["wood_dark"]);
-	// corner brackets + bolts
-	for sx in [-1.0, 1.0] {
-		for sy in [-1.0, 1.0] {
-			let mut cx = sx * (w * 0.5 + ft * 0.32);
-			let mut cy = sy * (h * 0.5 + ft * 0.32);
-			boxm(root, Vector3(cx, cy, 0.13), Vector3(ft * 1.5, ft * 1.5, 0.035), MATS["bronze_dark"]);
-			// GD: cylm(root, Vector3(cx, cy, 0.16), 0.030, 0.030, 0.035, MATS["gold_letter"],
-			Vector3(std::f64::consts::PI / 2, 0, 0), 12);
-		}
-	}
-	// moss + vine over the top-left corner
-	// GD: spherem(root, Vector3(-w * 0.42, h * 0.5 + ft * 0.4, 0.06), 0.13, MATS["moss"],
-	Vector3(1.6, 0.45, 0.8));
-	// GD: spherem(root, Vector3(w * 0.38, -h * 0.5 - ft * 0.35, 0.05), 0.11, MATS["moss"],
-	Vector3(1.5, 0.4, 0.8));
-	let mut vine_top = Vector3(-w * 0.5 - ft * 0.3, h * 0.5 + ft * 0.5, 0.10);
-	let mut vine_mid = vine_top + Vector3(0.10, -h * 0.34, 0.03);
-	let mut vine_tip = vine_mid + Vector3(-0.06, -h * 0.30, 0.02);
-	beam(root, vine_top, vine_mid, 0.022, MATS["foliage3"], 6);
-	beam(root, vine_mid, vine_tip, 0.018, MATS["foliage3"], 6);
-	for t in [0.25, 0.55, 0.85] {
-		let mut lp = vine_top.lerp(vine_tip, t);
-		// GD: spherem(root, lp + Vector3(0.07, 0, 0.03), 0.075, MATS["foliage2"],
-		Vector3(1.25, 0.5, 0.7));
-	}
-	return root;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _sign_chains(&mut self, parent: Gd<Node>, top_y: f64, board_top: Vector3, spread: f64) -> () {
-	// two hanging chains (alternating links) from a beam down to a sign board
-	for sx in [-1.0, 1.0] {
-		let mut from = Vector3(board_top.x + sx * spread, top_y, board_top.z);
-		let mut to = Vector3(board_top.x + sx * spread * 0.92, board_top.y, board_top.z);
-		let mut n = maxi(2, int(from.distance_to(to) / 0.085));
-		for i in n {
-			let mut p = from.lerp(to, (float(i) + 0.5) / float(n));
-			let mut link = MeshInstance3D.new();
-			let mut tor = TorusMesh.new();
-			tor.inner_radius = 0.026;
-			tor.outer_radius = 0.042;
-			tor.material = MATS["steel_dark"];
-			link.mesh = tor;
-			link.position = p;
-			link.rotation.y = std::f64::consts::PI / 2 if i % 2 == 0 else 0.0;
-			parent.add_child(link);
-		}
-	}
-	}
-	#[func]
-	pub fn _sign_glow(&mut self, pos: Vector3, energy: Variant, range_m: Variant) -> () {
-	// warm lantern light so the gilt lettering glints (no shadows: llvmpipe)
-	let mut omni = OmniLight3D.new();
-	omni.position = pos;
-	omni.light_color = Color(1.0, 0.80, 0.52);
-	omni.light_energy = energy;
-	omni.omni_range = range_m;
-	omni.omni_attenuation = 1.4;
-	omni.shadow_enabled = false;
-	add_child(omni);
-	}
-	#[func]
-	pub fn _build_materials(&mut self) -> () {
-	let mut grass_n = _normal_tex(101, 0.09, 1.6);
-	let mut conc_n = _normal_tex(202, 0.05, 1.0);
-	MATS["grass"] = _ground_mat("grass", 1.8, Color(0.70, 0.84, 0.60), 0.7);
-	if MATS["grass"] == Variant::nil() {
-		MATS["grass"] = _tmat(_noise_tex(11, 0.045, 0.22, 0.85), Color(0.30, 0.54, 0.22), 1.0, 0.0, Vector3(90, 90, 1), grass_n);
-	}
-	// translucent lawn patches scattered over the base grass (PC detail)
-	MATS["grass_park"] = _ground_mat("grass", 1.6, Color(0.82, 0.96, 0.70),;
-	// GD: 0.7, 1.0, 1.0, 0.42)
-	if MATS["grass_park"] == Variant::nil() {
-		MATS["grass_park"] = _tmat(_noise_tex(12, 0.06, 0.24, 0.8), Color(0.37, 0.59, 0.27), 1.0, 0.0, Vector3(26, 26, 1), grass_n);
-	}
-	MATS["gravel"] = _ground_mat("gravel", 1.6, Color(0.94, 0.91, 0.86), 0.9);
-	if MATS["gravel"] == Variant::nil() {
-		MATS["gravel"] = _tmat(_noise_tex(21, 0.14, 0.18, 0.95), Color(0.74, 0.68, 0.56), 1.0, 0.0, Vector3(30, 22, 1), conc_n);
-	}
-	MATS["asphalt"] = _tmat(_noise_tex(31, 0.11, 0.10, 0.7), Color(0.34, 0.34, 0.36), 0.96, 0.0, Vector3(40, 4, 1), conc_n);
-	MATS["sidewalk"] = _ground_mat("paving", 3.5, Color(0.86, 0.85, 0.82), 0.8);
-	MATS["plaza"] = _ground_mat("paving", 3.5, Color(0.92, 0.89, 0.83), 0.8);
-	MATS["platform_top"] = _ground_mat("paving", 3.5, Color(0.82, 0.81, 0.78), 0.75);
-	for _gk in ["sidewalk", "plaza", "platform_top"] {
-		if MATS[_gk] == Variant::nil() {
-			MATS[_gk] = _tmat(_paving_tex(), Color(0.85, 0.83, 0.78), 0.94, 0.0, Vector3(24, 8, 1), conc_n);
-		}
-	}
-	MATS["concrete"] = _tmat(_noise_tex(41, 0.05, 0.30, 0.55), Color(0.78, 0.77, 0.73), 0.95, 0.0, Vector3(6, 2, 1), conc_n);
-	MATS["concrete_dark"] = _tmat(_noise_tex(42, 0.06, 0.22, 0.6), Color(0.58, 0.57, 0.54), 0.97, 0.0, Vector3(4, 2, 1), conc_n);
-	// wood PBR: Wood 051 grain (dark base, tinted up for light wood),
-	// Planks 016 decking for the alighting platform / stair treads
-	MATS["wood"] = _wood_mat("wood", Color(1.95, 1.60, 1.28), 0.8);
-	MATS["wood_dark"] = _wood_mat("wood", Color(1.10, 0.94, 0.80), 0.8,;
-	Vector2(0.37, 0.61));
-	MATS["wood_deck"] = _wood_mat("deck", Color(0.98, 0.90, 0.82), 1.8,;
-	// GD: Vector2.ZERO, 1.0)
-	for wk in ["wood", "wood_dark", "wood_deck"] {
-		if MATS[wk] == Variant::nil() {
-			MATS[wk] = _tmat(_wood_tex(), Color(1, 1, 1), 0.88);
-		}
-	}
-	// bark PBR: palm trunks / fence posts / logs / OSS tree trunks,
-	// uv_scale per family keeps one tile near 1.2 m of trunk
-	MATS["bark"] = _bark_mat(Color(0.92, 0.88, 0.84), Vector2(1.0, 3.5));
-	MATS["bark_post"] = _bark_mat(Color(0.78, 0.72, 0.66), Vector2(0.45, 1.1),;
-	Vector2(0.31, 0.57));
-	MATS["bark_log"] = _bark_mat(Color(0.85, 0.80, 0.74), Vector2(1.4, 3.0),;
-	Vector2(0.63, 0.19));
-	MATS["bark_tree"] = _bark_mat(Color(0.95, 0.93, 0.90), Vector2(2.0, 2.0),;
-	Vector2(0.17, 0.83));
-	// long fence rails: many repeats along the axis so the bark grain
-	// is not smeared over tens of metres
-	MATS["bark_rail"] = _bark_mat(Color(0.80, 0.74, 0.68), Vector2(0.35, 16.0),;
-	Vector2(0.47, 0.29));
-	for bk in ["bark", "bark_post", "bark_log", "bark_tree", "bark_rail"] {
-		if MATS[bk] == Variant::nil() {
-			MATS[bk] = _tmat(_noise_tex(51, 0.10, 0.12, 0.9),;
-			Color(0.44, 0.34, 0.23), 1.0, 0.0, Vector3(2, 3, 1));
-		}
-	}
-	// foliage: real-leaf texture (hedges/bushes) + alpha cluster cards
-	// (tree canopies); procedural noise fallback if assets are missing
-	MATS["foliage1"] = _foliage_mat("hedge", Color(0.82, 0.92, 0.78), 0.95);
-	MATS["foliage2"] = _foliage_mat("hedge", Color(0.95, 1.0, 0.84), 0.78,;
-	Vector2(0.37, 0.61));
-	MATS["foliage3"] = _foliage_mat("hedge", Color(0.66, 0.82, 0.68), 1.12,;
-	Vector2(0.71, 0.23));
-	MATS["foliage_palm"] = _foliage_mat("hedge", Color(0.80, 0.95, 0.76), 0.85,;
-	Vector2(0.13, 0.47), false, true);
-	MATS["conifer"] = _foliage_mat("hedge", Color(0.55, 0.78, 0.64), 0.72,;
-	Vector2(0.53, 0.89), false, true);
-	MATS["tree_leaf"] = _foliage_mat("leafcard", Color(0.86, 0.94, 0.82), 1.0,;
-	// GD: Vector2.ZERO, true)
-	MATS["tree_pine"] = _foliage_mat("pinecard", Color(0.88, 0.96, 0.86), 1.0,;
-	// GD: Vector2.ZERO, true, true)
-	let mut fol_fallback = {;
-	// GD: "foliage1": [61, Color(0.26, 0.52, 0.20)],
-	// GD: "foliage2": [62, Color(0.34, 0.60, 0.22)],
-	// GD: "foliage3": [63, Color(0.20, 0.46, 0.20)],
-	// GD: "foliage_palm": [62, Color(0.30, 0.56, 0.24)],
-	// GD: "conifer": [64, Color(0.16, 0.38, 0.22)],
-	// GD: "tree_leaf": [61, Color(0.30, 0.52, 0.22)],
-	// GD: "tree_pine": [64, Color(0.18, 0.40, 0.24)],
-	// GD: }
-	for fk in fol_fallback {
-		if MATS[fk] == Variant::nil() {
-			MATS[fk] = _tmat(_noise_tex(fol_fallback[fk][0], 0.16, 0.16, 1.05),;
-			// GD: fol_fallback[fk][1], 1.0, 0.0, Vector3(3, 3, 1))
-		}
-	}
-	MATS["roof"] = _tmat(_roof_tex(), Color(1, 1, 1), 0.62, 0.15, Vector3(10, 4, 1));
-	MATS["roof_under"] = _pmat(Color(0.82, 0.83, 0.80), 0.9);
-	MATS["steel"] = _pmat(Color(0.55, 0.58, 0.62), 0.38, 0.85);
-	MATS["steel_dark"] = _pmat(Color(0.28, 0.30, 0.33), 0.5, 0.7);
-	MATS["rail"] = _pmat(Color(0.72, 0.74, 0.76), 0.22, 0.95);
-	MATS["support"] = _wood_mat("wood", Color(1.45, 1.18, 0.95), 0.8,;
-	Vector2(0.63, 0.19));
-	MATS["support_dark"] = _wood_mat("wood", Color(0.98, 0.82, 0.68), 0.8,;
-	Vector2(0.17, 0.83));
-	for sk in ["support", "support_dark"] {
-		if MATS[sk] == Variant::nil() {
-			MATS[sk] = _tmat(_wood_tex(), Color(0.62, 0.50, 0.38), 0.92);
-		}
-	}
-	MATS["white_paint"] = _pmat(Color(0.93, 0.93, 0.90), 0.6, 0.05);
-	MATS["cream"] = _pmat(Color(0.94, 0.89, 0.76), 0.42, 0.08);
-	MATS["red_paint"] = _pmat(Color(0.72, 0.16, 0.14), 0.30, 0.12);
-	MATS["leather"] = _tmat(_noise_tex(71, 0.20, 0.10, 0.7), Color(0.24, 0.36, 0.56), 0.95);
-	MATS["black"] = _pmat(Color(0.13, 0.13, 0.14), 0.7, 0.2);
-	MATS["tire"] = _pmat(Color(0.10, 0.10, 0.11), 0.95);
-	MATS["glass"] = _pmat(Color(0.35, 0.48, 0.58), 0.12, 0.6);
-	MATS["yellow"] = _pmat(Color(0.88, 0.70, 0.18), 0.8);
-	MATS["orange"] = _pmat(Color(0.85, 0.50, 0.16), 0.55, 0.2);
-	MATS["teal_paint"] = _pmat(Color(0.16, 0.42, 0.45), 0.45, 0.3);
-	MATS["facade1"] = _tmat(_facade_tex(Color(0.60, 0.53, 0.43), Color(0.16, 0.26, 0.36), 8, 10, 1001), Color(1, 1, 1), 0.85);
-	MATS["facade2"] = _tmat(_facade_tex(Color(0.48, 0.54, 0.60), Color(0.12, 0.22, 0.34), 10, 12, 1002), Color(1, 1, 1), 0.6, 0.2);
-	MATS["facade3"] = _tmat(_facade_tex(Color(0.66, 0.61, 0.52), Color(0.18, 0.30, 0.40), 7, 9, 1003), Color(1, 1, 1), 0.88);
-	MATS["brick"] = _tmat(_brick_tex(), Color(1, 1, 1), 0.92, 0.0, Vector3(4, 4, 1));
-	let mut cl = _tmat(_chainlink_tex(), Color(1, 1, 1), 0.45, 0.7, Vector3(24, 1.4, 1));
-	cl.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR;
-	cl.alpha_scissor_threshold = 0.45;
-	cl.cull_mode = BaseMaterial3D.CULL_DISABLED;
-	MATS["chainlink"] = cl;
-	// ancient-ruins expedition palette
-	// rough-hewn stone blocks (Bricks 076A): warm tint lifts the
-	// grey-green photo toward the old sandstone palette; the dark
-	// variant shares the world projection so courses stay continuous
-	MATS["stone"] = _stone_mat("block", Color(1.38, 1.24, 1.02), 2.4, 0.55);
-	MATS["stone_dark"] = _stone_mat("block", Color(0.96, 0.89, 0.76), 2.4, 0.65);
-	if MATS["stone"] == Variant::nil() {
-		MATS["stone"] = _tmat(_noise_tex(81, 0.07, 0.20, 0.8), Color(0.72, 0.66, 0.55), 0.97, 0.0, Vector3(3, 3, 1), conc_n);
-	}
-	if MATS["stone_dark"] == Variant::nil() {
-		MATS["stone_dark"] = _tmat(_noise_tex(82, 0.08, 0.16, 0.85), Color(0.55, 0.50, 0.42), 0.98, 0.0, Vector3(3, 3, 1), conc_n);
-	}
-	// promenade / paths: mossy medieval cobbles (real tile 1.25 x 2.5 m)
-	MATS["sandstone"] = _ground_mat("cobble", 2.5, Color(0.72, 0.70, 0.66), 1.0, 0.5);
-	if MATS["sandstone"] == Variant::nil() {
-		MATS["sandstone"] = _tmat(_paving_tex(), Color(0.82, 0.72, 0.54), 0.95, 0.0, Vector3(18, 6, 1), conc_n);
-	}
-	MATS["dirt"] = _ground_mat("dirt", 3.2, Color(0.86, 0.82, 0.76), 0.95);
-	if MATS["dirt"] == Variant::nil() {
-		MATS["dirt"] = _tmat(_noise_tex(83, 0.10, 0.16, 0.9), Color(0.62, 0.52, 0.38), 1.0, 0.0, Vector3(24, 18, 1), conc_n);
-	}
-	MATS["canvas"] = _tmat(_noise_tex(84, 0.16, 0.10, 0.6), Color(0.78, 0.70, 0.54), 0.95);
-	MATS["thatch"] = _tmat(_noise_tex(85, 0.22, 0.14, 1.0), Color(0.66, 0.55, 0.34), 1.0, 0.0, Vector3(8, 3, 1));
-	MATS["bamboo"] = _pmat(Color(0.72, 0.62, 0.38), 0.85);
-	MATS["gold"] = _pmat(Color(0.85, 0.64, 0.22), 0.35, 0.75);
-	MATS["moss"] = _tmat(_noise_tex(86, 0.18, 0.14, 1.0), Color(0.32, 0.52, 0.26), 1.0, 0.0, Vector3(2, 2, 1));
-	MATS["leather"] = _tmat(_noise_tex(87, 0.18, 0.08, 0.6), Color(0.48, 0.32, 0.20), 0.82);
-	MATS["rope"] = _pmat(Color(0.70, 0.60, 0.42), 0.95);
-	// carved-sign palette: cracked/mossy stone slab, gilt lettering, dark bronze
-	// weathered rock slab (Rock 030): fine grain keeps the gilt
-	// carved lettering readable; only a whisper of moss
-	let mut sign_n = _normal_tex(91, 0.09, 1.3);
-	MATS["sign_stone"] = _stone_mat("slab", Color(1.14, 1.02, 0.85), 2.6, 0.22);
-	MATS["sign_stone_dark"] = _stone_mat("slab", Color(0.76, 0.70, 0.60), 2.6, 0.30);
-	if MATS["sign_stone"] == Variant::nil() {
-		MATS["sign_stone"] = _tmat(_sign_stone_tex(), Color(0.92, 0.88, 0.82), 0.96, 0.0, Vector3.ONE, sign_n);
-	}
-	if MATS["sign_stone_dark"] == Variant::nil() {
-		MATS["sign_stone_dark"] = _tmat(_sign_stone_tex(), Color(0.62, 0.58, 0.52), 0.97, 0.0, Vector3.ONE, sign_n);
-	}
-	MATS["gold_letter"] = _pmat(Color(1.0, 0.78, 0.34), 0.28, 0.70);
-	MATS["gold_letter"].emission_enabled = true;
-	MATS["gold_letter"].emission = Color(0.85, 0.58, 0.18);
-	MATS["gold_letter"].emission_energy_multiplier = 0.22;
-	MATS["bronze_dark"] = _pmat(Color(0.30, 0.21, 0.11), 0.45, 0.75);
-	MATS["vermilion_letter"] = _pmat(Color(0.82, 0.30, 0.16), 0.38, 0.55);
-	MATS["brass_plate"] = _pmat(Color(0.72, 0.55, 0.26), 0.32, 0.85);
-	if quality_tier == "high" or quality_tier == "ultra" {
-		// finer surface grain on desktop: repeat procedural textures a
-		// little more often (signs/facades keep their authored scale)
-		// GD: for key in ["grass", "grass_park", "gravel", "asphalt", "sidewalk",
-		// GD: "plaza", "platform_top", "concrete", "concrete_dark", "wood",
-		// GD: "wood_dark", "bark", "foliage1", "foliage2", "foliage3",
-		// GD: "conifer", "roof", "support", "support_dark", "stone",
-		if true { // GD: "stone_dark", "sandstone", "dirt", "canvas", "thatch", "moss"]:
-		}
-		let mut mm = MATS[key] as StandardMaterial3D;
-		// GD: if mm:  # ground PBR shader materials keep world scale
-		mm.uv1_scale = Vector3(mm.uv1_scale.x * 1.45, mm.uv1_scale.y * 1.45, 1.0);
-	}
-	// GD: for live_key in ["foliage1", "foliage2", "foliage3", "foliage_palm",
-	if true { // GD: "conifer", "tree_leaf", "tree_pine", "grass", "grass_park"]:
-	}
-	_mark_live(MATS[live_key]);
-	}
-	#[func]
-	pub fn boxm(&mut self, parent: Gd<Node>, pos: Vector3, size: Vector3, material: Variant, rot: Variant) -> Variant {
-	let mut mi = MeshInstance3D.new();
-	if material != Variant::nil() and material.has_meta("wood_grain") {
-		let mut wm = _wood_box_mesh(size, pos);
-		wm.surface_set_material(0, material);
-		mi.mesh = wm;
+	let mut result = Variant::nil();
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		let mut fb = _pmat(tint, fb_rough);
+		fb.set_meta("base_tint", tint);
+		result = fb;
 	}
 	} else {
-		let mut bm = BoxMesh.new();
-		bm.size = size;
-		bm.material = material;
-		mi.mesh = bm;
-	}
-	mi.position = pos;
-	mi.rotation = rot;
-	parent.add_child(mi);
-	return mi;
-		Variant::nil()
-	}
-	#[func]
-	pub fn cylm(&mut self, parent: Gd<Node>, pos: Vector3, r_top: f64, r_bot: f64, height: f64, material: Variant, rot: Variant, seg: Variant) -> Variant {
-	if material != Variant::nil() and material.has_meta("cyl_mat") {
-		material = material.get_meta("cyl_mat");
-	}
-	let mut mi = MeshInstance3D.new();
-	let mut cm = CylinderMesh.new();
-	cm.top_radius = r_top;
-	cm.bottom_radius = r_bot;
-	cm.height = height;
-	cm.radial_segments = seg;
-	cm.material = material;
-	mi.mesh = cm;
-	mi.position = pos;
-	mi.rotation = rot;
-	parent.add_child(mi);
-	return mi;
-		Variant::nil()
-	}
-	#[func]
-	pub fn spherem(&mut self, parent: Gd<Node>, pos: Vector3, radius: f64, material: Variant, scale_v: Variant) -> Variant {
-	let mut mi = MeshInstance3D.new();
-	let mut sm = SphereMesh.new();
-	sm.radius = radius;
-	sm.height = radius * 2.0;
-	sm.radial_segments = 20;
-	sm.rings = 12;
-	sm.material = material;
-	mi.mesh = sm;
-	mi.position = pos;
-	mi.scale = scale_v;
-	parent.add_child(mi);
-	return mi;
-		Variant::nil()
-	}
-	#[func]
-	pub fn beam(&mut self, parent: Gd<Node>, p1: Vector3, p2: Vector3, r: f64, material: Variant, seg: Variant) -> Variant {
-	if material != Variant::nil() and material.has_meta("cyl_mat") {
-		material = material.get_meta("cyl_mat");
-	}
-	let mut dir = p2 - p1;
-	let mut len = dir.length();
-	let mut mi = MeshInstance3D.new();
-	let mut cm = CylinderMesh.new();
-	cm.top_radius = r;
-	cm.bottom_radius = r;
-	cm.height = len;
-	cm.radial_segments = seg;
-	cm.material = material;
-	mi.mesh = cm;
-	mi.position = (p1 + p2) * 0.5;
-	if len > 0.001 {
-		mi.basis = Basis(Quaternion(Vector3.UP, dir / len));
-	}
-	parent.add_child(mi);
-	return mi;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _mark_live(&mut self, m: Variant) -> () {
-	if m {
-		// GD: _live_mats[m.get_rid()] = true
-	}
-	}
-	#[func]
-	pub fn _merge_key(&mut self, m: Variant, cast_shadow: i64) -> Variant {
-	if m == Variant::nil() {
-		return "Variant::nil()|%d" % cast_shadow;
-	}
-	if _live_mats.has(m.get_rid()) {
-		return "live|%s|%d" % [str(m.get_rid()), cast_shadow];
-	}
-	let mut sm = m as StandardMaterial3D;
-	if sm == Variant::nil() {
-		return "mat|%s|%d" % [str(m.get_rid()), cast_shadow];
-	}
-	let mut parts = [;
-	// GD: str(sm.albedo_texture.get_rid()) if sm.albedo_texture else "-",
-	// GD: str(sm.normal_texture.get_rid()) if sm.normal_texture else "-",
-	// GD: str(sm.emission_texture.get_rid()) if sm.emission_texture else "-",
-	// GD: str(sm.uv1_scale), str(sm.uv1_offset),
-	// GD: sm.texture_repeat, sm.texture_filter,
-	// GD: snappedf(sm.roughness, 0.1), snappedf(sm.metallic, 0.1),
-	// GD: snappedf(sm.metallic_specular, 0.1),
-	// GD: sm.transparency, snappedf(sm.alpha_scissor_threshold, 0.05),
-	// GD: sm.cull_mode, sm.shading_mode, sm.depth_draw_mode,
-	// GD: sm.no_depth_test,
-	// GD: sm.emission_enabled, str(sm.emission),
-	// GD: snappedf(sm.emission_energy_multiplier, 0.05),
-	// GD: sm.normal_enabled, snappedf(sm.normal_scale, 0.1),
-	// GD: sm.vertex_color_use_as_albedo, cast_shadow,
-	// GD: ]
-	let mut key = "";
-	for p in parts {
-		key += str(p) + "|";
-	}
-	return key;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _merge_material(&mut self, m: Variant) -> Variant {
-	// clone with white albedo; the real albedo is baked into vertex colours
-	if m == Variant::nil() {
-		let mut d = StandardMaterial3D.new();
-		d.vertex_color_use_as_albedo = true;
-		return d;
-	}
-	if _live_mats.has(m.get_rid()) {
-		return m;
-	}
-	let mut sm = m as StandardMaterial3D;
-	if sm == Variant::nil() {
-		return m;
-	}
-	let mut cm = sm.duplicate() as StandardMaterial3D;
-	cm.albedo_color = Color.WHITE;
-	cm.vertex_color_use_as_albedo = true;
-	cm.roughness = snappedf(sm.roughness, 0.1);
-	cm.metallic = snappedf(sm.metallic, 0.1);
-	return cm;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _relative_transform(&mut self, root: Gd<Node>, node: Gd<Node>) -> Variant {
-	// node transform in root-local space, computed from the parent chain
-	// (works before the subtree enters the tree, unlike global_transform)
-	let mut chain = [];
-	let mut n = node;
-	while n != Variant::nil() and n != root {
-		chain.append(n);
-		n = n.get_parent();
-	}
-	let mut xf = Transform3D.IDENTITY;
-	for i in range(chain.size() - 1, -1, -1) {
-		let mut n3 = chain[i] as Node3D;
-		if n3 {
-			xf = xf * n3.transform;
+		if _hand_item_shader == Variant::nil() {
+			_hand_item_shader = Shader.new();
+			_hand_item_shader.code = HAND_ITEM_SHADER;
 		}
+		let mut m = ShaderMaterial.new();
+		m.shader = _hand_item_shader;
+		m.set_meta("base_tint", tint);
+		// GD: m.set_shader_parameter("albedo_tex",
+		load(base + "_color" + suffix + ".jpg"));
+		// GD: m.set_shader_parameter("normal_tex",
+		load(base + "_normal" + suffix + ".jpg"));
+		// GD: m.set_shader_parameter("roughness_tex",
+		load(base + "_rough" + suffix + ".jpg"));
+		// GD: m.set_shader_parameter("ao_tex",
+		load(base + "_ao" + suffix + ".jpg"));
+		// GD: m.set_shader_parameter("macro_tex",
+		_noise_tex(7331, 0.05, 0.5, 0.9));
+		m.set_shader_parameter("tint", tint);
+		m.set_shader_parameter("mode", float(mode));
+		m.set_shader_parameter("tile_m", tile);
+		m.set_shader_parameter("seed_v", seed_v);
+		m.set_shader_parameter("print_amount", print_amount);
+		// GD: m.set_shader_parameter("wet",
+		// GD: 1.0 if weather == "rain" else 0.0)
+		// GD: m.set_shader_parameter("normal_strength",
+		// GD: (0.45 if geometry_merge_enabled else 0.70)
+		// GD: * (0.55 if mode >= 3 else 1.0))
+		_hand_item_mats.append(m);
+		result = m;
 	}
-	return xf;
+	_hand_item_cache[cache_key] = result;
+	return result;
 		Variant::nil()
 	}
 	#[func]
-	pub fn _merge_subtree(&mut self, root: Gd<Node3D>, exclude: Variant) -> () {
-	if root == Variant::nil() or not geometry_merge_enabled {
+	pub fn _flower_mat(&mut self, col: Color, seed_idx: Variant, petal_amount: Variant) -> Variant {
+	let mut key = col.to_html() + "|" + str(seed_idx) + "|" + str(petal_amount);
+	if _flower_mat_cache.has(key) {
+		return _flower_mat_cache[key];
+	}
+	// PC keeps the 1K foliage maps; Web/Android (merged) and low use 512px.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/foliage/hedge";
+	let mut m = Variant::nil();
+	if not ResourceLoader.exists(base + "_normal" + suffix + ".jpg") {
+		let mut fb = _pmat(col, 0.85);
+		fb.set_meta("base_tint", col);
+		m = fb;
+	}
+	} else {
+		if _flower_shader == Variant::nil() {
+			_flower_shader = Shader.new();
+			_flower_shader.code = FLOWER_SHADER;
+		}
+		let mut sm = ShaderMaterial.new();
+		sm.shader = _flower_shader;
+		sm.set_meta("base_tint", col);
+		sm.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+		sm.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+		sm.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+		sm.set_shader_parameter("tint", Color(col.r * 1.06, col.g * 1.0, col.b * 1.0));
+		sm.set_shader_parameter("seed_v", float(seed_idx) * 0.37);
+		sm.set_shader_parameter("petal_count", 8.0 + float(seed_idx % 3) * 2.0);
+		sm.set_shader_parameter("petal_amount", petal_amount);
+		m = sm;
+	}
+	_flower_mat_cache[key] = m;
+	_flower_mats.append(m);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _water_mat(&mut self, foam: bool) -> Variant {
+	if _water_shader == Variant::nil() {
+		_water_shader = Shader.new();
+		_water_shader.code = WATER_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _water_shader;
+	m.set_shader_parameter("foam_mode", 1.0 if foam else 0.0);
+	_water_mats.append(m);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _water_fall_mat(&mut self) -> Variant {
+	if _water_fall_shader == Variant::nil() {
+		_water_fall_shader = Shader.new();
+		_water_fall_shader.code = WATER_FALL_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _water_fall_shader;
+	_water_mats.append(m);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _flame_mat(&mut self) -> Variant {
+	if _flame_shader == Variant::nil() {
+		_flame_shader = Shader.new();
+		_flame_shader.code = FLAME_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _flame_shader;
+	_flame_mats.append(m);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _snow_cover_mat(&mut self) -> Variant {
+	if _snow_shader == Variant::nil() {
+		_snow_shader = Shader.new();
+		_snow_shader.code = SNOW_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _snow_shader;
+	_snow_mats.append(m);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _kenney_flower_apply(&mut self, inst: Gd<Node>) -> () {
+	// Kenney flower models: flat petal colours get the petal grain /
+	// variation / seasonal shader (petal pattern weakened: their UVs
+	// are not sphere UVs); green parts already became foliage PBR.
+	if inst == Variant::nil() {
 		return;
 	}
-	let mut excluded = {};
-	for e in exclude {
-		if e is Node {
-			// GD: excluded[(e as Node).get_instance_id()] = true
-		}
-	}
-	let mut targets = [];
-	let mut stack = [];
-	for ch in root.get_children() {
-		stack.append(ch);
-	}
-	while not stack.is_empty() {
-		let mut n = stack.pop_back();
-		if excluded.has(n.get_instance_id()) {
-			continue;
-		}
-		if n is MeshInstance3D and (n as MeshInstance3D).skin == Variant::nil() {
-			// skinned meshes (Quaternius people) are never baked/merged;
-			// never free a mesh that carries an excluded descendant
-			let mut carries = false;
-			for e in exclude {
-				if e is Node and n.is_ancestor_of(e as Node) {
-					carries = true;
-					break;
+	if inst is MeshInstance3D {
+		let mut mi = inst as MeshInstance3D;
+		if mi.mesh {
+			for si in mi.mesh.get_surface_count() {
+				let mut m = mi.get_surface_override_material(si);
+				if m == Variant::nil() {
+					m = mi.mesh.surface_get_material(si);
+				}
+				// GD: if m is BaseMaterial3D \
+				if true { // GD: and (m as BaseMaterial3D).albedo_texture == null:
+				}
+				let mut kc = (m as BaseMaterial3D).albedo_color;
+				if not (kc.g > kc.r + 0.08 and kc.g >= kc.b) {
+					// GD: mi.set_surface_override_material(si,
+					_flower_mat(kc.lightened(0.25), 1, 0.35));
 				}
 			}
-			if not carries {
-				targets.append(n);
-			}
-		}
-		for ch in n.get_children() {
-			stack.append(ch);
 		}
 	}
-	if targets.size() <= 1 {
+	for c in inst.get_children() {
+		_kenney_flower_apply(c);
+	}
+	}
+	#[func]
+	pub fn _kenney_rock_apply(&mut self, inst: Gd<Node>) -> () {
+	// Kenney rock models: flat grey facets get the natural-rock PBR
+	// (triplanar world projection, so the faceted geometry needs no
+	// UVs); surface override so the geometry merge keeps it
+	if inst == Variant::nil() {
 		return;
 	}
-	let mut groups = {}  # key -> {mat, cast, tool, ranges, vcount};
-	for mi_v in targets {
-		let mut mi = mi_v as MeshInstance3D;
-		if mi.mesh == Variant::nil() {
-			continue;
-		}
-		let mut rel = _relative_transform(root, mi);
-		for si in mi.mesh.get_surface_count() {
-			let mut m = mi.get_surface_override_material(si);
-			if m == Variant::nil() {
-				m = mi.mesh.surface_get_material(si);
+	if inst is MeshInstance3D {
+		let mut mi = inst as MeshInstance3D;
+		if mi.mesh {
+			for si in mi.mesh.get_surface_count() {
+				mi.set_surface_override_material(si, MATS["rock"]);
 			}
-			let mut key = _merge_key(m, int(mi.cast_shadow));
-			if not groups.has(key) {
-				let mut tool = SurfaceTool.new();
-				tool.begin(Mesh.PRIMITIVE_TRIANGLES);
-				groups[key] = {"mat": _merge_material(m),;
-				// GD: "cast": int(mi.cast_shadow), "tool": tool,
-				// GD: "ranges": [], "vcount": 0}
-			}
-			let mut g = groups[key];
-			let mut tool = g["tool"];
-			let mut before = g["vcount"];
-			tool.append_from(mi.mesh, si, rel);
-			// vertex count of the appended surface
-			let mut arrays = mi.mesh.surface_get_arrays(si);
-			let mut vc = (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size();
-			g["vcount"] = before + vc;
-			let mut albedo = Color.WHITE;
-			if m is StandardMaterial3D and not _live_mats.has(m.get_rid()) {
-				albedo = (m as StandardMaterial3D).albedo_color;
-			}
-			// GD: (g["ranges"] as Array).append([before, vc, albedo,
-			mi.has_meta("merged_vc")]);
 		}
 	}
-	for mi_v in targets {
-		let mut mi = mi_v as MeshInstance3D;
-		if mi.get_parent() {
-			mi.get_parent().remove_child(mi);
-		}
-		mi.free();
+	for c in inst.get_children() {
+		_kenney_rock_apply(c);
 	}
-	for key in groups {
-		let mut g = groups[key];
-		if int(g["vcount"]) == 0 {
-			continue;
-		}
-		let mut am = (g["tool"] as SurfaceTool).commit();
-		if am == Variant::nil() {
-			continue;
-		}
-		// bake albedo into vertex colours (append_from leaves them black,
-		// or copies the baked colours of an already-merged mesh)
-		let mut arrays = am.surface_get_arrays(0);
-		let mut colors = PackedColorArray();
-		if arrays[Mesh.ARRAY_COLOR] != Variant::nil() {
-			colors = arrays[Mesh.ARRAY_COLOR];
-		}
-		if colors.size() != int(g["vcount"]) {
-			colors.resize(int(g["vcount"]));
-		}
-		for r in g["ranges"] {
-			let mut start = r[0];
-			let mut count = r[1];
-			let mut albedo = r[2];
-			if r[3] {
-				for i in range(start, start + count) {
-					colors[i] = colors[i] * albedo;
-				}
+	}
+	#[func]
+	pub fn _deadwood_mat(&mut self, mode: i64, kind: i64) -> Variant {
+	// kind 0 = stump (axis Y), 1 = fallen log (axis Z);
+	// the bark material is shared, inner wood differs by rings
+	let mut key = "%d/%d" % [mode, 0 if mode == 0 else kind];
+	if _deadwood_mats.has(key) {
+		return _deadwood_mats[key];
+	}
+	let mut suffix = "_1k" if geometry_merge_enabled \;
+	// GD: or quality_tier == "low" else ""
+	let mut base = "res://assets/bark/bark";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		_deadwood_mats[key] = Variant::nil();
+		return Variant::nil();
+	}
+	if _deadwood_shader == Variant::nil() {
+		_deadwood_shader = Shader.new();
+		_deadwood_shader.code = DEADWOOD_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _deadwood_shader;
+	// GD: m.set_shader_parameter("albedo_tex",
+	load(base + "_color" + suffix + ".jpg"));
+	// GD: m.set_shader_parameter("normal_tex",
+	load(base + "_normal" + suffix + ".jpg"));
+	// GD: m.set_shader_parameter("roughness_tex",
+	load(base + "_rough" + suffix + ".jpg"));
+	// GD: m.set_shader_parameter("ao_tex",
+	load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("mode", float(mode));
+	m.set_shader_parameter("ring_count", 9.0 if kind == 0 else 7.0);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.65 if geometry_merge_enabled else 0.85)
+	// GD: m.set_shader_parameter("snow_amount",
+	// GD: 1.0 if _season() == "winter" else 0.0)
+	// GD: m.set_shader_parameter("leaf_amt",
+	// GD: 1.0 if _season() == "autumn" else 0.05)
+	_deadwood_mats[key] = m;
+	_slope_snow_mats.append(m);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _deadwood_mesh(&mut self, src: Variant, kind: i64) -> Variant {
+	// cached copy with ring coordinates baked into UV/UV2
+	// (see DEADWOOD_SHADER); geometry itself is untouched
+	if _deadwood_meshes.has(kind) {
+		return _deadwood_meshes[kind];
+	}
+	let mut out = ArrayMesh.new();
+	for si in src.get_surface_count() {
+		let mut arrays = src.surface_get_arrays(si);
+		let mut verts = arrays[Mesh.ARRAY_VERTEX];
+		let mut norms = arrays[Mesh.ARRAY_NORMAL];
+		let mut uv = PackedVector2Array();
+		let mut uv2 = PackedVector2Array();
+		uv.resize(verts.size());
+		uv2.resize(verts.size());
+		for i in verts.size() {
+			let mut p = verts[i];
+			let mut n = norms[i];
+			let mut r = Variant::nil();
+			let mut ang = Variant::nil();
+			let mut cut = Variant::nil();
+			let mut axis = Variant::nil();
+			if kind == 0 {
+				r = Vector2(p.x, p.z).length() / 0.115;
+				ang = atan2(p.z, p.x) / std::f64::consts::TAU + 0.5;
+				cut = clampf((n.y - 0.30) / 0.50, 0.0, 1.0);
+				axis = p.y / 0.2065;
 			}
 			} else {
-			for i in range(start, start + count) {
-				colors[i] = albedo;
-			}
+			let mut c = Vector2(p.x - 0.008, p.y - 0.087);
+			r = c.length() / 0.095;
+			ang = atan2(c.y, c.x) / std::f64::consts::TAU + 0.5;
+			cut = clampf((absf(n.z) - 0.42) / 0.45, 0.0, 1.0);
+			axis = p.z / 0.71 + 0.5;
 		}
-		arrays[Mesh.ARRAY_COLOR] = colors;
-		let mut final = ArrayMesh.new();
-		final.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
-		final.surface_set_material(0, g["mat"]);
-		let mut merged = MeshInstance3D.new();
-		merged.mesh = final;
-		merged.cast_shadow = g["cast"] as GeometryInstance3D.ShadowCastingSetting;
-		merged.set_meta("merged_vc", true);
-		root.add_child(merged);
+		uv[i] = Vector2(r, ang);
+		uv2[i] = Vector2(cut, axis);
+		arrays[Mesh.ARRAY_TEX_UV] = uv;
+		arrays[Mesh.ARRAY_TEX_UV2] = uv2;
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
+	}
+	_deadwood_meshes[kind] = out;
+	return out;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _kenney_deadwood_apply(&mut self, inst: Gd<Node>, kind: i64) -> () {
+	// Kenney stump_round (kind 0) / log (kind 1): bark PBR on
+	// surface 0, ringed end-grain on surface 1; surface
+	// override + baked UV/UV2 so the geometry merge keeps both
+	if inst == Variant::nil() {
+		return;
+	}
+	let mut bark = _deadwood_mat(0, kind);
+	let mut inner = _deadwood_mat(1, kind);
+	if bark == Variant::nil() or inner == Variant::nil() {
+		return;
+	}
+	if inst is MeshInstance3D {
+		let mut mi = inst as MeshInstance3D;
+		if mi.mesh and mi.mesh.get_surface_count() >= 2 {
+			mi.mesh = _deadwood_mesh(mi.mesh, kind);
+			mi.set_surface_override_material(0, bark);
+			mi.set_surface_override_material(1, inner);
+		}
+	}
+	for c in inst.get_children() {
+		_kenney_deadwood_apply(c, kind);
 	}
 	}
 	#[func]
-	pub fn _merge_scene_static(&mut self) -> () {
-	// merge everything static in the scene; dynamic subtrees are merged
-	// per moving part at build time and excluded here
-	let mut exclude = [track_root, decor_root, c2_root, ferris_wheel, pc_detail_root,;
-	// GD: motor_node, crank_node, drum_node, build_ghost, rain_node,
-	// GD: wait_sign_root, wait2_sign_root, wait_sign_mid_root, cloud_root]
-	if avatar.has("node") {
-		exclude.append(avatar["node"]);
+	pub fn _mushroom_mat(&mut self, mode: i64) -> Variant {
+	if _mushroom_mats.has(mode) {
+		return _mushroom_mats[mode];
 	}
-	for car in cars + train2_cars + c2_cars {
-		exclude.append(car);
+	if _mushroom_shader == Variant::nil() {
+		_mushroom_shader = Shader.new();
+		_mushroom_shader.code = MUSHROOM_SHADER;
 	}
-	for g in gate_pivots + c2_gate_pivots {
-		exclude.append(g["pivot"]);
+	let mut m = ShaderMaterial.new();
+	m.shader = _mushroom_shader;
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("mode", float(mode));
+	// GD: m.set_shader_parameter("snow_amount",
+	// GD: 1.0 if _season() == "winter" else 0.0)
+	// GD: m.set_shader_parameter("leaf_amt",
+	// GD: 1.0 if _season() == "autumn" else 0.05)
+	_mushroom_mats[mode] = m;
+	_slope_snow_mats.append(m);
+	return m;
+		Variant::nil()
 	}
-	for cover in gate_covers {
-		exclude.append(cover);
+	#[func]
+	pub fn _mushroom_mesh_baked(&mut self, src: Variant) -> Variant {
+	// cached copy with planar cap coordinates in UV and
+	// radial / height fractions in UV2 (see MUSHROOM_SHADER);
+	// geometry itself is untouched
+	if _mushroom_mesh != Variant::nil() {
+		return _mushroom_mesh;
 	}
-	for e in gate_config_roots + gate_lane_roots {
-		exclude.append(e[0]);
+	let mut out = ArrayMesh.new();
+	for si in src.get_surface_count() {
+		let mut arrays = src.surface_get_arrays(si);
+		let mut verts = arrays[Mesh.ARRAY_VERTEX];
+		let mut uv = PackedVector2Array();
+		let mut uv2 = PackedVector2Array();
+		uv.resize(verts.size());
+		uv2.resize(verts.size());
+		for i in verts.size() {
+			let mut p = verts[i];
+			uv[i] = Vector2(p.x, p.z) / 0.105;
+			uv2[i] = Vector2(Vector2(p.x, p.z).length() / 0.105,;
+			// GD: p.y / 0.203)
+		}
+		arrays[Mesh.ARRAY_TEX_UV] = uv;
+		arrays[Mesh.ARRAY_TEX_UV2] = uv2;
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
 	}
-	for kind in panel_buttons {
-		exclude.append(panel_buttons[kind]["node"]);
+	_mushroom_mesh = out;
+	return out;
+		Variant::nil()
 	}
-	for e in name_signs {
-		exclude.append(e["node"]);
+	#[func]
+	pub fn _kenney_mushroom_apply(&mut self, inst: Gd<Node>) -> () {
+	// Kenney mushroom_red: fibrous stem + gill plates on
+	// surface 0, spotted moist cap on surface 1; surface
+	// override + baked UV/UV2 so the geometry merge keeps both
+	if inst == Variant::nil() {
+		return;
 	}
-	// dynamic signs are rebuilt on language switch and snow cover toggles
-	// by season: neither may be baked into the static merged geometry
-	for e in dynamic_signs {
-		if is_instance_valid(e["node"]) {
-			exclude.append(e["node"]);
+	if inst is MeshInstance3D {
+		let mut mi = inst as MeshInstance3D;
+		if mi.mesh and mi.mesh.get_surface_count() >= 2 {
+			mi.mesh = _mushroom_mesh_baked(mi.mesh);
+			mi.set_surface_override_material(0, _mushroom_mat(0));
+			mi.set_surface_override_material(1, _mushroom_mat(1));
 		}
 	}
-	if snow_ground_root {
-		exclude.append(snow_ground_root);
+	for c in inst.get_children() {
+		_kenney_mushroom_apply(c);
 	}
-	if terrain_root {
-		exclude.append(terrain_root);
 	}
-	if snow_node {
-		exclude.append(snow_node);
+	#[func]
+	pub fn _prop_mat(&mut self, mode: i64) -> Variant {
+	if _prop_mat_cache.has(mode) {
+		return _prop_mat_cache[mode];
 	}
-	for p in passengers {
-		exclude.append(p["node"]);
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/wood/wood";
+	let mut tint = Color(3.55, 2.95, 2.25) if mode == 0 else Color(2.35, 1.95, 1.55);
+	if mode == 2 {
+		base = "res://assets/paint/paint";
+		tint = Color(0.78, 0.36, 0.16);
 	}
-	for st in staff {
-		if st.has("node") {
-			exclude.append(st["node"]);
+	} else if mode == 3 {
+		base = "res://assets/facade/facade1";
+		tint = Color(0.62, 0.34, 0.22);
+	}
+	let mut m = Variant::nil();
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		m = _pmat(tint, 0.85);
+	}
+	} else {
+		if _prop_shader == Variant::nil() {
+			_prop_shader = Shader.new();
+			_prop_shader.code = PROP_SHADER;
+		}
+		let mut sm = ShaderMaterial.new();
+		sm.shader = _prop_shader;
+		// GD: sm.set_meta("wood_grain", true)  # metre-UV box mesh for crates
+		// GD: sm.set_shader_parameter("albedo_tex",
+		load(base + "_color" + suffix + ".jpg"));
+		// GD: sm.set_shader_parameter("normal_tex",
+		load(base + "_normal" + suffix + ".jpg"));
+		// GD: sm.set_shader_parameter("roughness_tex",
+		load(base + "_rough" + suffix + ".jpg"));
+		// GD: sm.set_shader_parameter("ao_tex",
+		load(base + "_ao" + suffix + ".jpg"));
+		// GD: sm.set_shader_parameter("macro_tex",
+		_noise_tex(7331, 0.05, 0.5, 0.9));
+		sm.set_shader_parameter("tint", tint);
+		sm.set_shader_parameter("mode", float(mode));
+		// winter snow cap on the prop tops (batch 49): crates
+		// and barrels untouched, drum slightly thinner, the
+		// pot rim thinnest (soil disc already snow-covered)
+		// GD: sm.set_shader_parameter("snow_strength",
+		// GD: [1.0, 1.0, 0.9, 0.7][mode])
+		// GD: sm.set_shader_parameter("snow_amount",
+		// GD: 1.0 if _season() == "winter" else 0.0)
+		m = sm;
+	}
+	_prop_mat_cache[mode] = m;
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _kenney_drum_apply(&mut self, inst: Gd<Node>) -> () {
+	// Kenney survival barrels: flat orange/white colormap becomes
+	// chipped painted steel with rust (surface override so the
+	// geometry merge keeps it)
+	if inst == Variant::nil() {
+		return;
+	}
+	if inst is MeshInstance3D {
+		let mut mi = inst as MeshInstance3D;
+		if mi.mesh {
+			for si in mi.mesh.get_surface_count() {
+				mi.set_surface_override_material(si, _prop_mat(2));
+			}
 		}
 	}
-	_merge_subtree(self, exclude);
+	for c in inst.get_children() {
+		_kenney_drum_apply(c);
+	}
+	}
+	#[func]
+	pub fn _can_mat(&mut self, tint: Color) -> Variant {
+	let mut key = tint.to_html();
+	if _can_mat_cache.has(key) {
+		return _can_mat_cache[key];
+	}
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/paint/paint";
+	let mut m = Variant::nil();
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		let mut fb = _pmat(tint, 0.4, 0.4);
+		fb.set_meta("base_tint", tint);
+		m = fb;
+	}
+	} else {
+		if _can_shader == Variant::nil() {
+			_can_shader = Shader.new();
+			_can_shader.code = CAN_SHADER;
+		}
+		let mut sm = ShaderMaterial.new();
+		sm.shader = _can_shader;
+		sm.set_meta("base_tint", tint);
+		sm.set_shader_parameter("paint_tex", load(base + "_color" + suffix + ".jpg"));
+		sm.set_shader_parameter("paint_ao", load(base + "_ao" + suffix + ".jpg"));
+		sm.set_shader_parameter("paint_rough", load(base + "_rough" + suffix + ".jpg"));
+		sm.set_shader_parameter("paint_normal", load(base + "_normal" + suffix + ".jpg"));
+		sm.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+		sm.set_shader_parameter("tint", tint);
+		// GD: sm.set_shader_parameter("seed_v",
+		fposmod(tint.r * 3.1 + tint.g * 5.7 + tint.b * 7.3, 1.0));
+		m = sm;
+	}
+	_can_mat_cache[key] = m;
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _goods_plastic_mat(&mut self, tint: Color) -> Variant {
+	// glossy toy / photo-print plastic (Plastic 013 B), cached
+	// per colour so the goods table shares a handful of materials
+	let mut key = "p" + tint.to_html();
+	if not _goods_mat_cache.has(key) {
+		_goods_mat_cache[key] = _plastic_glass_mat(0.0, tint,;
+		fposmod(tint.r * 2.3 + tint.g * 4.1 + tint.b * 6.7, 1.0));
+	}
+	return _goods_mat_cache[key];
+		Variant::nil()
+	}
+	#[func]
+	pub fn _goods_box_mat(&mut self, tint: Color) -> Variant {
+	// printed cardboard goods box: gentle paint wear, matte
+	let mut key = "b" + tint.to_html();
+	if not _goods_mat_cache.has(key) {
+		_goods_mat_cache[key] = _paint_gentle_mat(tint, 0.58,;
+		fposmod(tint.r * 1.9 + tint.g * 3.7 + tint.b * 5.3, 1.0));
+	}
+	return _goods_mat_cache[key];
+		Variant::nil()
+	}
+	#[func]
+	pub fn _lampshade_mat(&mut self) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/paper/paper";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _lampshade_shader == Variant::nil() {
+		_lampshade_shader = Shader.new();
+		_lampshade_shader.code = LAMPSHADE_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _lampshade_shader;
+	let mut tint = Color(0.96, 0.88, 0.73);
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7411, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.5 if geometry_merge_enabled else 0.7)
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _bulb_mat(&mut self) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/paper/paper";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _bulb_shader == Variant::nil() {
+		_bulb_shader = Shader.new();
+		_bulb_shader.code = BULB_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _bulb_shader;
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7411, 0.05, 0.5, 0.9));
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _map_panel_mat(&mut self) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/paper/paper";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _map_panel_shader == Variant::nil() {
+		_map_panel_shader = Shader.new();
+		_map_panel_shader.code = MAP_PANEL_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _map_panel_shader;
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7411, 0.05, 0.5, 0.9));
+	return m;
+		Variant::nil()
 	}
 }

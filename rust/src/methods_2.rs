@@ -6,6 +6,1664 @@ use crate::main_class::Main;
 #[godot_api]
 impl Main {
 	#[func]
+	pub fn _rock(&mut self, pos: Vector3, sc: f64) -> () {
+	// draws captured in the original order (placement-safe)
+	let mut squash = Vector3(rng.randf_range(0.9, 1.35),;
+	rng.randf_range(0.55, 0.8), rng.randf_range(0.9, 1.2));
+	// batch 82: mode-3 foot ring matched to the ellipsoid
+	// footprint; ground-level fixed boulders only (shot-only
+	// samples sit on the promenade and draw their own ring)
+	if absf(pos.y) < 0.01 {
+		// GD: _add_rock_base(pos, Vector3(sc * squash.x * 1.18 + 0.34,
+		// GD: 0.28, sc * squash.z * 1.18 + 0.34), 0.0)
+	}
+	// GD: spherem(self, pos + Vector3(0, sc * 0.38, 0), sc, MATS["rock"],
+	// GD: squash)
+	// GD: spherem(self, pos + Vector3(sc * 0.35, sc * 0.72, sc * 0.2), sc * 0.45, MATS["moss"],
+	Vector3(1.15, 0.5, 1.0));
+	}
+	#[func]
+	pub fn _palm(&mut self, pos: Vector3, sc: f64) -> () {
+	if _planting_blocked(pos) or _path_blocked(pos) {
+		return;
+	}
+	for sp in sign_positions {
+		if Vector2(pos.x - sp.x, pos.z - sp.z).length() < 4.5 {
+			return;
+		}
+	}
+	for tp in tree_positions {
+		if Vector2(pos.x - tp.x, pos.z - tp.z).length() < 3.5 {
+			return;
+		}
+	}
+	tree_positions.append(pos);
+	tree_base_spots.append([pos, 0.55 + 0.45 * sc]);
+	let mut lean = rng.randf_range(-0.10, 0.10);
+	let mut top = pos + Vector3(lean * 4.2 * sc, 4.2 * sc, rng.randf_range(-0.4, 0.4));
+	beam(self, pos + Vector3(0, 0.1, 0), top, 0.15 * sc, MATS["bark"], 10);
+	// feather fronds: drooping lower tier (rng jitter as before, so
+	// later placement is unchanged) + deterministic upright tier;
+	// 13 parts replace the old 28 discs/beams (merged Web headroom)
+	for i in 7 {
+		let mut a = std::f64::consts::TAU * float(i) / 7.0 + rng.randf_range(-0.2, 0.2);
+		// GD: _palm_frond(self, top, a,
+		// GD: 2.75 * sc * (0.92 + 0.08 * sin(float(i) * 3.7)), 1.30 * sc,
+		// GD: 0.10 + 0.08 * sin(float(i) * 2.3), 0.18 * sin(float(i) * 1.9))
+	}
+	for i in 6 {
+		let mut a2 = std::f64::consts::TAU * (float(i) + 0.5) / 6.0 + 0.21;
+		// GD: _palm_frond(self, top + Vector3(0, 0.12 * sc, 0), a2,
+		// GD: 2.15 * sc * (0.94 + 0.06 * sin(float(i) * 2.9)), 1.05 * sc,
+		// GD: 0.52 + 0.08 * sin(float(i) * 1.7), 0.15 * sin(float(i) * 2.1))
+	}
+	for i in 3 {
+		// GD: spherem(self, top + Vector3(rng.randf_range(-0.25, 0.25), -0.22, rng.randf_range(-0.25, 0.25)),
+		// GD: 0.15 * sc, MATS["wood_dark"])
+	}
+	}
+	#[func]
+	pub fn _bench(&mut self, pos: Vector3, rot_y: f64, parent: Gd<Node>) -> () {
+	// trampled dust/gravel patch under the legs (batch 73);
+	// fixed benches only, not player decor (parent set, at origin)
+	if parent == Variant::nil() and absf(pos.y) < 0.01 {
+		prop_base_spots.append([pos, Vector3(1.62, 0.28, 0.70), rot_y, 1]);
+	}
+	let mut root = Node3D.new();
+	root.position = pos;
+	root.rotation.y = rot_y;
+	// GD: (parent if parent else self).add_child(root)
+	for slat in 3 {
+		boxm(root, Vector3(0, 0.46, -0.19 + slat * 0.19), Vector3(2.4, 0.05, 0.15), MATS["wood_bench"]);
+	}
+	for slat in 2 {
+		let mut back = boxm(root, Vector3(0, 0.78 + slat * 0.24, 0.30 + slat * 0.05), Vector3(2.4, 0.16, 0.05), MATS["wood_bench"]);
+		back.rotation.x = -0.18;
+	}
+	for lx in [-1.0, 1.0] {
+		boxm(root, Vector3(lx, 0.23, 0.0), Vector3(0.08, 0.46, 0.55), MATS["steel_dark"]);
+	}
+	}
+	#[func]
+	pub fn _build_park(&mut self) -> () {
+	// promenade lamps, benches, flower beds, hedges
+	for lx in range(-35, 36, 10) {
+		_lantern_post(Vector3(lx, 0, 20.3), 2.9);
+	}
+	for bx in [-26.0, -18.0, 20.0, 28.0] {
+		_bench(Vector3(bx, 0, 25.6), std::f64::consts::PI);
+	}
+	for fx in [-22.0, 24.0] {
+		boxm(self, Vector3(fx, 0.16, 20.6), Vector3(6.0, 0.32, 1.4), MATS["stone_dark"]);
+		boxm(self, Vector3(fx, 0.34, 20.6), Vector3(5.8, 0.08, 1.2), MATS["dirt"]);
+		// leafy clumps along the bed (one stretched ellipsoid smeared
+		// the leaf texture into ribbons and swallowed the blooms)
+		for ci in 7 {
+			let mut cx = fx - 2.55 + float(ci) * 0.85;
+			let mut crad = 0.46 + float((ci * 37) % 3) * 0.05;
+			// GD: spherem(self, Vector3(cx, 0.40, 20.6 + (0.10 if ci % 2 == 0 else -0.10)),
+			// GD: crad, MATS["foliage2"] if ci % 2 == 0 else MATS["foliage1"],
+			Vector3(1.15, 0.62, 0.95));
+		}
+		for i in 30 {
+			let mut fc = [Color(0.78, 0.36, 0.34), Color(0.90, 0.72, 0.30),;
+			// GD: Color(0.88, 0.86, 0.80), Color(0.72, 0.44, 0.62)][i % 4]
+			let mut fy = 0.60 + 0.17 * fmod(float(i) * 0.618, 1.0);
+			let mut frad = 0.095 + 0.024 * fmod(float(i) * 0.37, 1.0);
+			// GD: spherem(self, Vector3(fx + rng.randf_range(-2.7, 2.7), fy, 20.6 + rng.randf_range(-0.42, 0.42)),
+			// GD: frad, _flower_mat(fc, i % 3), Vector3(1, 0.62, 1))
+		}
+	}
+	// carousel pavilion to the east
+	let mut cc = Vector3(-40, 0, 34);
+	cylm(self, cc + Vector3(0, 0.18, 0), 6.8, 7.0, 0.36, MATS["sandstone"], Vector3.ZERO, 28);
+	cylm(self, cc + Vector3(0, 2.1, 0), 1.5, 1.7, 4.2, MATS["cream"], Vector3.ZERO, 20);
+	// GD: cylm(self, cc + Vector3(0, 5.6, 0), 0.35, 7.4, 2.6,
+	_carousel_canopy_mat(Vector2(cc.x, cc.z)), Vector3.ZERO, 28);
+	cylm(self, cc + Vector3(0, 4.35, 0), 7.15, 7.15, 0.35, MATS["cream"], Vector3.ZERO, 28);
+	spherem(self, cc + Vector3(0, 7.15, 0), 0.42, MATS["gold"]);
+	let mut horse_cols = [Color(0.90, 0.88, 0.84), Color(0.45, 0.30, 0.20), Color(0.30, 0.30, 0.34), Color(0.72, 0.55, 0.36)];
+	let mut horse_mats = [];
+	for hi in horse_cols.size() {
+		// GD: horse_mats.append(_painted_wood_mat(horse_cols[hi],
+		// GD: 0.17 + hi * 0.23))
+	}
+	let mut saddle_mat = _haze_opt_in(;
+	_leather_mat(Color(1.9, 0.62, 0.58), 0.95, 0.86));
+	if saddle_mat == Variant::nil() {
+		saddle_mat = MATS["red_paint"];
+	}
+	for i in 10 {
+		let mut a = std::f64::consts::TAU * float(i) / 10.0;
+		let mut hp = cc + Vector3(cos(a) * 4.6, 0, sin(a) * 4.6);
+		cylm(self, hp + Vector3(0, 2.1, 0), 0.045, 0.045, 4.2, MATS["gold"], Vector3.ZERO, 8);
+		let mut horse = Node3D.new();
+		horse.position = hp + Vector3(0, 1.15 + (0.35 if i % 2 == 0 else 0.0), 0);
+		horse.rotation.y = -a;
+		add_child(horse);
+		let mut hm = horse_mats[i % 4];
+		boxm(horse, Vector3(0, 0, 0), Vector3(1.25, 0.55, 0.42), hm);
+		// GD: boxm(horse, Vector3(0.72, 0.38, 0), Vector3(0.55, 0.34, 0.30), hm).rotation.z = -0.5
+		for lx in [-0.45, 0.45] {
+			for lz in [-0.14, 0.14] {
+				boxm(horse, Vector3(lx, -0.48, lz), Vector3(0.11, 0.55, 0.11), hm);
+			}
+		}
+		boxm(horse, Vector3(-0.05, 0.36, 0), Vector3(0.55, 0.16, 0.48), saddle_mat);
+	}
+	// distant wooden coaster silhouette to the west
+	let mut hill_pts = [Vector3(-66, 2, -30), Vector3(-58, 13, -36), Vector3(-49, 4, -40),;
+	// GD: Vector3(-41, 10, -42), Vector3(-34, 3, -40)]
+	for i in hill_pts.size() - 1 {
+		beam(self, hill_pts[i], hill_pts[i + 1], 0.32, MATS["bark_log"], 8);
+		beam(self, hill_pts[i] + Vector3(0, -0.8, 1.2), hill_pts[i + 1] + Vector3(0, -0.8, 1.2), 0.22, MATS["bark_log"], 8);
+	}
+	for hp2 in hill_pts {
+		for off in [Vector3(-1.6, 0, 0), Vector3(1.6, 0, 0)] {
+			beam(self, Vector3(hp2.x + off.x, 0, hp2.z), hp2, 0.30, MATS["bark_log"], 8);
+		}
+	}
+	// drop tower to the north-east: blue top box and red gondola
+	// ring in gentle-wear paint (PaintedMetal 011) carrying a
+	// winter snow cap on their top faces (batch 56), mustard
+	// leather seats (Leather 023) with a winter snow cap on
+	// their top faces too (batch 57) -- flat inline colours before
+	let mut tc = Vector3(88, 0, -48);
+	// distant attraction: legs / top box / ring take the aerial
+	// haze (batch 68); legs get their own iron variant so the
+	// shared near steel_dark stays untouched
+	let mut tower_steel = _haze_opt_in(;
+	_metal_mat("iron", Color(1.15, 1.05, 0.95), 1.1, 1.0));
+	if tower_steel == Variant::nil() {
+		tower_steel = MATS["steel_dark"];
+	}
+	for ox in [-2.2, 2.2] {
+		for oz in [-2.2, 2.2] {
+			beam(self, tc + Vector3(ox, 0, oz), tc + Vector3(ox * 0.45, 30, oz * 0.45), 0.34, tower_steel, 10);
+		}
+	}
+	// GD: boxm(self, tc + Vector3(0, 30.8, 0), Vector3(4.6, 1.8, 4.6),
+	// GD: _haze_opt_in(_paint_gentle_mat(Color(0.16, 0.38, 0.56),
+	// GD: 0.38, 0.43, false, 0.0, 0.0, 1.1, 0.95)))
+	// GD: cylm(self, tc + Vector3(0, 21, 0), 3.1, 3.1, 0.5,
+	// GD: _haze_opt_in(_paint_gentle_mat(Color(0.60, 0.15, 0.11),
+	// GD: 0.36, 0.67, false, 0.0, 0.0, 1.1, 0.95)),
+	// GD: Vector3.ZERO, 24)
+	let mut tower_seat_mat = _haze_opt_in(;
+	_leather_mat(Color(1.90, 1.55, 0.42), 0.95));
+	if tower_seat_mat == Variant::nil() {
+		tower_seat_mat = MATS["yellow"];
+	}
+	for i in 8 {
+		let mut a2 = std::f64::consts::TAU * float(i) / 8.0;
+		// GD: boxm(self, tc + Vector3(cos(a2) * 3.0, 20.2, sin(a2) * 3.0), Vector3(0.7, 1.1, 0.7),
+		// GD: tower_seat_mat)
+	}
+	// food stall east of the queue
+	let mut fs = Vector3(17.5, 0, 15.5);
+	boxm(self, fs + Vector3(0, 1.1, 0), Vector3(4.6, 2.2, 2.6), MATS["wood"]);
+	boxm(self, fs + Vector3(0, 1.05, 1.35), Vector3(4.2, 0.12, 0.7), MATS["wood_counter"]);
+	let mut awn = boxm(self, fs + Vector3(0, 2.75, 0.7), Vector3(5.2, 0.09, 3.4),;
+	// GD: _awning_canvas_mat(Color(1.42, 0.45, 0.41), Color(0.66, 0.26, 0.22),
+	// GD: 0.0, 1.05, 15.14, 0.31))
+	awn.rotation.x = 0.22;
+	for i in 5 {
+		// GD: boxm(self, fs + Vector3(-2.1 + i * 1.05, 2.79, 0.7), Vector3(0.52, 0.10, 3.4),
+		// GD: _awning_canvas_mat(Color(1.18, 1.08, 0.90), Color(0.94, 0.89, 0.76),
+		// GD: 0.0, 1.05, 15.14, 0.57)).rotation.x = 0.22
+	}
+	_sign_board(self, fs + Vector3(0, 3.30, 1.55), 1.7, 0.66);
+	_sign_text(self, fs + Vector3(0, 3.30, 1.64), "軽食", "SNACKS", 0.48, 0.0, Variant::nil(), "", 1.45, 0.52);
+	_sign_chains(self, 3.86, fs + Vector3(0, 3.66, 1.55), 0.62);
+	for i in 6 {
+		// GD: cylm(self, fs + Vector3(-1.8 + i * 0.72, 1.32, 1.35), 0.13, 0.13, 0.42,
+		// GD: _can_mat([Color(0.80, 0.40, 0.24), Color(0.40, 0.62, 0.34), Color(0.88, 0.72, 0.30)][i % 3]),
+		// GD: Vector3.ZERO, 12)
+	}
+	}
+	#[func]
+	pub fn _build_ruins(&mut self) -> () {
+	// stepped pyramid temple inside the loop
+	let mut pc = Vector3(1.0, 0, -12.5);
+	for i in 4 {
+		let mut w = 9.6 - i * 1.7;
+		// GD: boxm(self, pc + Vector3(0, 0.45 + i * 0.9, 0), Vector3(w, 0.9, w * 0.78),
+		// GD: MATS["stone"] if i % 2 == 0 else MATS["stone_dark"])
+	}
+	boxm(self, pc + Vector3(0, 4.35, -0.4), Vector3(3.0, 1.7, 2.4), MATS["stone"]);
+	boxm(self, pc + Vector3(0, 5.35, -0.4), Vector3(3.5, 0.35, 2.9), MATS["stone_dark"]);
+	boxm(self, pc + Vector3(0, 4.15, 0.85), Vector3(1.05, 1.5, 0.18), MATS["black"]);
+	_carved_text(self, pc + Vector3(0, 5.05, 0.82), "◆", 0.52);
+	for i in 5 {
+		boxm(self, pc + Vector3(0, 0.22 + i * 0.72, 3.55 - i * 0.62), Vector3(1.7, 0.44, 0.85), MATS["stone_dark"]);
+	}
+	// moss cushions creeping over the step treads and shrine roof:
+	// irregular clumps seated on each tread (never floating discs
+	// overhanging the edge), denser on the shaded north side.
+	// Dedicated rng so the clumps never shift the shared scatter
+	// sequence (trees / props placed later in the build).
+	let mut mrng = RandomNumberGenerator.new();
+	mrng.seed = 20261217;
+	for i in 28 {
+		// GD: rng.randf()  # keep the old moss discs' rng consumption
+	}
+	for i in 4 {
+		let mut tw = 9.6 - i * 1.7;
+		let mut tread_y = 0.9 + i * 0.9;
+		let mut half_d = tw * 0.39;
+		let mut count = 3 if i < 2 else 2;
+		for k in count {
+			let mut side = mrng.randf();
+			let mut mx = mrng.randf_range(-tw * 0.36, tw * 0.36);
+			let mut mz = -half_d + mrng.randf_range(0.35, 0.8) \;
+			// GD: if side < 0.55 else half_d - mrng.randf_range(0.35, 0.8)
+			if side >= 0.8 {
+				mx = (tw * 0.5 - mrng.randf_range(0.4, 0.85)) \;
+				// GD: * (1.0 if mrng.randf() < 0.5 else -1.0)
+				mz = mrng.randf_range(-half_d * 0.6, half_d * 0.6);
+			}
+			// GD: _moss_clump(self, pc + Vector3(mx, tread_y, mz),
+			mrng.randf_range(0.7, 1.15), mrng);
+		}
+	}
+	_moss_clump(self, pc + Vector3(-1.15, 5.53, -1.05), 0.6, mrng);
+	_moss_clump(self, pc + Vector3(1.25, 5.53, 0.35), 0.5, mrng);
+	// batch 75: damp soil / moss / gravel band (prop-base mode 3,
+	// batch 74) stretched along the pyramid foot on all four
+	// sides, so the stonework sits in the dirt yard instead of
+	// ending in a hard straight edge. Same MultiMesh, flat
+	// strips clear of every walking band.
+	for sd in [-1.0, 1.0] {
+		// GD: prop_base_spots.append([pc + Vector3(0, 0, sd * 3.744),
+		Vector3(5.45, 0.30, 0.95), 0.0, 3]);
+		// GD: prop_base_spots.append([pc + Vector3(sd * 4.8, 0, 0),
+		Vector3(0.95, 0.30, 4.35), 0.0, 3]);
+	}
+	// columns and statues around the course
+	_column(Vector3(-7.5, 0, -9.5), 3.4);
+	_column(Vector3(-7.5, 0, -15.5), 1.7, true);
+	_column(Vector3(8.5, 0, -8.5), 2.4, true);
+	_column(Vector3(8.5, 0, -15.0), 3.8);
+	_column(Vector3(-11.5, 0, -19.5), 2.9);
+	_column(Vector3(13.5, 0, -20.5), 1.9, true);
+	_statue(Vector3(-7.0, 0, -6.2), 0.15, 1.05);
+	_statue(Vector3(7.0, 0, -6.2), -0.15, 1.05);
+	_statue(Vector3(11.8, 0, -13.8), -0.7, 1.35);
+	_statue(Vector3(-12.8, 0, -15.5), 0.8, 1.2);
+	// broken stone arch over the drop
+	for az in [-19.0, -24.0] {
+		// GD: prop_base_spots.append([Vector3(9.0, 0, az),
+		Vector3(1.30, 0.34, 1.30), 0.0, 3]);
+		boxm(self, Vector3(9.0, 2.6, az), Vector3(1.35, 5.2, 1.35), MATS["stone"]);
+		boxm(self, Vector3(9.0, 5.35, az), Vector3(1.7, 0.5, 1.7), MATS["stone_dark"]);
+		_moss_clump(self, Vector3(9.1, 5.6, az + 0.35), 0.55, mrng);
+	}
+	let mut lintel = boxm(self, Vector3(9.0, 5.95, -21.5), Vector3(1.5, 0.85, 6.6), MATS["stone"]);
+	lintel.rotation.x = 0.035;
+	_carved_text(self, Vector3(9.78, 5.95, -21.5), "▲◆▲", 0.40, std::f64::consts::PI / 2);
+	// crumbling perimeter walls inside the fence
+	let mut wx = -15.0;
+	while wx < 16.0 {
+		let mut wh = rng.randf_range(0.7, 2.3);
+		if rng.randf() > 0.18 {
+			// GD: boxm(self, Vector3(wx, wh * 0.5, -24.3), Vector3(2.9, wh, 0.8),
+			// GD: MATS["stone"] if int(wx) % 2 == 0 else MATS["stone_dark"])
+		}
+		wx += 3.0;
+	}
+	let mut wz = -21.0;
+	while wz < -6.0 {
+		let mut wh2 = rng.randf_range(0.6, 1.9);
+		if rng.randf() > 0.25 {
+			boxm(self, Vector3(-17.6, wh2 * 0.5, wz), Vector3(0.8, wh2, 2.9), MATS["stone_dark"]);
+		}
+		wz += 3.0;
+	}
+	// batch 75: the same mode-3 soil/moss/gravel band along both
+	// crumbling perimeter walls; it runs through the gaps as the
+	// buried foundation line of the collapsed stretches
+	// GD: prop_base_spots.append([Vector3(0, 0, -24.3),
+	Vector3(16.9, 0.30, 0.95), 0.0, 3]);
+	// GD: prop_base_spots.append([Vector3(-17.6, 0, -15.0),
+	Vector3(0.95, 0.30, 8.0), 0.0, 3]);
+	// rocks and rubble, clear of the track
+	let mut placed = 0;
+	let mut guard = 0;
+	while placed < 32 and guard < 400 {
+		guard += 1;
+		let mut rx = rng.randf_range(-18.5, 18.5);
+		let mut rz = rng.randf_range(-24.5, -4.5);
+		let mut cp = curve.get_closest_point(Vector3(rx, 1, rz));
+		if Vector2(cp.x - rx, cp.z - rz).length() < 3.1 {
+			continue;
+		}
+		if absf(rx - 1.0) < 6.0 and absf(rz + 12.5) < 5.0 {
+			continue;
+		}
+		_rock(Vector3(rx, 0, rz), rng.randf_range(0.35, 1.05));
+		placed += 1;
+	}
+	// stone lanterns flanking the station approach
+	for lx in [-13.5, 13.5] {
+		// GD: prop_base_spots.append([Vector3(lx, 0, -4.8),
+		Vector3(0.58, 0.26, 0.58), 0.0, 3]);
+		boxm(self, Vector3(lx, 0.55, -4.8), Vector3(0.42, 1.1, 0.42), MATS["stone_dark"]);
+		// GD: boxm(self, Vector3(lx, 1.32, -4.8), Vector3(0.52, 0.44, 0.52),
+		// GD: MATS["lampshade"])
+		// stone_cap: winter snow cap on the lantern roof (batch 50)
+		// GD: boxm(self, Vector3(lx, 1.66, -4.8), Vector3(0.78, 0.20, 0.78),
+		MATS.get("stone_cap", MATS["stone"]));
+	}
+	}
+	#[func]
+	pub fn _queue_rail(&mut self, p1: Vector3, p2: Vector3, parent: Gd<Node>) -> () {
+	let mut par = parent if parent else self;
+	beam(par, p1 + Vector3(0, 0.92, 0), p2 + Vector3(0, 0.92, 0), 0.045, MATS["bark_rail"]);
+	beam(par, p1 + Vector3(0, 0.52, 0), p2 + Vector3(0, 0.52, 0), 0.03, MATS["rope"]);
+	let mut n = int(p1.distance_to(p2) / 2.3);
+	for i in n + 1 {
+		let mut pp = p1.lerp(p2, float(i) / maxf(1.0, float(n)));
+		cylm(par, pp + Vector3(0, 0.46, 0), 0.055, 0.065, 0.92, MATS["bark_post_snow"]);
+		spherem(par, pp + Vector3(0, 0.95, 0), 0.07, MATS["bark_post_snow"]);
+		// batch 77: ground-level posts only (platform rail
+		// posts stand on the slab, no soil ring there)
+		if pp.y < 0.1 {
+			_add_post_base(pp, par != self);
+		}
+	}
+	}
+	#[func]
+	pub fn _rock_at(&mut self, parent: Gd<Node>, pos: Vector3, r: f64) -> () {
+	if parent == self {
+		_rock(pos, r);
+	}
+	} else {
+		// batch 82: mode-3 foot ring in the c2 post-base
+		// MultiMesh, matched to the ellipsoid footprint
+		// GD: _add_rock_base(pos, Vector3(r * 1.18 + 0.34, 0.28,
+		// GD: r * 0.9 * 1.18 + 0.34), 0.0, true)
+		// GD: spherem(parent, pos + Vector3(0, r * 0.35, 0), r, MATS["rock"],
+		Vector3(1.0, 0.65, 0.9));
+	}
+	}
+	#[func]
+	pub fn _stairs(&mut self, parent: Gd<Node>, low: Vector3, high: Vector3, width: f64) -> () {
+	// real steps from low (ground) to high (platform), timber treads
+	let mut dir = Vector3(high.x - low.x, 0, high.z - low.z);
+	let mut length = dir.length();
+	dir = dir.normalized();
+	let mut side = Vector3(-dir.z, 0, dir.x);
+	let mut steps = 20;
+	for i in steps {
+		let mut t = (float(i) + 0.5) / float(steps);
+		let mut c = low.lerp(high, t);
+		c.y = PLATFORM_Y * (float(i) + 1.0) / float(steps);
+		let mut tread = boxm(parent, c + Vector3(0, -0.05, 0),;
+		Vector3(width, 0.10, length / float(steps) + 0.06), MATS["wood_deck"]);
+		tread.rotation.y = atan2(dir.x, dir.z);
+		let mut riser = boxm(parent, c - dir * (length / float(steps) * 0.5);
+		// GD: + Vector3(0, -PLATFORM_Y / float(steps) * 0.5, 0),
+		Vector3(width, PLATFORM_Y / float(steps), 0.05), MATS["wood_dark"]);
+		riser.rotation.y = atan2(dir.x, dir.z);
+	}
+	for sd2 in [-1.0, 1.0] {
+		let mut mid = low.lerp(high, 0.5) + side * sd2 * width * 0.5;
+		mid.y = PLATFORM_Y * 0.5 - 0.25;
+		let mut stringer = boxm(parent, mid, Vector3(0.08, 0.55, length), MATS["wood_dark"]);
+		stringer.rotation.y = atan2(dir.x, dir.z);
+		stringer.rotation.x = -atan2(PLATFORM_Y, length);
+	}
+	// stringers + handrails
+	for sd in [-1.0, 1.0] {
+		// GD: beam(parent, low + side * sd * width * 0.5 + Vector3(0, 0.85, 0),
+		// GD: high + side * sd * width * 0.5 + Vector3(0, 0.85, 0), 0.04, MATS["wood_rail"])
+		for i in 5 {
+			let mut t2 = float(i) / 4.0;
+			let mut bp = low.lerp(high, t2) + side * sd * width * 0.5;
+			bp.y = PLATFORM_Y * t2;
+			cylm(parent, bp + Vector3(0, 0.42, 0), 0.035, 0.04, 0.85, MATS["wood_rail"]);
+		}
+	}
+	}
+	#[func]
+	pub fn _build_fastpass_lane(&mut self, parent: Gd<Node>, off: Vector3) -> () {
+	// paved lane with a gold carpet, rope rails both sides, carved
+	// stone signs at the entrance and at the merge point
+	let mut gold = _flag_cloth_mat(Color(1.02, 0.60, 0.23),;
+	Color(0.72, 0.55, 0.22), 0.71);
+	boxm(parent, Vector3(12.6, 0.03, 16.2) + off, Vector3(1.7, 0.06, 11.4), MATS["sandstone"]);
+	boxm(parent, Vector3(12.6, 0.065, 16.2) + off, Vector3(0.85, 0.02, 11.4), gold);
+	// merge paving west into the normal queue lane
+	boxm(parent, Vector3(10.7, 0.03, 11.6) + off, Vector3(3.8, 0.06, 1.7), MATS["sandstone"]);
+	boxm(parent, Vector3(10.7, 0.065, 11.6) + off, Vector3(3.8, 0.02, 0.85), gold);
+	_queue_rail(Vector3(11.75, 0, 12.45) + off, Vector3(11.75, 0, 20.9) + off, parent);
+	_queue_rail(Vector3(13.45, 0, 10.75) + off, Vector3(13.45, 0, 20.9) + off, parent);
+	_queue_rail(Vector3(8.9, 0, 10.75) + off, Vector3(13.45, 0, 10.75) + off, parent);
+	// entrance posts + carved sign
+	for ax in [11.75, 13.45] {
+		cylm(parent, Vector3(ax, 1.55, 21.3) + off, 0.11, 0.14, 3.1, MATS["bark_log_snow"]);
+		_rock_at(parent, Vector3(ax, 0, 21.3) + off, 0.45);
+		// GD: _add_post_base(Vector3(ax, 0, 21.3) + off,
+		// GD: parent != self, 0.55)  # batch 78 log foot
+	}
+	// GD: cylm(parent, Vector3(12.6, 3.55, 21.3) + off, 0.10, 0.10, 2.6, MATS["bark_log_snow"],
+	Vector3(0, 0, std::f64::consts::PI / 2), 12);
+	_sign_board(parent, Vector3(12.6, 2.78, 21.3) + off, 2.35, 0.78);
+	_sign_text(parent, Vector3(12.6, 2.78, 21.40) + off, "優先パス入口", "PRIORITY ENTRANCE", 0.46, 0.0, Variant::nil(), "", 2.1, 0.62);
+	_sign_chains(parent, 3.50 + off.y, Vector3(12.6, 3.20, 21.3) + off, 0.85);
+	_sign_glow(Vector3(12.6, 2.7, 23.0) + off, 0.5, 6.0);
+	_lantern_post(Vector3(13.7, 0, 18.0) + off, 2.5, parent);
+	_lantern_post(Vector3(13.7, 0, 12.5) + off, 2.5, parent);
+	// merge sign where the priority lane joins the normal queue
+	cylm(parent, Vector3(10.7, 0.85, 12.55) + off, 0.05, 0.06, 1.7, MATS["bark_sign_post_snow"]);
+	// GD: _add_post_base(Vector3(10.7, 0, 12.55) + off,
+	// GD: parent != self)  # batch 78 sign-post foot
+	_sign_board(parent, Vector3(10.7, 2.0, 12.55) + off, 1.9, 0.62, 0.0, true);
+	_sign_text(parent, Vector3(10.7, 2.0, 12.65) + off, "優先パス合流", "PRIORITY MERGE", 0.38, 0.0, Variant::nil(), "", 1.65, 0.48);
+	}
+	#[func]
+	pub fn _build_queue(&mut self) -> () {
+	// dirt queue yard south of the station
+	boxm(self, Vector3(0.5, 0.025, 14.3), Vector3(26, 0.05, 10.6), MATS["dirt"]);
+	// switchback rails (three lanes)
+	_queue_rail(Vector3(-9.7, 0, 16.4), Vector3(9.4, 0, 16.4));
+	_queue_rail(Vector3(-9.7, 0, 14.45), Vector3(7.6, 0, 14.45));
+	_queue_rail(Vector3(-7.6, 0, 12.55), Vector3(9.7, 0, 12.55));
+	_queue_rail(Vector3(-9.7, 0, 10.65), Vector3(9.7, 0, 10.65));
+	_queue_rail(Vector3(-9.7, 0, 12.55), Vector3(-9.7, 0, 16.4));
+	_queue_rail(Vector3(9.7, 0, 10.65), Vector3(9.7, 0, 14.45));
+	// entrance arch + attraction sign + wait-time board
+	for ax in [9.2, 11.8] {
+		cylm(self, Vector3(ax, 1.9, 18.8), 0.14, 0.18, 3.8, MATS["bark_log_snow"]);
+		_rock(Vector3(ax, 0, 18.8), 0.55);
+		// GD: _add_post_base(Vector3(ax, 0, 18.8), false,
+		// GD: 0.62)  # batch 78 log foot
+	}
+	// grand hanging sign: log crossbeam, chains, carved stone slab
+	let mut arch_beam = cylm(self, Vector3(10.5, 4.92, 18.8), 0.13, 0.13, 4.6, MATS["bark_log_snow"],;
+	Vector3(0, 0, std::f64::consts::PI / 2), 12);
+	for ax2 in [9.2, 11.8] {
+		cylm(self, Vector3(ax2, 4.35, 18.8), 0.11, 0.14, 1.15, MATS["bark_log_snow"]);
+		spherem(self, Vector3(ax2, 5.02, 18.8), 0.15, MATS["gold"]);
+	}
+	_sign_board(self, Vector3(10.5, 4.02, 18.8), 4.7, 1.12);
+	_register_name_sign(0, self, Vector3(10.5, 4.02, 18.90), 0.58, 0.0, 4.25, 0.92);
+	_sign_chains(self, 4.86, Vector3(10.5, 4.64, 18.8), 1.75);
+	_sign_board(self, Vector3(10.5, 3.12, 18.8), 1.55, 0.60, 0.0, true);
+	_sign_text(self, Vector3(10.5, 3.12, 18.90), "入口", "ENTRANCE", 0.40, 0.0, Variant::nil(), "", 1.3, 0.46);
+	_sign_chains(self, 3.40, Vector3(10.5, 3.46, 18.8), 0.55);
+	_sign_glow(Vector3(10.5, 3.9, 20.6), 0.6, 7.0);
+	_lantern_post(Vector3(8.9, 0, 18.8), 2.7);
+	_lantern_post(Vector3(12.1, 0, 18.8), 2.7);
+	let mut wb = Vector3(14.6, 0, 19.6);
+	cylm(self, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["bark_sign_post_snow"]);
+	// GD: _add_post_base(wb, false)  # batch 78 sign-post foot
+	_sign_board(self, wb + Vector3(0, 2.02, 0), 1.45, 1.12);
+	_sign_text(self, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30, 0.0, Variant::nil(), "", 1.2, 0.42);
+	wait_sign_root = _carved_text(self, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"], 1.20, 0.44);
+	_lantern_post(wb + Vector3(1.05, 0, 0.55), 2.3);
+	// second wait-time board halfway through the switchbacks
+	let mut wb2 = Vector3(-12.9, 0, 13.5);
+	cylm(self, wb2 + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["bark_sign_post_snow"]);
+	// GD: _add_post_base(wb2, false)  # batch 78 sign-post foot
+	_sign_board(self, wb2 + Vector3(0, 2.02, 0), 1.45, 1.12, std::f64::consts::PI / 2);
+	_sign_text(self, wb2 + Vector3(0.10, 2.30, 0), "待ち時間", "WAIT TIME", 0.30, std::f64::consts::PI / 2, Variant::nil(), "", 1.2, 0.42);
+	wait_sign_mid_root = _carved_text(self, wb2 + Vector3(0.10, 1.78, 0), "約0分", 0.40, std::f64::consts::PI / 2, MATS["vermilion_letter"], 1.20, 0.44);
+	// themed dressing inside the queue islands
+	_stone_tablet(Vector3(-4.0, 0, 14.45), 0.12);
+	_stone_tablet(Vector3(3.2, 0, 12.55), std::f64::consts::PI - 0.1);
+	_stone_tablet(Vector3(-6.8, 0, 10.65), -0.08);
+	_crate(Vector3(6.6, 0, 14.45), 0.66, 0.3);
+	_crate(Vector3(6.6, 0.66, 14.45), 0.52, -0.2);
+	_crate(Vector3(-6.2, 0, 12.55), 0.62, -0.4);
+	_barrel(Vector3(0.8, 0, 14.45));
+	_barrel(Vector3(-1.6, 0, 12.55));
+	_barrel(Vector3(7.8, 0, 10.65));
+	// miniature ruin model on a pedestal
+	let mut mp = Vector3(0.2, 0, 14.45);
+	boxm(self, mp + Vector3(0, 0.45, 0), Vector3(1.5, 0.9, 1.1), MATS["wood_dark"]);
+	for i in 3 {
+		let mut mw = 1.25 - i * 0.3;
+		boxm(self, mp + Vector3(0, 1.02 + i * 0.24, 0), Vector3(mw, 0.24, mw * 0.78), MATS["stone"]);
+	}
+	boxm(self, mp + Vector3(0, 1.86, 0), Vector3(0.42, 0.30, 0.36), MATS["stone_dark"]);
+	// excavation tools: shovels and a rope coil by the crates
+	for tx in [5.7, 5.95] {
+		beam(self, Vector3(tx, 0.05, 14.0), Vector3(tx + 0.35, 1.25, 14.45), 0.035, MATS["wood"]);
+		boxm(self, Vector3(tx - 0.04, 0.10, 13.95), Vector3(0.20, 0.28, 0.04), MATS["steel_dark"]);
+	}
+	let mut coil = MeshInstance3D.new();
+	let mut tm = TorusMesh.new();
+	tm.inner_radius = 0.26;
+	tm.outer_radius = 0.40;
+	tm.material = MATS["rope"];
+	coil.mesh = tm;
+	coil.position = Vector3(-5.2, 0.10, 12.55);
+	coil.rotation.x = std::f64::consts::PI / 2;
+	add_child(coil);
+	for lp in [Vector3(-9.7, 0, 14.45), Vector3(9.7, 0, 12.55), Vector3(-9.7, 0, 10.65), Vector3(4.5, 0, 16.4)] {
+		_lantern_post(lp, 2.4);
+	}
+	for pp in [Vector3(-14.8, 0, 17.5), Vector3(2.0, 0, 20.6), Vector3(-14.8, 0, 9.5), Vector3(15.2, 0, 14.5)] {
+		_palm(pp, rng.randf_range(0.75, 0.95));
+	}
+	// ramp up to the boarding platform (west end) + platform south rail
+	_stairs(self, Vector3(-11.0, 0, 15.3), Vector3(-11.0, PLATFORM_Y, 8.3), 1.4);
+	_queue_rail(Vector3(-9.8, PLATFORM_Y, 9.05), Vector3(11.9, PLATFORM_Y, 9.05));
+	_build_fastpass_lane(self, Vector3.ZERO);
+	}
+	#[func]
+	pub fn _build_shop_exit(&mut self) -> () {
+	// exit path along the west side, past the expedition shop: one
+	// continuous paved return route from the alighting ramp to the
+	// promenade, with stone edging so the way home reads clearly
+	boxm(self, Vector3(-15.6, 0.025, 4.6), Vector3(2.4, 0.05, 15.5), MATS["dirt"]);
+	boxm(self, Vector3(-13.9, 0.025, 14.6), Vector3(4.6, 0.05, 5.6), MATS["dirt"]);
+	// GD: boxm(self, Vector3(-15.35, 0.03, -3.4), Vector3(2.6, 0.06, 1.8), MATS["sandstone"])  # ramp foot
+	// GD: boxm(self, Vector3(-12.8, 0.03, 18.55), Vector3(3.2, 0.06, 3.4), MATS["sandstone"])  # arch -> promenade
+	for ez in range(-2, 13, 2) {
+		for ex in [-16.85, -14.35] {
+			boxm(self, Vector3(ex, 0.09, float(ez)), Vector3(0.28, 0.18, 0.55), MATS["stone"]);
+		}
+	}
+	for ez2 in [13.5, 15.5, 17.5, 19.3] {
+		for ex2 in [-14.55, -11.05] {
+			boxm(self, Vector3(ex2, 0.09, ez2), Vector3(0.28, 0.18, 0.55), MATS["stone"]);
+		}
+	}
+	// expedition goods shop, front facing the exit path
+	let mut sp = Vector3(-17.2, 0, 15.8);
+	boxm(self, sp + Vector3(0, 1.6, 0), Vector3(6.4, 3.2, 5.2), MATS["wood"]);
+	boxm(self, sp + Vector3(3.22, 1.35, 0), Vector3(0.10, 2.3, 4.4), MATS["black"]);
+	boxm(self, sp + Vector3(3.45, 0.95, 0), Vector3(0.65, 0.12, 4.6), MATS["wood_counter"]);
+	for i in 3 {
+		boxm(self, sp + Vector3(3.30, 1.55 + i * 0.55, 0), Vector3(0.30, 0.07, 4.2), MATS["wood_counter"]);
+		for j in 7 {
+			// GD: cylm(self, sp + Vector3(3.30, 1.78 + i * 0.55, -1.8 + j * 0.6), 0.13, 0.13, 0.40,
+			// GD: _can_mat([Color(0.72, 0.44, 0.24), Color(0.38, 0.56, 0.42), Color(0.85, 0.68, 0.30),
+			Color(0.60, 0.34, 0.48)][(i + j) % 4]), Vector3.ZERO, 12);
+		}
+	}
+	let mut roof_l = boxm(self, sp + Vector3(-1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch_shrine"]);
+	roof_l.rotation.z = 0.42;
+	let mut roof_r = boxm(self, sp + Vector3(1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch_shrine"]);
+	roof_r.rotation.z = -0.42;
+	let mut awn = boxm(self, sp + Vector3(3.95, 2.85, 0), Vector3(1.9, 0.09, 5.2),;
+	// GD: _awning_canvas_mat(Color(1.22, 1.10, 0.90), Color(0.88, 0.80, 0.66),
+	// GD: 1.0, 1.3, 13.2, 0.83))
+	awn.rotation.z = -0.28;
+	_sign_board(self, sp + Vector3(3.42, 3.32, 0), 4.3, 0.92, std::f64::consts::PI / 2);
+	_sign_text(self, sp + Vector3(3.53, 3.32, 0), "探検用品店", "EXPEDITION SHOP", 0.66, std::f64::consts::PI / 2, Variant::nil(), "", 3.95, 0.74);
+	_sign_glow(sp + Vector3(5.2, 3.1, 0), 0.5, 6.0);
+	_crate(Vector3(-13.2, 0, 12.9), 0.66, 0.4);
+	_crate(Vector3(-13.2, 0.66, 12.9), 0.5, -0.15);
+	_barrel(Vector3(-13.4, 0, 18.6));
+	_lantern_post(Vector3(-13.1, 0, 15.8), 2.6);
+	// exit arch back to the promenade
+	for ax in [-14.1, -11.5] {
+		cylm(self, Vector3(ax, 1.7, 18.4), 0.13, 0.17, 3.4, MATS["bark_log_snow"]);
+		// GD: _add_post_base(Vector3(ax, 0, 18.4), false,
+		// GD: 0.58)  # batch 78 log foot
+	}
+	// GD: cylm(self, Vector3(-12.8, 4.42, 18.4), 0.12, 0.12, 3.9, MATS["bark_log_snow"],
+	Vector3(0, 0, std::f64::consts::PI / 2), 12);
+	for ax3 in [-14.1, -11.5] {
+		cylm(self, Vector3(ax3, 3.95, 18.4), 0.10, 0.13, 1.0, MATS["bark_log_snow"]);
+	}
+	_sign_board(self, Vector3(-12.8, 3.58, 18.4), 2.5, 0.92);
+	_sign_text(self, Vector3(-12.8, 3.58, 18.50), "出口", "EXIT", 0.58, 0.0, Variant::nil(), "", 2.2, 0.74);
+	_sign_chains(self, 4.36, Vector3(-12.8, 4.10, 18.4), 0.95);
+	_sign_glow(Vector3(-12.8, 3.5, 20.0), 0.5, 6.0);
+	_lantern_post(Vector3(-15.6, 0, 6.0), 2.5);
+	_lantern_post(Vector3(-15.6, 0, -1.5), 2.5);
+	}
+	#[func]
+	pub fn _build_alight_platform(&mut self) -> () {
+	// unload platform across the track from the boarding platform
+	_platform_slab(self, Vector3(0, 0, -2.78), Vector3(25.6, 0, 3.65));
+	boxm(self, Vector3(0, PLATFORM_Y + 0.015, -2.78), Vector3(25.6, 0.03, 3.65), MATS["wood_deck"]);
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.15), Vector3(25.6, 0.012, 0.16), MATS["white_line"]);
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.50), Vector3(25.6, 0.012, 0.42), MATS["yellow_line"]);
+	_build_air_gates(-1.0);
+	// back fence + canvas canopy on timber posts
+	_fence_segment(-12.8, 12.8, -4.6);
+	for px in [-12.35, -6.0, 0.0, 6.0, 12.35] {
+		boxm(self, Vector3(px, PLATFORM_Y + 1.85, -4.45), Vector3(0.17, 3.7, 0.17), MATS["wood_dark"]);
+		let mut beam_i = boxm(self, Vector3(px, PLATFORM_Y + 3.72, -3.1), Vector3(0.16, 0.24, 2.9), MATS["wood_dark"]);
+		beam_i.rotation.x = -0.05;
+	}
+	let mut canopy = boxm(self, Vector3(0, PLATFORM_Y + 3.95, -3.15), Vector3(25.2, 0.12, 3.7), MATS["canvas"]);
+	canopy.rotation.x = -0.05;
+	boxm(self, Vector3(0, PLATFORM_Y + 3.78, -1.38), Vector3(25.2, 0.42, 0.12), MATS["wood_dark"]);
+	_sign_board(self, Vector3(0, PLATFORM_Y + 2.62, -4.42), 3.1, 1.0);
+	_sign_text(self, Vector3(0, PLATFORM_Y + 2.62, -4.32), "降り場", "ALIGHTING", 0.72, 0.0, Variant::nil(), "", 2.8, 0.82);
+	for lx in [-8.0, 0.0, 8.0] {
+		cylm(self, Vector3(lx, PLATFORM_Y + 3.55, -3.1), 0.02, 0.02, 0.45, MATS["steel_dark"]);
+		// GD: boxm(self, Vector3(lx, PLATFORM_Y + 3.22, -3.1),
+		Vector3(0.26, 0.36, 0.26), MATS["lampshade"]);
+	}
+	// exit ramp down at the west end toward the shop path
+	_stairs(self, Vector3(19.9, 0, -3.4), Vector3(12.7, PLATFORM_Y, -3.4), 1.3);
+	_sign_board(self, Vector3(11.9, PLATFORM_Y + 1.95, -4.42), 1.8, 0.62, 0.0, true);
+	_sign_text(self, Vector3(11.9, PLATFORM_Y + 1.95, -4.32), "出口 →", "EXIT →", 0.40, 0.0, Variant::nil(), "", 1.55, 0.48);
+	}
+	#[func]
+	pub fn _platform_slab(&mut self, parent: Gd<Node>, center: Vector3, size: Vector3) -> () {
+	// elevated slab on pillars: people can walk underneath (2.9m clear)
+	// GD: boxm(parent, Vector3(center.x, PLATFORM_Y - 0.16, center.z),
+	Vector3(size.x, 0.32, size.z), MATS["stone"]);
+	let mut nx = int(size.x / 4.0);
+	for i in nx + 1 {
+		let mut px = center.x - size.x * 0.5 + 0.5 + float(i) * (size.x - 1.0) / float(maxi(nx, 1));
+		for pz in [center.z - size.z * 0.5 + 0.45, center.z + size.z * 0.5 - 0.45] {
+			// GD: boxm(parent, Vector3(px, (PLATFORM_Y - 0.32) * 0.5, pz),
+			Vector3(0.42, PLATFORM_Y - 0.32, 0.42), MATS["stone_dark"]);
+			boxm(parent, Vector3(px, 0.09, pz), Vector3(0.8, 0.18, 0.8), MATS["concrete"]);
+		}
+	}
+	}
+	#[func]
+	pub fn _build_station(&mut self) -> () {
+	// platform body + paved top + safety lines
+	_platform_slab(self, Vector3(0, 0, 5.08), Vector3(24, 0, 8.25));
+	boxm(self, Vector3(0, PLATFORM_Y + 0.015, 5.08), Vector3(24, 0.03, 8.25), MATS["sandstone"]);
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.15), Vector3(24, 0.012, 0.16), MATS["white_line"]);
+	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.50), Vector3(24, 0.012, 0.42), MATS["yellow_line"]);
+	// access ramp + steps at both ends
+	for sx in [-1.0, 1.0] {
+		_stairs(self, Vector3(sx * 19.3, 0, 7.6), Vector3(sx * 12.0, PLATFORM_Y, 7.6), 1.3);
+	}
+	// roof: sloped metal panels, fascia, beams, columns
+	let mut roof = boxm(self, Vector3(0, PLATFORM_Y + 4.42, 5.1), Vector3(25.6, 0.18, 9.2), MATS["thatch"]);
+	roof.rotation.x = 0.045;
+	_station_roof_underside(self, Vector3.ZERO);
+	boxm(self, Vector3(0, PLATFORM_Y + 4.08, 0.78), Vector3(25.6, 0.62, 0.14), MATS["wood_dark"]);
+	for px in [-12.35, -6.0, 0.0, 6.0, 12.35] {
+		// slim columns at the platform edge: the old x=-11 column stood
+		// right where the queue stairs arrive (the "big pillar" blocking
+		// the entrance side of the platform)
+		boxm(self, Vector3(px, PLATFORM_Y + 2.05, 8.85), Vector3(0.17, 4.1, 0.17), MATS["support"]);
+		boxm(self, Vector3(px, PLATFORM_Y + 0.06, 8.85), Vector3(0.42, 0.12, 0.42), MATS["steel_dark"]);
+		let mut beam_i = boxm(self, Vector3(px, PLATFORM_Y + 4.12, 5.0), Vector3(0.18, 0.30, 7.6), MATS["support_dark"]);
+		beam_i.rotation.x = 0.045;
+	}
+	// station sign: grand carved stone slab on the roof fascia
+	_sign_board(self, Vector3(0, PLATFORM_Y + 4.62, 9.55), 10.2, 1.42);
+	_register_name_sign(0, self, Vector3(0, PLATFORM_Y + 4.62, 9.66), 1.00, 0.0);
+	_sign_glow(Vector3(0, PLATFORM_Y + 4.4, 12.2), 0.65, 9.0);
+	for px in [-3.6, 3.6] {
+		cylm(self, Vector3(px, PLATFORM_Y + 4.30, 9.55), 0.06, 0.06, 0.5, MATS["steel_dark"]);
+	}
+	// benches (wood slats, steel legs)
+	for bx in [-8.5, 8.5] {
+		for slat in 3 {
+			boxm(self, Vector3(bx, PLATFORM_Y + 0.46, 8.02 + slat * 0.19), Vector3(2.6, 0.05, 0.15), MATS["wood_bench"]);
+		}
+		for slat in 2 {
+			let mut back = boxm(self, Vector3(bx, PLATFORM_Y + 0.78 + slat * 0.24, 8.52 + slat * 0.05),;
+			Vector3(2.6, 0.16, 0.05), MATS["wood_bench"]);
+			back.rotation.x = -0.18;
+		}
+		for lx in [-1.1, 1.1] {
+			boxm(self, Vector3(bx + lx, PLATFORM_Y + 0.23, 8.2), Vector3(0.08, 0.46, 0.55), MATS["steel_dark"]);
+		}
+	}
+	// hanging lamps under the roof: aged-brass shades (Metal 048 A
+	// PBR) over frosted-glass bulbs that light at dawn/evening
+	for lx in [-8.0, -2.7, 2.7, 8.0] {
+		cylm(self, Vector3(lx, PLATFORM_Y + 4.05, 5.2), 0.02, 0.02, 0.5, MATS["steel_dark"]);
+		cylm(self, Vector3(lx, PLATFORM_Y + 3.78, 5.2), 0.07, 0.24, 0.18, MATS["lamp_brass"], Vector3.ZERO, 16);
+		spherem(self, Vector3(lx, PLATFORM_Y + 3.66, 5.2), 0.085, MATS["lamp_bulb"]);
+	}
+	// gate lanes: ONE short single-file lane right in front of each
+	// running car's air gate, rails running from the gate (z=1.05)
+	// back to z=3.65 only -- no long lanes across the platform, and
+	// no lane at all where there is no car (outer lanes appear with
+	// the extra-car upgrade, together with their gates).
+	for ci in CAR_OFFSETS.size() {
+		let mut cx = CAR_OFFSETS[ci];
+		let mut lane = Node3D.new();
+		add_child(lane);
+		for lx in [cx - 0.58, cx + 0.58] {
+			beam(lane, Vector3(lx, PLATFORM_Y + 0.88, 1.30), Vector3(lx, PLATFORM_Y + 0.88, 3.65), 0.04, MATS["wood_rail"]);
+			beam(lane, Vector3(lx, PLATFORM_Y + 0.48, 1.30), Vector3(lx, PLATFORM_Y + 0.48, 3.65), 0.028, MATS["bamboo"]);
+			for qz in [1.35, 2.50, 3.60] {
+				cylm(lane, Vector3(lx, PLATFORM_Y + 0.45, qz), 0.05, 0.06, 0.9, MATS["bark_post_snow"]);
+				cylm(lane, Vector3(lx, PLATFORM_Y + 0.03, qz), 0.16, 0.18, 0.06, MATS["stone_dark"]);
+			}
+		}
+		lane.visible = up_extra_car or (ci >= 1 and ci <= 4);
+		gate_lane_roots.append([lane, ci]);
+		_merge_subtree(lane);
+	}
+	// expedition stores corner: crates, barrels, rope
+	// crates tucked into the far west corner, clear of the ramp walkway
+	_crate(Vector3(-12.6, PLATFORM_Y, 3.1), 0.78, 0.2);
+	_crate(Vector3(-12.6, PLATFORM_Y + 0.78, 3.1), 0.60, -0.3);
+	_barrel(Vector3(-12.6, PLATFORM_Y, 4.6));
+	_barrel(Vector3(10.4, PLATFORM_Y, 7.9));
+	boxm(self, Vector3(11.3, PLATFORM_Y + 1.55, 8.45), Vector3(1.5, 1.9, 0.10), MATS["steel_dark"]);
+	// parchment trail map (Paper 001 fibre + shader cartography);
+	// falls back to the plain white board if the maps are missing
+	let mut map_mat = _map_panel_mat();
+	// GD: boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.38), Vector3(1.3, 1.55, 0.04),
+	// GD: map_mat if map_mat else MATS["white_paint"])
+	_sign_board(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.40), 1.55, 0.58, std::f64::consts::PI, true);
+	_sign_text(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.30), "探検案内", "EXPEDITION GUIDE", 0.33, std::f64::consts::PI, Variant::nil(), "", 1.3, 0.44);
+	if map_mat {
+		// pin captions on the map face (screen-right is -X here)
+		let mut ink_mat = _pmat(Color(0.23, 0.16, 0.10), 0.8);
+		// GD: _sign_text(self, Vector3(11.40, PLATFORM_Y + 1.10, 8.345),
+		// GD: "現在地", "YOU ARE HERE", 0.075, PI, ink_mat, "", 0.34, 0.10)
+		// GD: _sign_text(self, Vector3(11.44, PLATFORM_Y + 1.87, 8.345),
+		// GD: "展望台", "LOOKOUT", 0.075, PI, ink_mat, "", 0.30, 0.10)
+		// GD: _sign_text(self, Vector3(11.08, PLATFORM_Y + 1.50, 8.345),
+		// GD: "滝", "FALLS", 0.075, PI, ink_mat, "", 0.20, 0.10)
+		// GD: _sign_text(self, Vector3(10.94, PLATFORM_Y + 1.93, 8.345),
+		// GD: "遺跡", "RUINS", 0.075, PI, ink_mat, "", 0.26, 0.10)
+	}
+	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.52), Vector3(1.3, 1.55, 0.04), MATS["cream"]);
+	boxm(self, Vector3(11.3, PLATFORM_Y + 1.95, 8.55), Vector3(1.1, 0.5, 0.03), MATS["wood_dark"]);
+	boxm(self, Vector3(11.3, PLATFORM_Y + 1.25, 8.55), Vector3(1.1, 0.65, 0.03), _pmat(Color(0.72, 0.58, 0.36), 0.85));
+	_build_air_gates(1.0);
+	_build_alight_platform();
+	_build_panel();
+	}
+	#[func]
+	pub fn _panel_label(&mut self, parent: Gd<Node>, pos: Vector3, text: GString, size: i64, c: Color, slope: f64, en: Variant, max_w: Variant) -> Variant {
+	let mut l = label3d(parent, pos, en if lang == "en" and en != "" else text, size, c, 0.0, max_w);
+	if en != "" {
+		panel_sign_labels.append({"label": l, "ja": text, "en": en, "max_w": max_w});
+	}
+	if sign_font {
+		l.font = sign_font  # themed serif, still flat for readability;
+	}
+	l.rotation.x = -(std::f64::consts::PI / 2.0 - slope);
+	return l;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _build_panel(&mut self) -> () {
+	// Dispatch panel near the front car: cabinet + sloped console with
+	// gate open / gate close / signal / dispatch buttons, indicator lamps
+	// and a status display. The signal step is separate from dispatch.
+	let mut root = Node3D.new();
+	root.position = PANEL_POS;
+	add_child(root);
+	let mut slope = 0.42;
+	let mut basis = Basis(Vector3.RIGHT, slope);
+	let mut normal = basis * Vector3.UP;
+	// cabinet: warm-brown painted metal (PaintedMetal 011 gentle wear:
+	// orange-peel grain, sparse primer chips, dirt in recesses);
+	// console top: dark wood grain so buttons/labels sit on timber
+	let mut cab = _paint_gentle_mat(Color(0.46, 0.35, 0.23), 0.42, 0.37);
+	let mut cab_dark = _paint_gentle_mat(Color(0.33, 0.25, 0.17), 0.48, 0.61);
+	// plinth + cabinet body + front door / vents / sign plate
+	boxm(root, Vector3(0, 0.06, 0), Vector3(1.86, 0.12, 0.88), MATS["black"]);
+	boxm(root, Vector3(0, 0.60, 0), Vector3(1.68, 0.96, 0.72), cab);
+	boxm(root, Vector3(0, 0.58, 0.365), Vector3(1.34, 0.78, 0.03), cab_dark);
+	boxm(root, Vector3(0.56, 0.58, 0.40), Vector3(0.05, 0.30, 0.05), MATS["steel"]);
+	for i in 4 {
+		boxm(root, Vector3(-0.42, 0.30 + i * 0.09, 0.385), Vector3(0.55, 0.035, 0.02), MATS["black"]);
+	}
+	boxm(root, Vector3(0, 0.94, 0.385), Vector3(0.98, 0.30, 0.035), MATS["brass_plate"]);
+	for bx2 in [-0.42, 0.42] {
+		// GD: cylm(root, Vector3(bx2, 0.94, 0.41), 0.022, 0.022, 0.03, MATS["bronze_dark"],
+		Vector3(std::f64::consts::PI / 2, 0, 0), 10);
+	}
+	_sign_text(root, Vector3(0, 0.94, 0.41), "操作盤", "CONTROL PANEL", 0.19, 0.0, MATS["bronze_dark"], "", 0.86, 0.24);
+	// cable conduit down to the platform
+	cylm(root, Vector3(-0.68, 0.30, -0.30), 0.045, 0.045, 0.62, MATS["steel_dark"]);
+	// sloped console top
+	let mut console_c = Vector3(0, 1.14, 0.02);
+	let mut console = boxm(root, console_c, Vector3(1.80, 0.10, 1.00), MATS["wood_dark"]);
+	console.rotation.x = slope;
+	let mut trim = boxm(root, console_c + basis * Vector3(0, 0.055, 0.46), Vector3(1.80, 0.03, 0.07), MATS["yellow"]);
+	trim.rotation.x = slope;
+	// status display (upper part of the slope)
+	let mut disp_c = console_c + basis * Vector3(0, 0.062, -0.26);
+	let mut disp = boxm(root, disp_c, Vector3(1.02, 0.035, 0.30),;
+	_plastic_glass_mat(1.0, Color(0.018, 0.042, 0.038), 0.11));
+	disp.rotation.x = slope;
+	panel_display = _panel_label(root, disp_c + normal * 0.03, "乗車案内", 20, Color(0.55, 0.95, 0.62), slope, "", 0.92);
+	// indicator lamps: gate / bar-check / ready
+	let mut lamp_defs = [["gate", -0.62, Color(0.85, 0.30, 0.20), "ゲート", "Gate"],;
+	// GD: ["signal", -0.62, Color(0.95, 0.55, 0.15), "合図", "Signal"],
+	// GD: ["check", 0.62, Color(0.95, 0.70, 0.20), "確認", "Check"],
+	// GD: ["ready", 0.62, Color(0.30, 0.90, 0.40), "発車可", "Ready"]]
+	// gate/signal lamps left of the display, check/ready right (stacked)
+	let mut lamp_pos = {"gate": Vector3(-0.74, 0.07, -0.40), "signal": Vector3(-0.74, 0.07, -0.18),;
+	// GD: "check": Vector3(0.74, 0.07, -0.40), "ready": Vector3(0.74, 0.07, -0.18)}
+	for d in lamp_defs {
+		let mut lp = console_c + basis * lamp_pos[d[0]];
+		let mut lm = _plastic_glass_mat(0.0, d[2], 0.53 + lp.x * 0.7, 0.15);
+		cylm(root, lp, 0.055, 0.065, 0.035, MATS["black"], Vector3(slope, 0, 0), 16);
+		spherem(root, lp + normal * 0.028, 0.042, lm, Vector3(1, 0.72, 1));
+		panel_lamps[d[0]] = lm;
+		_mark_live(lm);
+		_panel_label(root, lp + basis * Vector3(0, 0.012, 0.08), d[3], 13, Color(0.96, 0.97, 0.94), slope, d[4], 0.34);
+	}
+	// buttons: gate open / gate close / signal / dispatch (big)
+	let mut btn_defs = [["gate_open", -0.66, 0.095, Color(0.90, 0.58, 0.14), "ゲート開", "Open"],;
+	// GD: ["gate_close", -0.22, 0.095, Color(0.78, 0.30, 0.22), "ゲート閉", "Close"],
+	// GD: ["signal", 0.22, 0.11, Color(0.92, 0.72, 0.16), "合図", "Signal"],
+	// GD: ["dispatch", 0.66, 0.13, Color(0.22, 0.68, 0.34), "発車", "Go"]]
+	for d in btn_defs {
+		let mut bp = console_c + basis * Vector3(d[1], 0.05, 0.17);
+		cylm(root, bp, d[2] + 0.035, d[2] + 0.045, 0.04, MATS["black"], Vector3(slope, 0, 0), 22);
+		let mut bm = _plastic_glass_mat(0.0, d[3], 0.19 + bp.x * 0.9, 0.15);
+		let mut btn = cylm(root, bp + normal * 0.045, d[2], d[2] * 1.06, 0.075, bm, Vector3(slope, 0, 0), 22);
+		_panel_label(root, bp + basis * Vector3(0, 0.02, -0.16), d[4], 16, Color(0.95, 0.95, 0.92), slope, d[5], 0.40);
+		_mark_live(bm);
+		panel_buttons[d[0]] = {"pos": PANEL_POS + bp + normal * 0.08, "base": btn.position,;
+		// GD: "normal": normal, "mat": bm, "node": btn, "press": 0.0, "color": d[3]}
+	}
+	}
+	#[func]
+	pub fn _panel_button_enabled(&mut self, kind: GString) -> Variant {
+	if true { // GD: match kind:
+		if true { // GD: "gate_open":
+			if state == State.WAIT_ALIGHT_OPEN {
+				return true;
+			}
+			return phase == Phase.OPEN and state == State.WAIT_GATE and not staged_seats[0].is_empty();
+		}
+		// GD: "gate_close": return state == State.WAIT_CLOSE or state == State.WAIT_ALIGHT_CLOSE
+		// GD: "signal": return state == State.READY and not signal_done
+		if true { // GD: "dispatch":
+			if state == State.READY {
+				return signal_done;
+			}
+			return phase == Phase.PREOPEN and not test_done and state == State.WAIT_GATE;
+		}
+	}
+	return false;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _update_panel_visuals(&mut self, delta: f64) -> () {
+	for kind in panel_buttons {
+		let mut b = panel_buttons[kind];
+		let mut en = _panel_button_enabled(kind);
+		if b.get("en_shown", Variant::nil()) != en {
+			b["en_shown"] = en;
+			// GD: _panel_mat_set(b["mat"],
+			// GD: b["color"] if en else b["color"].darkened(0.45),
+			// GD: 1.25 if en else 0.10)
+		}
+		if b["press"] > 0.0 {
+			b["press"] = maxf(0.0, b["press"] - delta * 5.0);
+			b["node"].position = b["base"] - b["normal"] * 0.028 * sin(b["press"] * std::f64::consts::PI);
+		}
+	}
+	let mut all_checked = _bars_done(bars) >= _capacity();
+	// GD: _panel_mat_set(panel_lamps["gate"], Color(0.85, 0.30, 0.20),
+	// GD: 1.2 if (gate_target > 0.5 or gate_target_alight > 0.5) else 0.12)
+	// GD: _panel_mat_set(panel_lamps["check"], Color(0.95, 0.70, 0.20),
+	// GD: 1.2 if all_checked else 0.12)
+	let mut blink = int(Time.get_ticks_msec() / 450) % 2 == 0;
+	// GD: _panel_mat_set(panel_lamps["signal"], Color(0.95, 0.55, 0.15),
+	// GD: 1.3 if (state == State.READY and (signal_done or blink)) else 0.12)
+	let mut ready_on = state == State.READY and signal_done and blink;
+	// GD: _panel_mat_set(panel_lamps["ready"], Color(0.30, 0.90, 0.40),
+	// GD: 1.4 if ready_on else 0.12)
+	let mut done = _bars_done(bars);
+	let mut txt = "";
+	if phase == Phase.PREOPEN and state == State.WAIT_GATE {
+		txt = "開園前";
+	}
+	} else if phase == Phase.SUMMARY or phase == Phase.MANAGEMENT {
+		txt = "閉園";
+	}
+	if true { // GD: match state:
+		// GD: State.WAIT_GATE: txt = _t("乗車案内", "Boarding guide")
+		// GD: State.BOARDING: txt = _t("乗車中", "Boarding")
+		// GD: State.WAIT_CLOSE: txt = _t("ゲート閉", "Close gate")
+		// GD: State.BAR_CHECK: txt = _t("安全バー確認 %d/%d" % [done, _capacity()],
+		// GD: "Bar check %d/%d" % [done, _capacity()])
+		// GD: State.READY: txt = _t("発車可能", "Ready") if signal_done else _t("合図待ち", "Signal?")
+		// GD: State.RUNNING: txt = _t("巻き上げ中", "Winding") if pedal_active else (_t("モーター巻き上げ", "Motor lift") if up_motor and in_lift else _t("走行中", "Running"))
+		// GD: State.WAIT_ALIGHT_OPEN: txt = _t("降車案内", "Alighting")
+		// GD: State.ALIGHTING: txt = _t("降車中", "Alighting")
+		// GD: State.WAIT_ALIGHT_CLOSE: txt = _t("ゲート閉", "Close gate")
+	}
+	if phase == Phase.PREOPEN and state == State.WAIT_GATE {
+		txt = _t("開園前", "Before open");
+	}
+	} else if phase == Phase.SUMMARY or phase == Phase.MANAGEMENT {
+		txt = _t("閉園", "Closed");
+	}
+	if panel_display and panel_display.text != txt {
+		panel_display.text = txt;
+		_fit_label3d(panel_display, 0.92);
+	}
+	}
+	#[func]
+	pub fn _wheel(&mut self, parent: Gd<Node>, center: Vector3, radius: f64, tire_m: Variant, spoke_m: Variant) -> () {
+	// spoked wheel in the XY plane (axle along z), for the bicycle / drum / pulleys
+	let mut mi = MeshInstance3D.new();
+	let mut tm = TorusMesh.new();
+	tm.inner_radius = radius - 0.055;
+	tm.outer_radius = radius;
+	tm.rings = 28;
+	tm.ring_segments = 10;
+	tm.material = tire_m;
+	mi.mesh = tm;
+	mi.position = center;
+	mi.rotation.x = std::f64::consts::PI / 2.0;
+	parent.add_child(mi);
+	for i in 6 {
+		let mut a = float(i) * std::f64::consts::PI / 3.0;
+		let mut rim = center + Vector3(cos(a), sin(a), 0) * (radius - 0.05);
+		beam(parent, center, rim, 0.014, spoke_m, 6);
+	}
+	cylm(parent, center, 0.045, 0.045, 0.10, MATS["steel_dark"], Vector3(std::f64::consts::PI / 2, 0, 0), 12);
+	}
+	#[func]
+	pub fn _chain_run(&mut self, parent: Gd<Node>, p1: Vector3, p2: Vector3) -> () {
+	// a run of small dark links between two points (drive chain / haul cable)
+	let mut dist = p1.distance_to(p2);
+	let mut n = maxi(2, int(dist / 0.15));
+	let mut dir = (p2 - p1).normalized();
+	for i in n + 1 {
+		let mut p = p1.lerp(p2, float(i) / float(n));
+		let mut link = boxm(parent, p, Vector3(0.04, 0.028, 0.085), MATS["steel_dark"]);
+		let mut up_hint = Vector3.UP if absf(dir.y) < 0.9 else Vector3.RIGHT;
+		link.look_at_from_position(p, p + dir, up_hint);
+		link.rotate_object_local(Vector3(0, 0, 1), float(i % 2) * std::f64::consts::PI / 2.0);
+	}
+	}
+	#[func]
+	pub fn _build_bicycle(&mut self) -> () {
+	// Hand-built wooden winch bicycle beside the control panel: pedalling it
+	// turns a chainring -> belt -> winch drum -> haul cable to the lift base.
+	let mut root = Node3D.new();
+	root.position = BIKE_POS;
+	add_child(root);
+	let mut wood = MATS["wood_dark"];
+	let mut wood2 = MATS["support"];
+	let mut iron = MATS["steel_dark"];
+	// ground skids + cross planks (fixed winch frame, not a rideable bike)
+	for sz in [-0.32, 0.32] {
+		boxm(root, Vector3(0, 0.05, sz), Vector3(2.0, 0.10, 0.16), wood);
+	}
+	for px in [-0.85, 0.0, 0.85] {
+		boxm(root, Vector3(px, 0.115, 0), Vector3(0.22, 0.05, 0.86), wood2);
+	}
+	// wheels (rear / front), fixed in stands
+	_wheel(root, Vector3(-0.55, 0.38, 0), 0.38, MATS["tire"], wood2);
+	_wheel(root, Vector3(0.62, 0.38, 0), 0.38, MATS["tire"], wood2);
+	for wx in [-0.55, 0.62] {
+		for sz in [-0.14, 0.14] {
+			beam(root, Vector3(wx, 0.38, sz * 0.4), Vector3(wx - 0.28, 0.10, sz), 0.03, wood);
+			beam(root, Vector3(wx, 0.38, sz * 0.4), Vector3(wx + 0.28, 0.10, sz), 0.03, wood);
+		}
+	}
+	// wooden frame: saddle (-0.08,1.02), head tube (0.40,0.95), crank (0.04,0.50)
+	let mut saddle = Vector3(-0.08, 0.98, 0);
+	let mut head = Vector3(0.40, 0.95, 0);
+	let mut crank = Vector3(0.04, 0.50, 0);
+	beam(root, Vector3(-0.55, 0.38, 0), saddle, 0.035, wood);
+	beam(root, saddle, head, 0.038, wood);
+	beam(root, head, Vector3(0.62, 0.38, 0), 0.033, wood);
+	beam(root, crank, saddle, 0.035, wood);
+	beam(root, crank, head, 0.038, wood);
+	beam(root, crank, Vector3(-0.55, 0.38, 0), 0.028, iron);
+	for sz in [-0.09, 0.09] {
+		beam(root, Vector3(-0.55, 0.38, sz), Vector3(-0.10, 0.94, sz * 0.5), 0.02, iron);
+	}
+	// iron bands + bolts where the frame meets
+	for jp in [saddle, head, crank] {
+		spherem(root, jp, 0.055, iron);
+	}
+	// saddle (leather) on its post
+	cylm(root, Vector3(-0.08, 0.99, 0), 0.028, 0.028, 0.12, iron);
+	boxm(root, Vector3(-0.08, 1.045, 0), Vector3(0.32, 0.06, 0.25), MATS["leather_bike_saddle"]);
+	boxm(root, Vector3(0.06, 1.03, 0), Vector3(0.16, 0.045, 0.11), MATS["leather_bike_saddle"]);
+	// swept-back handlebar with leather grips at (0.26, 1.18, +-0.24)
+	beam(root, head, Vector3(0.26, 1.18, 0), 0.028, iron);
+	cylm(root, Vector3(0.26, 1.18, 0), 0.024, 0.024, 0.56, iron, Vector3(std::f64::consts::PI / 2, 0, 0), 10);
+	for sz in [-0.24, 0.24] {
+		cylm(root, Vector3(0.26, 1.18, sz), 0.037, 0.037, 0.13, MATS["leather_bike_grip"], Vector3(std::f64::consts::PI / 2, 0, 0), 10);
+		spherem(root, Vector3(0.26, 1.18, sz * 1.22), 0.04, MATS["gold"]);
+	}
+	// crank + chainring + pedals (rotates with pedal_angle)
+	crank_node = Node3D.new();
+	crank_node.position = crank;
+	root.add_child(crank_node);
+	let mut ring = MeshInstance3D.new();
+	let mut rtm = TorusMesh.new();
+	rtm.inner_radius = 0.145;
+	rtm.outer_radius = 0.19;
+	rtm.rings = 24;
+	rtm.ring_segments = 8;
+	rtm.material = MATS["bronze_dark"];
+	ring.mesh = rtm;
+	ring.rotation.x = std::f64::consts::PI / 2.0;
+	crank_node.add_child(ring);
+	for i in 5 {
+		let mut a = float(i) * std::f64::consts::TAU / 5.0;
+		beam(crank_node, Vector3.ZERO, Vector3(cos(a), sin(a), 0) * 0.15, 0.016, MATS["bronze_dark"], 6);
+	}
+	cylm(crank_node, Vector3.ZERO, 0.04, 0.04, 0.30, iron, Vector3(std::f64::consts::PI / 2, 0, 0), 10);
+	pedal_nodes.clear();
+	for side in [-1.0, 1.0] {
+		// side -1: right pedal starts up; side +1: left pedal starts down
+		let mut arm_end = Vector3(0, -side * 0.17, side * 0.16);
+		beam(crank_node, Vector3(0, 0, side * 0.16), arm_end, 0.024, iron);
+		let mut pedal = Node3D.new();
+		pedal.position = arm_end;
+		crank_node.add_child(pedal);
+		cylm(pedal, Vector3(0, 0, -side * 0.05), 0.018, 0.018, 0.10, iron, Vector3(std::f64::consts::PI / 2, 0, 0), 8);
+		let mut pedal_mat = MATS["wood_pedal_r"] \;
+		// GD: if side < 0.0 else MATS["wood_pedal_l"]
+		let mut strap_mat = MATS["leather_bike_strap_r"] \;
+		// GD: if side < 0.0 else MATS["leather_bike_strap_l"]
+		boxm(pedal, Vector3(0, 0.01, 0), Vector3(0.20, 0.035, 0.12), pedal_mat);
+		boxm(pedal, Vector3(0, 0.035, 0), Vector3(0.20, 0.02, 0.05), strap_mat);
+		pedal_nodes.append(pedal);
+	}
+	// winch drum on the track side, belt-driven from the chainring
+	let mut drum_c = Vector3(0.05, 0.58, -0.68);
+	for sz in [-0.92, -0.44] {
+		beam(root, Vector3(-0.30, 0.10, sz), drum_c + Vector3(0, 0, sz + 0.68), 0.04, wood);
+		beam(root, Vector3(0.40, 0.10, sz), drum_c + Vector3(0, 0, sz + 0.68), 0.04, wood);
+	}
+	drum_node = Node3D.new();
+	drum_node.position = drum_c;
+	root.add_child(drum_node);
+	// GD: cylm(drum_node, Vector3.ZERO, 0.27, 0.27, 0.36,
+	// GD: MATS["wood_drum"], Vector3(PI / 2, 0, 0), 18)
+	for fz in [-0.20, 0.20] {
+		// GD: cylm(drum_node, Vector3(0, 0, fz), 0.34, 0.34, 0.045,
+		// GD: MATS["iron_flange_a"] if fz < 0.0
+		// GD: else MATS["iron_flange_b"],
+		Vector3(std::f64::consts::PI / 2, 0, 0), 22);
+	}
+	for i in 4 {
+		let mut wrap = MeshInstance3D.new();
+		let mut wtm = TorusMesh.new();
+		wtm.inner_radius = 0.272;
+		wtm.outer_radius = 0.30;
+		wtm.rings = 24;
+		wtm.ring_segments = 8;
+		wtm.material = MATS["rope_drum"];
+		wrap.mesh = wtm;
+		wrap.position = Vector3(0, 0, -0.12 + float(i) * 0.08);
+		wrap.rotation.x = std::f64::consts::PI / 2.0;
+		drum_node.add_child(wrap);
+	}
+	// belt runs: chainring -> drum, both pulleys in the same plane (z=-0.50)
+	// a second ring on the crank axle extension carries the belt
+	let mut belt_ring = MeshInstance3D.new();
+	let mut brtm = TorusMesh.new();
+	brtm.inner_radius = 0.145;
+	brtm.outer_radius = 0.19;
+	brtm.rings = 24;
+	brtm.ring_segments = 8;
+	brtm.material = MATS["bronze_dark"];
+	belt_ring.mesh = brtm;
+	belt_ring.position = Vector3(0, 0, -0.50);
+	belt_ring.rotation.x = std::f64::consts::PI / 2.0;
+	crank_node.add_child(belt_ring);
+	cylm(crank_node, Vector3(0, 0, -0.32), 0.032, 0.032, 0.42, iron, Vector3(std::f64::consts::PI / 2, 0, 0), 10);
+	_chain_run(root, crank + Vector3(0, 0.185, -0.50), drum_c + Vector3(0, 0.30, 0.18));
+	_chain_run(root, crank + Vector3(0, -0.185, -0.50), drum_c + Vector3(0, -0.30, 0.18));
+	// haul cable: drum -> pulley post at the platform corner -> lift-base housing
+	let mut drum_top = BIKE_POS + drum_c + Vector3(0, 0.30, 0);
+	let mut pulley_top = Vector3(11.85, PLATFORM_Y + 1.10, 1.95);
+	let mut housing_top = Vector3(18.2, 1.30, -1.8);
+	_chain_run(self, drum_top, pulley_top);
+	_chain_run(self, pulley_top, housing_top);
+	cylm(self, Vector3(11.85, PLATFORM_Y + 0.55, 1.95), 0.06, 0.08, 1.1, wood);
+	beam(self, Vector3(11.85, PLATFORM_Y + 0.95, 1.95), Vector3(11.35, PLATFORM_Y + 0.05, 2.45), 0.035, wood);
+	_wheel(self, pulley_top, 0.17, MATS["iron_pulley"], MATS["bronze_dark"]);
+	// lift-base sprocket housing beside the track
+	boxm(self, Vector3(18.2, 0.55, -1.8), Vector3(1.15, 1.1, 1.15), MATS["stone"]);
+	boxm(self, Vector3(18.2, 1.16, -1.8), Vector3(1.3, 0.12, 1.3), wood);
+	_wheel(self, housing_top + Vector3(0, 0.05, 0), 0.24, MATS["iron_sprocket"], MATS["bronze_dark"]);
+	_lantern_post(Vector3(9.78, PLATFORM_Y, 4.05), 2.3);
+	_merge_subtree(crank_node, pedal_nodes);
+	_merge_subtree(drum_node);
+	for pedal in pedal_nodes {
+		_merge_subtree(pedal);
+	}
+	// player avatar (staff uniform + cap), shown only while pedalling
+	avatar = _make_person(Color(0.22, 0.64, 0.60), Color(0.46, 0.36, 0.26),;
+	Color(0.94, 0.74, 0.58), Color(0.14, 0.11, 0.09), 2, 1.0);
+	add_child(avatar["node"]);
+	_attach_seasonal_outfit(avatar, 0, true);
+	avatar["node"].visible = false;
+	_pose_avatar();
+	}
+	#[func]
+	pub fn _ik2(&mut self, l1: f64, l2: f64, ty: f64, tz: f64, bend_forward: bool) -> Variant {
+	// two-bone IK in the sagittal plane for a limb hanging -y, facing +z.
+	// target (ty, tz) relative to the joint; returns [joint_rot_x, next_rot_x].
+	let mut d = clampf(sqrt(ty * ty + tz * tz), 0.08, l1 + l2 - 0.012);
+	let mut phi = atan2(tz, -ty);
+	let mut alpha = acos(clampf((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d), -1.0, 1.0));
+	let mut beta = acos(clampf((l1 * l1 + l2 * l2 - d * d) / (2.0 * l1 * l2), -1.0, 1.0));
+	if bend_forward {
+		// knee points forward (+z): thigh rotated past the target line
+		return [-(phi + alpha), std::f64::consts::PI - beta];
+	}
+	// elbow points back/down: upper arm short of the target line
+	return [-(phi - alpha), -(std::f64::consts::PI - beta)];
+		Variant::nil()
+	}
+	#[func]
+	pub fn _pose_avatar(&mut self) -> () {
+	if avatar.is_empty() {
+		return;
+	}
+	let mut node = avatar["node"];
+	let mut j = avatar["joints"];
+	let mut bob = sin(pedal_angle * 2.0) * 0.012;
+	node.position = BIKE_POS + Vector3(-0.08, 1.06 - 0.90 + bob, 0);
+	node.rotation = Vector3(0, std::f64::consts::PI / 2.0, 0)  # face +x, toward the lift;
+	avatar["stand"].rotation = Vector3(0.06, 0, sin(pedal_angle) * 0.035);
+	_play_person(avatar, "pedal" if avatar.get("quat", false) else "drive");
+	// legs follow the pedals: crank centre is 0.12 ahead / 0.56 below the hips
+	// GD: for leg in [["hip_r", "knee_r", "ankle_r", pedal_angle],
+	if true { // GD: ["hip_l", "knee_l", "ankle_l", pedal_angle + PI]]:
+	}
+	let mut a = leg[3];
+	let mut ty = -0.56 + 0.17 * cos(a);
+	let mut tz = 0.12 + 0.17 * sin(a);
+	let mut ik = _ik2(0.42, 0.40, ty, tz, true);
+	j[leg[0]].rotation.x = ik[0];
+	j[leg[1]].rotation.x = ik[1];
+	j[leg[2]].rotation.x = -(ik[0] + ik[1]) * 0.9;
+	// hands on the grips: 0.34 ahead / 0.12 above the hips, shoulder 0.52 above hips
+	let mut arm_ik = _ik2(0.30, 0.27, 0.12 - 0.52, 0.34, false);
+	j["sh_l"].rotation = Vector3(arm_ik[0], 0, -0.08);
+	j["sh_r"].rotation = Vector3(arm_ik[0], 0, 0.08);
+	j["el_l"].rotation.x = arm_ik[1];
+	j["el_r"].rotation.x = arm_ik[1];
+	// crank, level pedals and drum turn together
+	if crank_node {
+		crank_node.rotation.z = -pedal_angle;
+	}
+	for pedal in pedal_nodes {
+		pedal.rotation.z = pedal_angle;
+	}
+	if drum_node {
+		drum_node.rotation.z = -pedal_angle * 0.55;
+	}
+	}
+	#[func]
+	pub fn _update_pedal_camera(&mut self) -> () {
+	// fixed side angle: pedalling player in front, train climbing behind
+	camera.global_position = Vector3(7.4, PLATFORM_Y + 1.65, 5.6);
+	camera.look_at(Vector3(11.6, PLATFORM_Y + 0.80, -1.5));
+	}
+	#[func]
+	pub fn _pedal_mash(&mut self) -> () {
+	mash_timer = 0.0;
+	if pedal_click_timer <= 0.0 {
+		pedal_click_timer = 0.13;
+		_play_sfx("pedal", -9.0, randf_range(0.92, 1.08));
+	}
+	}
+	#[func]
+	pub fn _mount_bicycle(&mut self) -> () {
+	pedal_active = true;
+	mash_timer = 99.0;
+	pedal_grace = 1.2;
+	lift_stopped = false;
+	avatar["node"].visible = true;
+	_pose_avatar();
+	_play_sfx("bar_check", -8.0, 0.8);
+	// GD: _show_message(_t("坂だ！ Space連打でペダルを漕いで巻き上げろ！",
+	// GD: "The slope! Mash Space to pedal the train up!"))
+	}
+	#[func]
+	pub fn _dismount_bicycle(&mut self) -> () {
+	pedal_active = false;
+	avatar["node"].visible = false;
+	player_pos = PANEL_POS + Vector3(0, 0, 1.7);
+	yaw = 0.0;
+	pitch = -0.10;
+	_play_sfx("bar_all", -8.0);
+	_show_message(_t("登り切った！ 操作盤に戻りました", "Over the top! Back at the panel"));
+	}
+	#[func]
+	pub fn _build_stage2_props(&mut self) -> () {
+	// motor unit beside the winch bicycle (shown once motorisation is bought)
+	motor_node = Node3D.new();
+	motor_node.position = Vector3(11.05, PLATFORM_Y, 4.55);
+	add_child(motor_node);
+	boxm(motor_node, Vector3(0, 0.10, 0), Vector3(1.15, 0.20, 0.85), MATS["wood_dark"]);
+	boxm(motor_node, Vector3(0, 0.42, 0), Vector3(0.95, 0.48, 0.70), MATS["steel_dark"]);
+	// motor casing: teal machinery paint (PaintedMetal 011 gentle
+	// wear + oil streaks pooling low, batch 41); fins/base stay
+	// rusted steel, terminal box stays rubber
+	let mut motor_body = cylm(motor_node, Vector3(-0.08, 0.78, 0), 0.30, 0.30, 0.78,;
+	// GD: _paint_gentle_mat(Color(0.13, 0.38, 0.40), 0.42, 0.19,
+	// GD: false, 1.0, PLATFORM_Y + 0.40, 0.55),
+	Vector3(0, 0, std::f64::consts::PI / 2), 20);
+	for i in 5 {
+		let mut fin = cylm(motor_node, Vector3(-0.38 + i * 0.15, 0.78, 0), 0.345, 0.345, 0.045,;
+		// GD: MATS["steel_dark"], Vector3(0, 0, PI / 2), 20)
+		fin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
+	}
+	boxm(motor_node, Vector3(-0.08, 1.16, 0), Vector3(0.34, 0.16, 0.30), MATS["black"]);
+	_wheel(motor_node, Vector3(0.52, 0.78, 0), 0.30, MATS["steel_dark"], MATS["bronze_dark"]);
+	label3d(motor_node, Vector3(0, 1.52, 0.30), "モーター", 64, Color(0.98, 0.90, 0.62));
+	// GD: _chain_run(self, Vector3(11.55, PLATFORM_Y + 0.95, 4.55),
+	// GD: BIKE_POS + Vector3(0.05, 0.92, -0.68))
+	motor_node.visible = false;
+	_merge_subtree(motor_node);
+	// ride-photo camera on a tripod by the drop, with a flash unit
+	let mut cam_pos = Vector3(6.1, 0, -18.9);
+	for leg_a in [0.0, 2.1, 4.2] {
+		// GD: beam(self, cam_pos + Vector3(cos(leg_a) * 0.55, 0.02, sin(leg_a) * 0.55),
+		// GD: cam_pos + Vector3(0, 1.45, 0), 0.035, MATS["steel_dark"])
+	}
+	let mut cam_body = boxm(self, cam_pos + Vector3(0, 1.62, 0), Vector3(0.42, 0.34, 0.55), MATS["black"]);
+	cam_body.look_at_from_position(cam_pos + Vector3(0, 1.62, 0), Vector3(9.5, 2.6, -21.8), Vector3.UP);
+	let mut lens = cylm(self, cam_pos + Vector3(0.16, 1.62, -0.20), 0.11, 0.13, 0.22,;
+	// GD: MATS["steel"], Vector3(PI / 2.6, 0, -0.5), 16)
+	lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
+	let mut flash_box = boxm(self, cam_pos + Vector3(0, 1.95, 0), Vector3(0.34, 0.16, 0.10), MATS["white_paint"]);
+	flash_box.look_at_from_position(cam_pos + Vector3(0, 1.95, 0), Vector3(9.5, 2.6, -21.8), Vector3.UP);
+	photo_flash = OmniLight3D.new();
+	photo_flash.position = cam_pos + Vector3(0.4, 2.1, -0.5);
+	photo_flash.light_color = Color(1.0, 0.98, 0.92);
+	photo_flash.light_energy = 0.0;
+	photo_flash.omni_range = 16.0;
+	add_child(photo_flash);
+	_sign_board(self, cam_pos + Vector3(-0.85, 1.05, 0.55), 1.05, 0.52, 0.5, true);
+	_sign_text(self, cam_pos + Vector3(-0.80, 1.05, 0.62), "写真", "PHOTO", 0.34, 0.5, Variant::nil(), "", 0.85, 0.4);
+	// priority-pass lane sign + gold carpet at the queue entrance
+	// GD: boxm(self, Vector3(11.85, 0.035, 20.6), Vector3(1.05, 0.05, 3.6),
+	_flag_cloth_mat(Color(1.02, 0.60, 0.23), Color(0.72, 0.55, 0.22), 0.71));
+	cylm(self, Vector3(14.35, 1.05, 19.6), 0.055, 0.07, 2.1, MATS["bark_sign_post_snow"]);
+	// GD: _add_post_base(Vector3(14.35, 0, 19.6),
+	// GD: false)  # batch 78 sign-post foot
+	_sign_board(self, Vector3(14.35, 2.45, 19.6), 1.85, 0.68);
+	_sign_text(self, Vector3(14.35, 2.45, 19.70), "優先パス", "PRIORITY PASS", 0.44, 0.0, Variant::nil(), "", 1.6, 0.54);
+	_sign_chains(self, 3.05, Vector3(14.35, 2.80, 19.6), 0.70);
+	// merchandise display in front of the expedition shop: goods table,
+	// ride-photo board and a live price sign
+	let mut gt = Vector3(-14.15, 0, 17.9);
+	boxm(self, gt + Vector3(0, 0.78, 0), Vector3(0.85, 0.09, 2.5), MATS["wood_counter"]);
+	for lx in [-0.32, 0.32] {
+		for lz in [-1.1, 1.1] {
+			boxm(self, gt + Vector3(lx, 0.38, lz), Vector3(0.09, 0.76, 0.09), MATS["wood_dark"]);
+		}
+	}
+	let mut goods_cols = [Color(0.74, 0.36, 0.26), Color(0.30, 0.52, 0.62), Color(0.86, 0.68, 0.28),;
+	// GD: Color(0.44, 0.62, 0.36), Color(0.62, 0.40, 0.56), Color(0.88, 0.84, 0.76)]
+	for i in 12 {
+		let mut gx2 = gt.x - 0.22 + float(i % 2) * 0.44;
+		let mut gz2 = gt.z - 1.05 + float(i / 2) * 0.42;
+		if i % 3 == 0 {
+			spherem(self, Vector3(gx2, 1.02, gz2), 0.17, _goods_plastic_mat(goods_cols[i % 6]), Vector3(1, 0.9, 1));
+			spherem(self, Vector3(gx2, 1.22, gz2), 0.11, _goods_plastic_mat(goods_cols[(i + 2) % 6]));
+		}
+		} else if i % 3 == 1 {
+		boxm(self, Vector3(gx2, 1.00, gz2), Vector3(0.30, 0.36, 0.30), _goods_box_mat(goods_cols[i % 6]));
+	}
+	} else {
+		cylm(self, Vector3(gx2, 1.02, gz2), 0.12, 0.14, 0.40, _can_mat(goods_cols[i % 6]), Vector3.ZERO, 14);
+	}
+	let mut pb = Vector3(-14.15, 0, 13.55);
+	for lz in [-0.95, 0.95] {
+		boxm(self, pb + Vector3(0, 0.85, lz), Vector3(0.10, 1.7, 0.10), MATS["wood_dark"]);
+	}
+	boxm(self, pb + Vector3(0, 1.42, 0), Vector3(0.08, 1.35, 2.15), MATS["wood"]);
+	for r in 3 {
+		for c in 4 {
+			let mut card = boxm(self, pb + Vector3(0.07, 1.82 - r * 0.42, -0.78 + c * 0.52),;
+			Vector3(0.03, 0.34, 0.42), MATS["white_paint"]);
+			card.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
+			// GD: boxm(self, pb + Vector3(0.09, 1.86 - r * 0.42, -0.78 + c * 0.52),
+			Vector3(0.02, 0.20, 0.32), _goods_plastic_mat(goods_cols[(r * 4 + c) % 6]));
+		}
+	}
+	_sign_board(self, pb + Vector3(0.05, 2.42, 0), 1.7, 0.58, std::f64::consts::PI / 2, true);
+	_sign_text(self, pb + Vector3(0.16, 2.42, 0), "ライド写真", "RIDE PHOTO", 0.36, std::f64::consts::PI / 2, Variant::nil(), "", 1.45, 0.44);
+	shop_price_label = label3d(self, Vector3(-13.75, 2.25, 15.8), "", 56,;
+	Color(0.99, 0.93, 0.72), std::f64::consts::PI / 2, 3.4);
+	}
+	#[func]
+	pub fn _apply_upgrades_visual(&mut self) -> () {
+	if motor_node {
+		motor_node.visible = up_motor;
+	}
+	for ci in cars.size() {
+		let mut outer = ci == 0 or ci == 5;
+		cars[ci].visible = up_extra_car or not outer;
+		train2_cars[ci].visible = up_second_train and (up_extra_car or not outer);
+	}
+	for e in gate_config_roots {
+		// GD: (e[0] as Node3D).visible = bool(e[1]) == up_extra_car
+	}
+	for e in gate_lane_roots {
+		// GD: (e[0] as Node3D).visible = up_extra_car or (int(e[1]) >= 1 and int(e[1]) <= 4)
+	}
+	if shop_price_label {
+		shop_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]], "%s %d / Photo %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]]);
+		_fit_label3d(shop_price_label, 3.4);
+	}
+	if shop2_price_label and is_instance_valid(shop2_price_label) {
+		shop2_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]], "%s %d / Photo %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]]);
+		_fit_label3d(shop2_price_label, 3.4);
+	}
+	_update_train_transform();
+	}
+	#[func]
+	pub fn _upgrade_defs(&mut self) -> Variant {
+	return [;
+	// GD: {"id": "motor", "name": _t("モーター化", "Motorised lift"), "price": _pace_price(4000), "owned": up_motor,
+	// GD: "desc": _t("坂は自動で登る。自転車漕ぎが不要になる", "The lift climbs automatically; no more pedalling")},
+	// GD: {"id": "auto_dispatch", "name": _t("自動発車", "Auto dispatch"), "price": _pace_price(4500), "owned": up_auto_dispatch,
+	// GD: "desc": _t("安全バー確認後に自動で合図→発車する", "Signals and dispatches automatically after the bar check")},
+	// GD: {"id": "auto_bar", "name": _t("自動バー確認", "Auto bar check"), "price": _pace_price(6000), "owned": up_auto_bar,
+	// GD: "desc": _t("ゲートを閉めると全席を自動確認（完全自動化）", "Checks every bar when the gate closes (full automation)")},
+	// GD: {"id": "extra_car", "name": _t("車両増結", "Extra cars"), "price": _pace_price(4000), "owned": up_extra_car,
+	// GD: "desc": _t("8席→12席。1回で乗れる人数が増える", "8 to 12 seats per dispatch")},
+	// GD: {"id": "second_train", "name": _t("2編成化", "Second train"), "price": _pace_price(8000), "owned": up_second_train,
+	// GD: "desc": _t("2編成目が自動運行し、輸送力が大きく上がる", "A second train runs automatically, boosting capacity")},
+	// GD: {"id": "attract", "name": _t("集客アップ Lv%d", "Attraction Lv%d") % mini(3, up_attract_lv + 1),
+	// GD: "price": _pace_price([2000, 5000, 10000][mini(2, up_attract_lv)]), "owned": up_attract_lv >= 3,
+	// GD: "desc": _t("来客数 +10/+20/+35 パーセント（現在 Lv%d）", "Guests +10/+20/+35 percent (now Lv%d)") % up_attract_lv},
+	// GD: {"id": "speed", "name": _t("速度アップ Lv%d", "Speed up Lv%d") % mini(3, up_speed_lv + 1),
+	// GD: "price": _pace_price([3000, 6000, 12000][mini(2, up_speed_lv)]), "owned": up_speed_lv >= 3,
+	// GD: "desc": _t("走行速度 +10/+20/+35 パーセント、満足度も上がる（現在 Lv%d）", "Ride speed +10/+20/+35 percent, happier guests (now Lv%d)") % up_speed_lv},
+	// GD: {"id": "training", "name": _t("スタッフ研修 Lv%d", "Staff training Lv%d") % mini(3, up_training_lv + 1),
+	// GD: "price": _pace_price([2500, 5000, 10000][mini(2, up_training_lv)]), "owned": up_training_lv >= 3,
+	// GD: "desc": _t("全スタッフの対応力 +25/+50/+80 パーセント（現在 Lv%d）", "All staff effectiveness +25/+50/+80 percent (now Lv%d)") % up_training_lv},
+	// GD: {"id": "shop_up", "name": _t("物販効率アップ Lv%d", "Shop efficiency Lv%d") % mini(3, up_shop_lv + 1),
+	// GD: "price": _pace_price([1500, 3000, 6000][mini(2, up_shop_lv)]), "owned": up_shop_lv >= 3,
+	// GD: "desc": _t("物販収入 +15/+30/+50 パーセント（現在 Lv%d）", "Shop income +15/+30/+50 percent (now Lv%d)") % up_shop_lv},
+	// GD: ]
+		Variant::nil()
+	}
+	#[func]
+	pub fn _buy_upgrade(&mut self, id: GString) -> Variant {
+	for d in _upgrade_defs() {
+		if d["id"] != id {
+			continue;
+		}
+		if d["owned"] {
+			_play_sfx("denied", -12.0);
+			_show_message(_t("購入済みです", "Already purchased"));
+			return false;
+		}
+		if coins < int(d["price"]) {
+			_play_sfx("denied", -12.0);
+			// GD: _show_message(_t("コインが足りません（必要 %d）" % int(d["price"]),
+			// GD: "Not enough coins (need %d)" % int(d["price"])))
+			return false;
+		}
+		coins -= int(d["price"]);
+		if true { // GD: match id:
+			// GD: "motor": up_motor = true
+			// GD: "auto_dispatch": up_auto_dispatch = true
+			// GD: "auto_bar": up_auto_bar = true
+			// GD: "extra_car": up_extra_car = true
+			if true { // GD: "second_train":
+				up_second_train = true;
+				_reset_train2();
+			}
+			// GD: "attract": up_attract_lv = mini(3, up_attract_lv + 1)
+			// GD: "shop_up": up_shop_lv = mini(3, up_shop_lv + 1)
+			// GD: "speed": up_speed_lv = mini(3, up_speed_lv + 1)
+			// GD: "training": up_training_lv = mini(3, up_training_lv + 1)
+		}
+		_apply_upgrades_visual();
+		_play_sfx("purchase", -4.0);
+		// GD: _show_message(_t("%s を購入しました（-%d コイン）" % [d["name"], int(d["price"])],
+		// GD: "Purchased %s (-%d coins)" % [d["name"], int(d["price"])]))
+		if phase == Phase.MANAGEMENT or phase == Phase.SUMMARY {
+			_save_game();
+		}
+		_refresh_overlay();
+		return true;
+	}
+	return false;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _attract_factor(&mut self) -> Variant {
+	return [1.0, 1.10, 1.20, 1.35][up_attract_lv];
+		Variant::nil()
+	}
+	#[func]
+	pub fn _shop_factor(&mut self) -> Variant {
+	return [1.0, 1.15, 1.30, 1.50][up_shop_lv];
+		Variant::nil()
+	}
+	#[func]
+	pub fn _speed_factor(&mut self) -> Variant {
+	return [1.0, 1.10, 1.20, 1.35][up_speed_lv];
+		Variant::nil()
+	}
+	#[func]
+	pub fn _training_factor(&mut self) -> Variant {
+	return [1.0, 1.25, 1.50, 1.80][up_training_lv];
+		Variant::nil()
+	}
+	#[func]
+	pub fn _staff_power(&mut self, post: GString) -> Variant {
+	// effective staff strength at a post, training included (batch 2)
+	return float(_staff_stars(post)) * _training_factor();
+		Variant::nil()
+	}
+	#[func]
+	pub fn _goods_name(&mut self, slot: i64) -> Variant {
+	let mut g = GOODS_CATALOG[clampi(c_goods_item[slot], 0, GOODS_CATALOG.size() - 1)];
+	return _t(str(g["name"]), str(g["en"]));
+		Variant::nil()
+	}
+	#[func]
+	pub fn _staff_at(&mut self, post: GString) -> Variant {
+	let mut best = {};
+	for st in staff {
+		if st["post"] == post and (best.is_empty() or int(st["stars"]) > int(best["stars"])) {
+			best = st;
+		}
+	}
+	return best;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _staff_stars(&mut self, post: GString) -> Variant {
+	// called many times per frame (guide/operator checks, per guest);
+	// staff assignments only change on hire/fire, so cache per frame
+	let mut frame = Engine.get_process_frames();
+	if frame != _staff_stars_frame {
+		_staff_stars_frame = frame;
+		_staff_stars_cache.clear();
+	}
+	if _staff_stars_cache.has(post) {
+		return int(_staff_stars_cache[post]);
+	}
+	let mut st = _staff_at(post);
+	let mut stars = int(st["stars"]) if not st.is_empty() else 0;
+	_staff_stars_cache[post] = stars;
+	return stars;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _staff_capacity(&mut self) -> Variant {
+	return clampi(unlocked_lv - 2, 0, 8);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _rebuild_staff_visuals(&mut self) -> () {
+	for st in staff {
+		if st.has("node") and is_instance_valid(st["node"]) {
+			// GD: st["node"].queue_free()
+		}
+		st.erase("node");
+	}
+	let mut post_count = {};
+	let mut skins = [Color(0.94, 0.74, 0.58), Color(0.86, 0.62, 0.46),;
+	// GD: Color(0.97, 0.80, 0.66), Color(0.72, 0.50, 0.36)]
+	let mut hairs = [Color(0.14, 0.11, 0.09), Color(0.32, 0.20, 0.11), Color(0.07, 0.07, 0.09),;
+	// GD: Color(0.50, 0.34, 0.18), Color(0.62, 0.30, 0.16), Color(0.78, 0.78, 0.80)]
+	let mut accents = [Color(0.85, 0.45, 0.20), Color(0.85, 0.72, 0.25), Color(0.72, 0.30, 0.42),;
+	// GD: Color(0.35, 0.55, 0.85), Color(0.45, 0.72, 0.35), Color(0.62, 0.45, 0.80),
+	// GD: Color(0.90, 0.55, 0.65), Color(0.30, 0.75, 0.72)]
+	for st in staff {
+		let mut look = int(st["look"]);
+		let mut post = st["post"];
+		let mut nth = int(post_count.get(post, 0));
+		post_count[post] = nth + 1;
+		let mut person = _make_person(Color(0.20, 0.58, 0.55), Color(0.38, 0.32, 0.26),;
+		// GD: skins[look % skins.size()], hairs[(look / 3) % hairs.size()],
+		// GD: look % 8, 0.94 + float(look % 5) * 0.03)
+		add_child(person["node"]);
+		let mut stand = person["stand"];
+		// batch 40: staff accessories wear the same photographed
+		// materials as the rest of the park -- Fabric 061 cloth weave
+		// (cap / accent band / scarf / guide flag / apron), ThatchedRoof
+		// straw (broom head), PaintedMetal 011 gentle wear (toolbox)
+		// and Plastic 013 B scuffed plastic (operator lamp), all CC0.
+		// Model-space projections ride with the idle sway, no swimming.
+		let mut accent = _person_mat("cloth",;
+		// GD: accents[look % accents.size()], look + 320)
+		let mut cap_mat = _person_mat("cloth",;
+		Color(0.16, 0.44, 0.42), look + 300);
+		// uniform cap with an accent band + neck scarf: no two staff alike
+		let mut cap_y = 1.80 if person.get("quat", false) else 1.905;
+		cylm(stand, Vector3(0, cap_y, 0), 0.135 if person.get("quat", false) else 0.165, 0.155 if person.get("quat", false) else 0.185, 0.11, cap_mat, Vector3.ZERO, 16);
+		cylm(stand, Vector3(0, cap_y - 0.043, 0), 0.158 if person.get("quat", false) else 0.188, 0.162 if person.get("quat", false) else 0.192, 0.035, accent, Vector3.ZERO, 16);
+		boxm(stand, Vector3(0, cap_y - 0.06, 0.20 if person.get("quat", false) else 0.24), Vector3(0.23, 0.03, 0.16) if person.get("quat", false) else Vector3(0.27, 0.03, 0.19), cap_mat);
+		let mut scarf = cylm(stand, Vector3(0, 1.52, 0), 0.115, 0.135, 0.10, accent, Vector3.ZERO, 14);
+		scarf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
+		boxm(stand, Vector3(0.10, 1.30, 0.20), Vector3(0.11, 0.07, 0.03), MATS["gold"]);
+		// post prop
+		if true { // GD: match post:
+			if true { // GD: "guide":
+				beam(stand, Vector3(0.34, 0.75, 0.10), Vector3(0.40, 1.95, 0.14), 0.02, MATS["wood_dark"]);
+				boxm(stand, Vector3(0.56, 1.82, 0.14), Vector3(0.34, 0.24, 0.03), accent);
+			}
+			if true { // GD: "cleaning":
+				beam(stand, Vector3(0.30, 1.25, 0.22), Vector3(0.52, 0.10, 0.48), 0.025, MATS["wood"]);
+				boxm(stand, Vector3(0.54, 0.09, 0.50), Vector3(0.10, 0.18, 0.34), MATS["thatch"]);
+			}
+			if true { // GD: "complaint":
+				boxm(stand, Vector3(-0.30, 1.02, 0.24), Vector3(0.30, 0.42, 0.04), MATS["wood"]);
+				boxm(stand, Vector3(-0.30, 1.04, 0.27), Vector3(0.24, 0.34, 0.02), MATS["white_paint"]);
+			}
+			if true { // GD: "shop":
+				boxm(stand, Vector3(0, 1.02, 0.205), Vector3(0.42, 0.72, 0.04), _person_mat("cloth", Color(0.88, 0.82, 0.68), look + 340));
+			}
+			if true { // GD: "maintenance":
+				boxm(stand, Vector3(0.42, 0.22, 0.18), Vector3(0.46, 0.30, 0.26), _paint_gentle_mat(Color(0.68, 0.26, 0.20), 0.5, float(look), true));
+				boxm(stand, Vector3(0.42, 0.42, 0.18), Vector3(0.30, 0.06, 0.08), MATS["steel_dark"]);
+			}
+			if true { // GD: "operator":
+				boxm(stand, Vector3(0.34, 1.18, 0.22), Vector3(0.10, 0.16, 0.10), MATS["black"]);
+				// GD: spherem(stand, Vector3(0.34, 1.30, 0.22), 0.045,
+				// GD: _plastic_glass_mat(0.0, Color(0.30, 0.90, 0.40),
+				float(look), 1.2));
+			}
+		}
+		let mut merge_exclude = [person["joints"]["sh_l"],;
+		// GD: person["joints"]["sh_r"], person["joints"]["hip_l"],
+		// GD: person["joints"]["hip_r"]]
+		if person.has("model") {
+			merge_exclude.append(person["model"]);
+		}
+		_merge_subtree(stand, merge_exclude);
+		_attach_seasonal_outfit(person, look, true);
+		let mut def = STAFF_POST_POS.get(post, STAFF_POST_POS[""]);
+		let mut base_pos = def[0];
+		let mut rot_y = def[1];
+		let mut side = Vector3(cos(rot_y), 0, -sin(rot_y));
+		let mut pos = base_pos + side * float(nth) * 0.9;
+		person["node"].global_position = pos;
+		person["node"].rotation = Vector3(0, rot_y, 0);
+		_pose_neutral(person);
+		st["node"] = person["node"];
+		st["person"] = person;
+		st["base_pos"] = pos;
+		st["base_rot_y"] = rot_y;
+		st["bob"] = float(look) * 1.37;
+	}
+	}
+	#[func]
+	pub fn _update_staff_idle(&mut self, t: f64) -> () {
+	for st in staff {
+		if not st.has("node") or not is_instance_valid(st["node"]) {
+			continue;
+		}
+		let mut node = st["node"];
+		let mut base = st["base_pos"];
+		node.global_position = base + Vector3(0, absf(sin(t * 1.6 + float(st["bob"]))) * 0.02, 0);
+		node.rotation.y = float(st["base_rot_y"]) + sin(t * 0.45 + float(st["bob"])) * 0.14;
+		if st["post"] == "guide" or st["post"] == "operator" {
+			let mut j = st["person"]["joints"];
+			j["sh_r"].rotation = Vector3(-2.35 + sin(t * 3.2 + float(st["bob"])) * 0.35, 0, 0.35);
+			j["el_r"].rotation.x = -0.25;
+		}
+	}
+	}
+	#[func]
+	pub fn _gen_candidates(&mut self) -> () {
+	// three fresh candidates each day, deterministic for the day number
+	candidate_day = day;
+	candidates = [];
+	let mut r = RandomNumberGenerator.new();
+	r.seed = day * 7919 + 1357;
+	let mut used = {};
+	for st in staff {
+		used[st["name"]] = true;
+	}
+	let mut guard = 0;
+	while candidates.size() < 3 and guard < 200 {
+		guard += 1;
+		let mut name = STAFF_NAMES[r.randi_range(0, STAFF_NAMES.size() - 1)];
+		if used.has(name) {
+			continue;
+		}
+		used[name] = true;
+		let mut roll = r.randf();
+		let mut stars = 1 if roll < 0.45 else (2 if roll < 0.80 else 3);
+		candidates.append({"name": name, "stars": stars, "look": _next_unique_look(), "hired": false});
+	}
+	}
+	#[func]
+	pub fn _hire_candidate(&mut self, idx: i64) -> Variant {
+	if idx < 0 or idx >= candidates.size() or candidates[idx]["hired"] {
+		return false;
+	}
+	if staff.size() >= _staff_capacity() {
+		_play_sfx("denied", -12.0);
+		// GD: _show_message(_t("雇用枠がいっぱいです（評判Lvで増えます）",
+		// GD: "No staff slots left (reputation Lv adds more)"))
+		return false;
+	}
+	let mut c = candidates[idx];
+	c["hired"] = true;
+	// start on the first post nobody covers yet; changeable any time
+	let mut post = "";
+	for p in STAFF_POSTS {
+		if _staff_at(p).is_empty() {
+			post = p;
+			break;
+		}
+	}
+	// GD: staff.append({"name": c["name"], "stars": int(c["stars"]), "post": post,
+	// GD: "look": int(c["look"])})
+	_rebuild_staff_visuals();
+	_play_sfx("purchase", -6.0);
+	// GD: _show_message(_t("%s（★%d）を雇用しました。配置：%s" % [c["name"], int(c["stars"]), _post_name(post)],
+	// GD: "Hired %s (★%d). Post: %s" % [c["name"], int(c["stars"]), _post_name(post)]))
+	if phase == Phase.MANAGEMENT or phase == Phase.SUMMARY {
+		_save_game();
+	}
+	_refresh_overlay();
+	return true;
+		Variant::nil()
+	}
+	#[func]
 	pub fn _fire_staff(&mut self, idx: i64) -> () {
 	if idx < 0 or idx >= staff.size() {
 		return;
@@ -545,7 +2203,10 @@ impl Main {
 	let mut photo = _car_variant(slot) == "photo";
 	let mut body_m = MATS["steel"] if photo else MATS["wood"];
 	let mut trim_m = MATS["steel_dark"] if photo else MATS["wood_dark"];
-	let mut seat_m = MATS["black"] if photo else MATS["leather"];
+	let mut seat_m = MATS["leather_seat_dark"] if photo \;
+	// GD: else MATS["leather_seat"]
+	let mut back_m = MATS["leather_back_dark"] if photo \;
+	// GD: else MATS["leather_back"]
 	let mut sill = CAR_NOTCH_SILL_Y;
 	let mut top_y = 0.86;
 	// wall panels stop above the rail top (local y=0) so the body
@@ -563,7 +2224,7 @@ impl Main {
 	// yellow edge stripes on both threshold lips (platform side)
 	for sx0 in [-0.72, 0.72] {
 		// GD: boxm(car, Vector3(sx0, sill + 0.004, CAR_NOTCH_Z),
-		Vector3(0.10, 0.008, CAR_NOTCH_HALF * 2.0), MATS["yellow"]);
+		Vector3(0.10, 0.008, CAR_NOTCH_HALF * 2.0), MATS["yellow_line"]);
 	}
 	// interior step up from the threshold to the seat floor
 	boxm(car, Vector3(0, 0.02, CAR_NOTCH_Z), Vector3(1.28, 0.08, 0.66), trim_m);
@@ -627,21 +2288,13 @@ impl Main {
 		spherem(car, Vector3(0, 0.42, -1.20), 0.66, trim_m, Vector3(1.02, 0.60, 0.52));
 		boxm(car, Vector3(0, 0.22, -1.42), Vector3(0.9, 0.20, 0.08), MATS["steel_dark"]);
 		for hx in [-0.44, 0.44] {
-			let mut hl = _pmat(Color(1.0, 0.94, 0.72), 0.25);
-			hl.emission_enabled = true;
-			hl.emission = Color(1.0, 0.92, 0.66);
-			hl.emission_energy_multiplier = 1.4;
-			cylm(car, Vector3(hx, 0.50, -1.40), 0.11, 0.11, 0.07, hl, Vector3(std::f64::consts::PI / 2, 0, 0), 18);
+			cylm(car, Vector3(hx, 0.50, -1.40), 0.11, 0.11, 0.07, MATS["headlight"], Vector3(std::f64::consts::PI / 2, 0, 0), 18);
 			cylm(car, Vector3(hx, 0.50, -1.38), 0.135, 0.135, 0.05, MATS["steel"], Vector3(std::f64::consts::PI / 2, 0, 0), 18);
 		}
 	}
 	if ci == 5 {
 		for hx in [-0.44, 0.44] {
-			let mut tl = _pmat(Color(0.80, 0.16, 0.14), 0.3);
-			tl.emission_enabled = true;
-			tl.emission = Color(0.85, 0.14, 0.12);
-			tl.emission_energy_multiplier = 1.0;
-			cylm(car, Vector3(hx, 0.50, 1.14), 0.09, 0.09, 0.06, tl, Vector3(std::f64::consts::PI / 2, 0, 0), 16);
+			cylm(car, Vector3(hx, 0.50, 1.14), 0.09, 0.09, 0.06, MATS["taillight"], Vector3(std::f64::consts::PI / 2, 0, 0), 16);
 		}
 	}
 	// coupler
@@ -650,11 +2303,11 @@ impl Main {
 	// seat position/height: seated pose and lap bars stay aligned)
 	boxm(car, Vector3(0, 0.66, 0.10), Vector3(1.34, 0.06, 1.70), trim_m);
 	boxm(car, Vector3(0, 0.68, 0.32), Vector3(1.28, 0.13, 0.56), seat_m);
-	let mut back = boxm(car, Vector3(0, 0.92, 0.62), Vector3(1.28, 0.46, 0.13), seat_m);
+	let mut back = boxm(car, Vector3(0, 0.92, 0.62), Vector3(1.28, 0.46, 0.13), back_m);
 	back.rotation.x = 0.10;
 	boxm(car, Vector3(0, 0.82, 0.30), Vector3(0.07, 0.34, 0.5), seat_m);
 	for hx in SEAT_X {
-		boxm(car, Vector3(hx, 1.20, 0.66), Vector3(0.44, 0.20, 0.10), seat_m);
+		boxm(car, Vector3(hx, 1.20, 0.66), Vector3(0.44, 0.20, 0.10), back_m);
 	}
 	// bogies: frame, axles, flanged wheels. Wheel tread bottom sits
 	// exactly on the rail top (car-local y=0), so the body visibly
@@ -700,10 +2353,25 @@ impl Main {
 	#[func]
 	pub fn _build_one_train(&mut self, car_list: Variant, bar_list: Variant, slot: i64) -> () {
 	// paint + lap-bar pad share one material per coaster so the colour
-	// setting recolours the whole train (both trains of coaster 1)
-	let mut paint = _pmat(CAR_COLORS[c_color[slot]], 0.45, 0.12);
+	// setting recolours the whole train (both trains of coaster 1).
+	// Gentle-wear paint PBR in local space: chips/mottle/orange-peel
+	// ride with the car instead of swimming through a world texture
+	let mut paint = _paint_gentle_mat(CAR_COLORS[c_color[slot]], 0.34,;
+	// GD: 0.37 + float(slot) * 0.29, true)
 	// GD: car_paint_mats[slot].append(paint)
 	_mark_live(paint);
+	// lap-bar pad shell: same paint, but its own material so the
+	// top can hold thin local-space winter snow (batch 59)
+	// without snowing the body stripes; still recolours with the
+	// car colour setting via car_paint_mats. The capsule's
+	// model-space up is +X until merging bakes it into pivot
+	// space (then +Y).
+	let mut pad_paint = _paint_gentle_mat(CAR_COLORS[c_color[slot]],;
+	// GD: 0.34, 0.54 + float(slot) * 0.29, true, 0.0, 0.0, 1.1,
+	// GD: 0.72, 0.26, 1.0 if geometry_merge_enabled else 2.0,
+	Vector2(4.2, 9.9));
+	// GD: car_paint_mats[slot].append(pad_paint)
+	_mark_live(pad_paint);
 	for ci in 6 {
 		let mut car = Node3D.new();
 		add_child(car);
@@ -732,7 +2400,7 @@ impl Main {
 			cap.radius = 0.09;
 			cap.height = 0.72;
 			cap.radial_segments = 14;
-			cap.material = paint;
+			cap.material = pad_paint;
 			pad.mesh = cap;
 			pad.position = Vector3(0, 0.40, 0.46);
 			pad.rotation.z = std::f64::consts::PI / 2;
@@ -742,7 +2410,7 @@ impl Main {
 			ccap.radius = 0.075;
 			ccap.height = 0.62;
 			ccap.radial_segments = 12;
-			ccap.material = MATS["leather"];
+			ccap.material = MATS["leather_cushion"];
 			cushion.mesh = ccap;
 			cushion.position = Vector3(0, 0.375, 0.505);
 			cushion.rotation.z = std::f64::consts::PI / 2;
@@ -858,7 +2526,8 @@ impl Main {
 		// visible GeometryInstance count stays under the Web limit
 		spherem(head, Vector3.ZERO, 0.19, skin_m, Vector3(face_w, 1.06, 0.98));
 		spherem(head, Vector3(0, 0.055, -f * 0.03), 0.195, hair_m, Vector3(face_w, 0.92, 0.98));
-		let mut pupil_m = _pmat(Color(0.10, 0.08, 0.07), 0.25);
+		let mut pupil_m = _pmat(Color(0.10, 0.08, 0.07), 0.10);
+		pupil_m.metallic_specular = 0.85;
 		for ax in [-1.0, 1.0] {
 			spherem(head, Vector3(ax * eye_dx, 0.018, f * 0.165), eye_r * 0.7, pupil_m);
 		}
@@ -871,8 +2540,10 @@ impl Main {
 		spherem(head, Vector3(ax * 0.175 * face_w, -0.015, 0), 0.045, skin_m, Vector3(0.45, 0.85, 0.65));
 	}
 	// eyes: white + pupil + highlight, eyelid line above
-	let mut white_m = _pmat(Color(0.97, 0.96, 0.94), 0.35);
-	let mut pupil_m = _pmat(Color(0.10, 0.08, 0.07), 0.25);
+	let mut white_m = _pmat(Color(0.97, 0.96, 0.94), 0.16);
+	white_m.metallic_specular = 0.72;
+	let mut pupil_m = _pmat(Color(0.10, 0.08, 0.07), 0.10);
+	pupil_m.metallic_specular = 0.85;
 	for ax in [-1.0, 1.0] {
 		spherem(head, Vector3(ax * eye_dx, 0.018, f * 0.158), eye_r, white_m, Vector3(1.0, 1.18, 0.55));
 		spherem(head, Vector3(ax * eye_dx, 0.020, f * (0.158 + eye_r * 0.42)), eye_r * 0.52, pupil_m, Vector3(1.0, 1.1, 0.5));
@@ -881,13 +2552,15 @@ impl Main {
 		brow.rotation.z = -ax * brow_tilt;
 		brow.rotation.y = ax * f * 0.18;
 	}
-	// nose: bridge + tip
-	let mut nose_m = _pmat(skin_m.albedo_color.darkened(0.07), 0.62);
+	// nose: bridge + tip (skin material carries its tint as meta)
+	let mut skin_col = skin_m.get_meta("base_tint") \;
+	// GD: if skin_m.has_meta("base_tint") else Color(0.9, 0.7, 0.55)
+	let mut nose_m = _person_mat("skin", skin_col.darkened(0.07), 91);
 	let mut nose = cylm(head, Vector3(0, -0.028, f * 0.178), 0.010 * nose_s, 0.027 * nose_s, 0.075, nose_m, Vector3.ZERO, 10);
 	nose.rotation.x = f * 1.25;
 	spherem(head, Vector3(0, -0.058, f * 0.190), 0.021 * nose_s, nose_m, Vector3(1.15, 0.8, 0.9));
 	// mouth: center line + upturned corners scaled by smile
-	let mut mouth_m = _pmat(Color(0.45, 0.22, 0.20), 0.6);
+	let mut mouth_m = _person_mat("skin", Color(0.52, 0.26, 0.23), 93);
 	boxm(head, Vector3(0, -0.118, f * 0.160), Vector3(mouth_w, 0.013, 0.018), mouth_m);
 	for ax in [-1.0, 1.0] {
 		let mut corner = boxm(head, Vector3(ax * (mouth_w * 0.5 + 0.008), -0.118 + smile * 0.016, f * 0.152),;
@@ -895,13 +2568,14 @@ impl Main {
 		corner.rotation.z = ax * smile * 0.9;
 	}
 	// subtle cheeks
-	let mut cheek_m = _pmat(Color(0.94, 0.62, 0.55), 0.8);
+	let mut cheek_m = _person_mat("skin", Color(0.95, 0.63, 0.55), 95);
 	for ax in [-1.0, 1.0] {
 		spherem(head, Vector3(ax * 0.105, -0.062, f * 0.138), 0.034, cheek_m, Vector3(1.0, 0.72, 0.4));
 	}
 	// glasses for two of the eight
 	if v == 2 or v == 5 {
-		let mut frame_m = _pmat(Color(0.16, 0.15, 0.17), 0.4, 0.3);
+		let mut frame_m = _hand_item_mat(3, Color(0.16, 0.11, 0.07),;
+		float(v));
 		for ax in [-1.0, 1.0] {
 			let mut ex = ax * eye_dx;
 			boxm(head, Vector3(ex, 0.062, f * 0.185), Vector3(0.088, 0.012, 0.012), frame_m);
@@ -1041,11 +2715,15 @@ impl Main {
 	}
 	let mut root = Node3D.new();
 	root.scale = Vector3.ONE * hscale;
-	let mut shirt_m = _tmat(_noise_tex(80 + style, 0.18, 0.08, 0.6), shirt, 0.92);
-	let mut pants_m = _tmat(_noise_tex(90 + style, 0.18, 0.08, 0.6), pants, 0.94);
-	let mut skin_m = _pmat(skin, 0.62);
-	let mut hair_m = _pmat(hair, 0.78);
-	let mut shoe_m = _pmat(Color(0.22, 0.20, 0.20), 0.6);
+	// cloth weave / skin / hair strands / leather shoes (batch 38)
+	let mut shirt_m = _person_mat("cloth", shirt, style);
+	let mut pants_m = _person_mat("cloth", pants, style + 40);
+	let mut skin_m = _person_mat("skin", skin, style + 80);
+	let mut hair_m = _person_mat("hair", hair, style + 120);
+	let mut shoe_m = _leather_mat(Color(0.40, 0.36, 0.38));
+	if shoe_m == Variant::nil() {
+		shoe_m = _pmat(Color(0.22, 0.20, 0.20), 0.6);
+	}
 	// ---- standing / walking rig (faces +z), with shoulder/elbow/wrist and hip/knee/ankle joints ----
 	let mut stand = Node3D.new();
 	root.add_child(stand);
@@ -1372,10 +3050,16 @@ impl Main {
 		// GD: }
 	}
 	let mut out = {};
+	let mut season_idx = 0;
 	for season in ["spring", "summer", "autumn", "winter"] {
 		let mut cols = palettes[season];
-		let mut main_m = _pmat(cols[absi(seed_v) % cols.size()], 0.88);
-		let mut trim_m = _pmat(Color(0.96, 0.93, 0.86), 0.9);
+		// cloth weave PBR (batch 38); winter coat is quilted
+		let mut main_m = _person_mat("cloth",;
+		// GD: cols[absi(seed_v) % cols.size()],
+		// GD: seed_v + season_idx * 17, season == "winter")
+		let mut trim_m = _person_mat("cloth",;
+		Color(0.96, 0.93, 0.86), seed_v + 200 + season_idx);
+		season_idx += 1;
 		let mut root = Node3D.new();
 		parent.add_child(root);
 		if true { // GD: match season:
@@ -1413,7 +3097,7 @@ impl Main {
 				}
 				cylm(root, Vector3(0, 1.93, 0), 0.175, 0.195, 0.11, main_m, Vector3.ZERO, 16);
 				boxm(root, Vector3(0, 1.875, 0.25), Vector3(0.30, 0.025, 0.20), main_m);
-				boxm(root, Vector3(0, 1.72 if quat else 1.76, 0.145 if quat else 0.205), Vector3(0.26 if quat else 0.34, 0.06, 0.025), MATS["black"]);
+				boxm(root, Vector3(0, 1.72 if quat else 1.76, 0.145 if quat else 0.205), Vector3(0.26 if quat else 0.34, 0.06, 0.025), _hand_item_mat(4, Color(0.07, 0.08, 0.10), float(absi(seed_v) % 7)));
 			}
 			if true { // GD: "autumn":
 				// long jacket, scarf and sleeve cuffs
@@ -1470,884 +3154,5 @@ impl Main {
 	}
 	return out;
 		Variant::nil()
-	}
-	#[func]
-	pub fn _attach_seasonal_outfit(&mut self, person: Variant, seed_v: i64, uniform: Variant) -> () {
-	let mut sets = [_seasonal_outfit(person["stand"], seed_v, uniform, person.get("quat", false))];
-	// Quaternius people already wear proper clothes (prototype shader);
-	// seasonal sets are accessories only (scarf/hat/sunglasses) so the
-	// body is never covered by flat torso panels.
-	// Procedural fallback has a separate seated body 0.82m lower.
-	if person.has("sit") and person["sit"].get_child_count() > 0 {
-		let mut sit_set = _seasonal_outfit(person["sit"], seed_v, uniform);
-		for season in sit_set {
-			sit_set[season].position.y = -0.82;
-		}
-		sets.append(sit_set);
-	}
-	person["season_outfits"] = sets;
-	_apply_person_season(person);
-	}
-	#[func]
-	pub fn _apply_person_season(&mut self, person: Variant) -> () {
-	if not person.has("season_outfits") {
-		return;
-	}
-	let mut season = _season();
-	for outfit_set in person["season_outfits"] {
-		for key in outfit_set {
-			outfit_set[key].visible = key == season;
-		}
-	}
-	}
-	#[func]
-	pub fn _apply_all_season_outfits(&mut self) -> () {
-	for p in passengers {
-		_apply_person_season(p);
-	}
-	for st in staff {
-		if st.has("person") {
-			_apply_person_season(st["person"]);
-		}
-	}
-	if avatar is Dictionary and not avatar.is_empty() {
-		_apply_person_season(avatar);
-	}
-	}
-	#[func]
-	pub fn _build_passengers(&mut self) -> () {
-	// guest pool, created on demand and reused across the day
-	passengers = [];
-	}
-	#[func]
-	pub fn _obtain_guest(&mut self) -> Variant {
-	for p in passengers {
-		if p["phase"] == "gone" and not riders.has(p) and not train2_riders.has(p) and not c2_riders.has(p) {
-			return p;
-		}
-	}
-	if passengers.size() >= 56 {
-		return {};
-	}
-	let mut shirts = [Color(0.86, 0.52, 0.26), Color(0.36, 0.54, 0.78), Color(0.48, 0.68, 0.40), Color(0.82, 0.48, 0.58),;
-	// GD: Color(0.90, 0.76, 0.38), Color(0.58, 0.50, 0.76), Color(0.36, 0.68, 0.66), Color(0.92, 0.90, 0.86),
-	// GD: Color(0.74, 0.30, 0.28), Color(0.30, 0.42, 0.62), Color(0.88, 0.62, 0.72), Color(0.42, 0.58, 0.34)]
-	let mut pants = [Color(0.32, 0.38, 0.54), Color(0.42, 0.40, 0.38), Color(0.48, 0.52, 0.42), Color(0.56, 0.44, 0.34),;
-	// GD: Color(0.62, 0.58, 0.50), Color(0.28, 0.28, 0.30), Color(0.60, 0.54, 0.44), Color(0.50, 0.36, 0.28)]
-	let mut skins = [Color(0.94, 0.74, 0.58), Color(0.86, 0.62, 0.46), Color(0.97, 0.80, 0.66), Color(0.72, 0.50, 0.36)];
-	let mut hairs = [Color(0.14, 0.11, 0.09), Color(0.32, 0.20, 0.11), Color(0.07, 0.07, 0.09), Color(0.50, 0.34, 0.18)];
-	// age mix: child / adult / senior (height + grey hair for seniors)
-	let mut roll = rng.randf();
-	let mut hscale = rng.randf_range(0.92, 1.05);
-	let mut hair = hairs[rng.randi_range(0, 3)];
-	if roll < 0.22 {
-		hscale = rng.randf_range(0.70, 0.84);
-	}
-	} else if roll > 0.88 {
-		hscale = rng.randf_range(0.87, 0.95);
-		hair = Color(0.78, 0.78, 0.80);
-	}
-	let mut idx = passengers.size();
-	let mut g = _make_person(shirts[rng.randi_range(0, shirts.size() - 1)],;
-	// GD: pants[rng.randi_range(0, pants.size() - 1)], skins[rng.randi_range(0, 3)],
-	// GD: hair, rng.randi_range(0, 7), hscale)
-	add_child(g["node"]);
-	g["seat"] = -1;
-	g["phase"] = "gone";
-	g["wp"] = [];
-	g["dest"] = "";
-	g["bob"] = rng.randf() * 6.28;
-	g["walk_phase"] = rng.randf() * 6.28;
-	g["queue_d"] = 0.0;
-	g["wait_time"] = 0.0;
-	g["patience"] = 200.0;
-	g["group"] = idx;
-	g["priority"] = false;
-	g["train"] = 1;
-	g["coaster"] = 0;
-	g["shop_stop"] = false;
-	g["shop_done"] = false;
-	g["dwell"] = 0.0;
-	g["personality"] = "relaxed";
-	g["age_group"] = "child" if roll < 0.22 else ("senior" if roll > 0.88 else "adult");
-	g["last_sat"] = 0.0;
-	g["rides_today"] = 0;
-	g["roam_count"] = 0;
-	g["review_posted"] = false;
-	g["after_plan"] = "";
-	g["after_target"] = -1;
-	g["stroll_then"] = "";
-	g["bought_goods"] = false;
-	g["bought_photo"] = false;
-	_attach_seasonal_outfit(g, idx);
-	// gold priority-pass badge on the chest + shopping bag (toggled later)
-	let mut badge = Node3D.new();
-	// GD: g["stand"].add_child(badge)
-	boxm(badge, Vector3(0.17, 1.34, 0.215), Vector3(0.13, 0.17, 0.03), MATS["gold"]);
-	boxm(badge, Vector3(0.17, 1.34, 0.235), Vector3(0.09, 0.05, 0.015), MATS["white_paint"]);
-	badge.visible = false;
-	_merge_subtree(badge);
-	g["badge"] = badge;
-	// umbrella for rainy days (shown only while it rains)
-	let mut umbrella = Node3D.new();
-	// GD: g["stand"].add_child(umbrella)
-	let mut um_cols = [Color(0.78, 0.30, 0.28), Color(0.28, 0.48, 0.78),;
-	// GD: Color(0.90, 0.72, 0.28), Color(0.42, 0.66, 0.40)]
-	let mut canopy = cylm(umbrella, Vector3(0.16, 2.08, 0), 0.06, 0.62, 0.30,;
-	_pmat(um_cols[idx % um_cols.size()], 0.85), Vector3.ZERO, 14);
-	canopy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
-	beam(umbrella, Vector3(0.16, 1.18, 0), Vector3(0.16, 2.18, 0), 0.018, MATS["steel_dark"]);
-	umbrella.visible = false;
-	g["umbrella"] = umbrella;
-	let mut bag = Node3D.new();
-	// GD: g["stand"].add_child(bag)
-	// GD: boxm(bag, Vector3(-0.38, 0.66, 0.14), Vector3(0.26, 0.34, 0.16),
-	_pmat(Color(0.78, 0.62, 0.36), 0.9));
-	boxm(bag, Vector3(-0.38, 0.86, 0.14), Vector3(0.16, 0.05, 0.04), MATS["wood_dark"]);
-	boxm(bag, Vector3(-0.38, 0.70, 0.235), Vector3(0.17, 0.13, 0.02), MATS["white_paint"]);
-	bag.visible = false;
-	_merge_subtree(bag);
-	g["bag"] = bag;
-	passengers.append(g);
-	return g;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _choose_coaster(&mut self, personality: Variant) -> Variant {
-	// guests pick by appeal (prefab level + decorations), price and queue
-	if c_lv[1] <= 0 {
-		return 0;
-	}
-	let mut score = [0.0, 0.0];
-	for slot in 2 {
-		score[slot] = 1.0 + float(c_lv[slot]) * 0.55 + float(c_decor_lv[slot]) * 0.30 \;
-		// GD: + clampf(float(c_rep_pt[slot]) / 600.0, 0.0, 1.0) * 0.8 \
-		// GD: + _decor_sat_bonus(slot) * 0.05 \
-		// GD: - float(c_price[slot]) / float(maxi(10, _standard_price_of(slot))) * 0.85 \
-		// GD: - float(_queue_of(slot).size()) * 0.16
-	}
-	// personality bends the choice: thrill-seekers chase the bigger ride,
-	// nervous guests prefer the gentler one, impatient guests hate queues
-	for slot in 2 {
-		if true { // GD: match personality:
-			// GD: "thrill": score[slot] += float(c_lv[slot]) * 0.34
-			// GD: "scared": score[slot] -= float(c_lv[slot]) * 0.38
-			// GD: "impatient": score[slot] -= float(_queue_of(slot).size()) * 0.22
-			// GD: "photo": score[slot] += float(c_decor_lv[slot]) * 0.16
-			// GD: "shopper": score[slot] += 0.10
-		}
-	}
-	let mut p2 = clampf(0.5 + (score[1] - score[0]) * 0.22, 0.08, 0.92);
-	return 1 if rng.randf() < p2 else 0;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _spawn_guest(&mut self, at_slot: bool, group_id: i64, force_slot: Variant, group_patience: Variant, group_priority: Variant, personality: Variant) -> Variant {
-	let mut g = _obtain_guest();
-	if g.is_empty() {
-		return false;
-	}
-	if g["node"].get_parent() != self {
-		// GD: g["node"].reparent(self)
-	}
-	g["personality"] = personality if personality != "" else _roll_personality();
-	let mut slot = force_slot if force_slot >= 0 else _choose_coaster(str(g["personality"]));
-	g["coaster"] = slot;
-	g["node"].visible = true;
-	g["stand"].visible = true;
-	g["sit"].visible = false;
-	g["phase"] = "queue";
-	g["wp"] = [];
-	g["dest"] = "";
-	g["seat"] = -1;
-	g["train"] = 1;
-	g["shop_stop"] = false;
-	g["shop_done"] = false;
-	g["dwell"] = 0.0;
-	g["last_sat"] = 0.0;
-	g["rides_today"] = 0;
-	g["roam_count"] = 0;
-	g["review_posted"] = false;
-	g["after_plan"] = "";
-	g["after_target"] = -1;
-	g["stroll_then"] = "";
-	g["bought_goods"] = false;
-	g["bought_photo"] = false;
-	_apply_person_season(g);
-	g["bag"].visible = false;
-	if g.has("umbrella") {
-		g["umbrella"].visible = weather == "rain";
-	}
-	g["wait_time"] = 0.0;
-	// The group's base patience is shared, then each guest's personality
-	// scales it; the least patient member can still take the whole group
-	// home together (groups never split).
-	let mut q = _queue_of(slot);
-	let mut base_patience = group_patience if group_patience > 0.0 else \;
-	rng.randf_range(150.0, 280.0) * (1.0 + 0.28 * _staff_power("guide"));
-	g["patience"] = base_patience * _personality_factor(g, "patience");
-	g["group"] = group_id;
-	if group_priority >= 0 {
-		g["priority"] = group_priority == 1;
-	}
-	} else {
-		let mut prio_rate = (0.12 + minf(0.10, float(q.size()) * 0.004)) \;
-		// GD: * _personality_factor(g, "priority")
-		g["priority"] = priority_enabled and (force_priority_next or rng.randf() < prio_rate);
-		force_priority_next = false;
-	}
-	g["badge"].visible = g["priority"];
-	if g["priority"] {
-		// fast-pass lane distance, not switchback distance
-		g["queue_d"] = maxf(0.0, _path_total(_fastpass_path(slot)) - 3.0) if at_slot else 0.0;
-	}
-	} else if at_slot {
-		g["queue_d"] = _queue_slot_d(q.size());
-	}
-	} else {
-		g["queue_d"] = 0.0;
-	}
-	_pose_neutral(g);
-	let mut spawn_path = _fastpass_path(slot) if g["priority"] else _queue_path(slot);
-	let mut pos = _path_pos_at(spawn_path, g["queue_d"]);
-	g["node"].global_position = pos;
-	let mut ahead = _path_pos_at(spawn_path, minf(_path_total(spawn_path), g["queue_d"] + 0.6));
-	let mut dir = ahead - pos;
-	if dir.length() > 0.01 {
-		g["node"].rotation = Vector3(0, atan2(dir.x, dir.z), 0);
-	}
-	if g["priority"] {
-		// insert behind the priority guests already waiting, ahead of everyone else
-		let mut insert_at = 0;
-		while insert_at < q.size() and q[insert_at]["priority"] {
-			insert_at += 1;
-		}
-		q.insert(insert_at, g);
-	}
-	} else {
-		q.append(g);
-	}
-	spawned_visitors += 1;
-	return true;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _spawn_burst(&mut self, n: i64, at_slot: bool) -> () {
-	// guests arrive in small groups; patience / priority are per group
-	let mut left = n;
-	while left > 0 {
-		let mut gsize = mini(left, rng.randi_range(1, 4));
-		let mut gid = rng.randi_range(0, 100000);
-		let mut patience = rng.randf_range(150.0, 280.0) \;
-		// GD: * (1.0 + 0.28 * _staff_power("guide"))
-		let mut qlen = queue.size() + queue2.size();
-		// roll the members first so their personalities set the group's
-		// priority-pass appetite (an impatient member pushes for it)
-		let mut personalities = [];
-		let mut prio_factor = 0.0;
-		for i in gsize {
-			let mut pers = _roll_personality();
-			personalities.append(pers);
-			prio_factor += float(PERSONALITIES[pers]["priority"]);
-		}
-		prio_factor /= float(maxi(1, gsize));
-		let mut prio_rate = (0.12 + minf(0.10, float(qlen) * 0.004)) * prio_factor;
-		let mut prio = 1 if priority_enabled and (force_priority_next or rng.randf() < prio_rate) else 0;
-		force_priority_next = false;
-		for i in gsize {
-			if not _spawn_guest(at_slot, gid, -1, patience, prio, personalities[i]) {
-				return;
-			}
-		}
-		left -= gsize;
-	}
-	}
-	#[func]
-	pub fn _queue_slot_d(&mut self, index: i64) -> Variant {
-	// index is a ROW index now: guests queue two abreast (one car
-	// seats two), so each row holds a pair.
-	return maxf(0.0, _queue_total() - 3.0 - float(index) * 1.05);
-		Variant::nil()
-	}
-	#[func]
-	pub fn _queue_rows(&mut self, slot: i64, priority_lane: bool) -> Variant {
-	// Map guest instance id -> {row, offset}. Rows are formed inside
-	// each group (2+2, 3 = 2+1, 1 = centred) so a group never splits
-	// across strangers; priority guests form rows in their own lane.
-	let mut out = {};
-	let mut row = 0;
-	let mut cur_group = -999999;
-	let mut in_row = 0;
-	for g in _queue_of(slot) {
-		if g["phase"] != "queue" or bool(g["priority"]) != priority_lane {
-			continue;
-		}
-		if int(g["group"]) != cur_group {
-			if in_row == 1 {
-				row += 1  # previous group's single guest keeps its row;
-			}
-			cur_group = int(g["group"]);
-			in_row = 0;
-		}
-		if in_row >= 2 {
-			row += 1;
-			in_row = 0;
-		}
-		// GD: out[g["node"].get_instance_id()] = {"row": row,
-		// GD: "offset": -0.36 if in_row == 0 else 0.36, "pair": true}
-		in_row += 1;
-	}
-	// a lone guest in a row stands centred
-	let mut row_counts = {};
-	for key in out {
-		let mut r = out[key]["row"];
-		row_counts[r] = int(row_counts.get(r, 0)) + 1;
-	}
-	for key in out {
-		if int(row_counts[out[key]["row"]]) == 1 {
-			out[key]["offset"] = 0.0;
-			out[key]["pair"] = false;
-		}
-	}
-	return out;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _queue_side_offset(&mut self, path: Variant, d: f64, offset: f64, total: Variant) -> Variant {
-	if absf(offset) < 0.01 {
-		return Vector3.ZERO;
-	}
-	if total < 0.0 {
-		total = _path_total(path);
-	}
-	let mut a = _path_pos_at(path, clampf(d - 0.4, 0.0, total));
-	let mut b = _path_pos_at(path, clampf(d + 0.4, 0.0, total));
-	let mut dir = b - a;
-	dir.y = 0.0;
-	if dir.length() < 0.01 {
-		return Vector3.ZERO;
-	}
-	dir = dir.normalized();
-	return Vector3(dir.z, 0, -dir.x) * offset;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _active_cars(&mut self, slot: i64) -> Variant {
-	if slot == 1 {
-		return [0, 1, 2, 3];
-	}
-	return [0, 1, 2, 3, 4, 5] if up_extra_car else [1, 2, 3, 4];
-		Variant::nil()
-	}
-	#[func]
-	pub fn _car_seats(&mut self, slot: i64, car_idx: i64) -> Variant {
-	let mut base = car_idx * 2 if slot == 1 else (car_idx - (0 if up_extra_car else 1)) * 2;
-	return [base, base + 1];
-		Variant::nil()
-	}
-	#[func]
-	pub fn _car_number(&mut self, slot: i64, car_idx: i64) -> Variant {
-	return car_idx + 1 if slot == 1 else car_idx - (0 if up_extra_car else 1) + 1;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _can_guide(&mut self, slot: i64) -> Variant {
-	if phase != Phase.OPEN {
-		return false  # guiding continues past closing until guests are done;
-	}
-	if slot == 0 and (state == State.BOARDING or state == State.WAIT_CLOSE) {
-		return false  # gate is open: nobody new enters the lanes;
-	}
-	return staged_seats[slot].size() < _capacity_of(slot);
-		Variant::nil()
-	}
-	#[func]
-	pub fn _guide_candidates(&mut self, slot: i64) -> Variant {
-	// first few unassigned groups, in queue order (fast-pass first)
-	let mut out = [];
-	let mut seen = {};
-	for g in _queue_of(slot) {
-		if g["phase"] != "queue" {
-			continue;
-		}
-		let mut gid = g["group"];
-		if seen.has(gid) {
-			continue;
-		}
-		seen[gid] = true;
-		out.append(gid);
-		if out.size() >= 8 {
-			break;
-		}
-	}
-	return out;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _guide_members(&mut self, slot: i64, gid: i64) -> Variant {
-	let mut out = [];
-	for g in _queue_of(slot) {
-		if g["phase"] == "queue" and int(g["group"]) == gid {
-			out.append(g);
-		}
-	}
-	return out;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _free_seats_from(&mut self, slot: i64, car_idx: i64) -> Variant {
-	let mut cars = _active_cars(slot);
-	let mut start = cars.find(car_idx);
-	let mut out = [];
-	if start < 0 {
-		return out;
-	}
-	for k in range(start, cars.size()) {
-		for seat in _car_seats(slot, cars[k]) {
-			if not staged_seats[slot].has(seat) {
-				out.append(seat);
-			}
-		}
-	}
-	return out;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _guest_approach_wp(&mut self, g: Variant, slot: i64, cx: f64) -> Variant {
-	// waypoints from wherever the guest waits to the car lane entrance
-	let mut off = C2_OFFSET if slot == 1 else Vector3.ZERO;
-	let mut wp = [];
-	if g["phase"] == "staged" or g.get("dest", "") == "stage" {
-		wp.append(Vector3(cx, PLATFORM_Y, 3.55 + off.z));
-		return wp;
-	}
-	let mut path = _fastpass_path(slot) if g["priority"] else _queue_path(slot);
-	let mut acc = 0.0;
-	for j in path.size() - 1 {
-		let mut seg = path[j].distance_to(path[j + 1]);
-		if acc + seg > float(g["queue_d"]) + 0.15 {
-			wp.append(path[j + 1]);
-		}
-		acc += seg;
-	}
-	wp.append(Vector3(cx, PLATFORM_Y, 4.15 + off.z));
-	wp.append(Vector3(cx, PLATFORM_Y, 3.55 + off.z));
-	return wp;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _guide_group_to_car(&mut self, members: Variant, slot: i64, car_idx: i64) -> Variant {
-	if members.is_empty() or not _can_guide(slot) {
-		return false;
-	}
-	let mut free = _free_seats_from(slot, car_idx);
-	if free.size() < members.size() {
-		return false;
-	}
-	let mut off = C2_OFFSET if slot == 1 else Vector3.ZERO;
-	for i in members.size() {
-		let mut g = members[i];
-		let mut seat = free[i];
-		g["seat"] = seat;
-		staged_seats[slot][seat] = g;
-		let mut cx = (CAR_OFFSETS[_seat_car(seat)] if slot == 0 \;
-		// GD: else CAR_OFFSETS[seat / 2] + off.x)
-		let mut wp = _guest_approach_wp(g, slot, cx);
-		// single file in front of the gate: first guest at the gate,
-		// second directly behind (never side by side)
-		// GD: wp[wp.size() - 1] = Vector3(cx, PLATFORM_Y,
-		// GD: (1.80 if seat % 2 == 0 else 2.70) + off.z)
-		g["phase"] = "walk";
-		g["dest"] = "stage";
-		g["wp"] = wp;
-	}
-	// GD: _show_message(_t("%d人のグループを%d号車の列へ案内しました（ゲート前 %d / %d人）" % [
-	// GD: members.size(), _car_number(slot, car_idx), staged_seats[slot].size(), _capacity_of(slot)],
-	// GD: "Guided a group of %d to car %d (%d / %d at the gate)" % [
-	members.size(), _car_number(slot, car_idx), staged_seats[slot].size(), _capacity_of(slot)]));
-	if guide_mode and slot == guide_slot {
-		_advance_guide_mode();
-	}
-	return true;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _advance_guide_mode(&mut self) -> () {
-	// Stay in guide mode: move straight to the next group that fits the
-	// remaining seats; end only when full or nobody fits / is waiting.
-	let mut remaining = _capacity_of(guide_slot) - staged_seats[guide_slot].size();
-	if remaining > 0 and _can_guide(guide_slot) {
-		for gid in _guide_candidates(guide_slot) {
-			let mut members = _guide_members(guide_slot, gid);
-			if members.size() <= remaining {
-				guide_members = members;
-				_refresh_guide_panel();
-				if guide_panel {
-					guide_panel.visible = true;
-				}
-				return;
-			}
-		}
-	}
-	// GD: _show_message(_t("案内完了（ゲート前 %d / %d人）" % [
-	// GD: staged_seats[guide_slot].size(), _capacity_of(guide_slot)],
-	// GD: "Guiding done (%d / %d at the gate)" % [
-	// GD: staged_seats[guide_slot].size(), _capacity_of(guide_slot)]))
-	_close_guide_panel();
-	}
-	#[func]
-	pub fn _auto_guide_batch(&mut self, slot: i64) -> () {
-	// group-aware automatic assignment (second train / second coaster /
-	// future hired guide). Pairs stay together where possible.
-	let mut guard = 0;
-	while _can_guide(slot) and guard < 16 {
-		guard += 1;
-		let mut placed = false;
-		let mut all_gids = [];
-		for g in _queue_of(slot) {
-			if g["phase"] == "queue" and not all_gids.has(g["group"]) {
-				all_gids.append(g["group"]);
-			}
-		}
-		for gid in all_gids {
-			let mut members = _guide_members(slot, gid);
-			if members.size() > _capacity_of(slot) - staged_seats[slot].size() {
-				continue;
-			}
-			// prefer a car with both seats free for pairs/groups
-			let mut best_car = -1;
-			for car_idx in _active_cars(slot) {
-				let mut free_here = 0;
-				for seat in _car_seats(slot, car_idx) {
-					if not staged_seats[slot].has(seat) {
-						free_here += 1;
-					}
-				}
-				if free_here >= mini(2, members.size()) {
-					best_car = car_idx;
-					break;
-				}
-				if best_car < 0 and _free_seats_from(slot, car_idx).size() >= members.size() {
-					best_car = car_idx;
-				}
-			}
-			if best_car >= 0 and _guide_group_to_car(members, slot, best_car) {
-				placed = true;
-				break;
-			}
-		}
-		if not placed {
-			break;
-		}
-	}
-	}
-	#[func]
-	pub fn _open_guide_panel(&mut self, members: Variant, slot: i64) -> () {
-	guide_members = members;
-	guide_slot = slot;
-	guide_mode = true;
-	if not touch_mode {
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE;
-	}
-	_refresh_guide_panel();
-	if guide_panel {
-		guide_panel.visible = true;
-	}
-	}
-	#[func]
-	pub fn _close_guide_panel(&mut self) -> () {
-	let mut was_mode = guide_mode;
-	guide_mode = false;
-	guide_members = [];
-	if guide_panel {
-		guide_panel.visible = false;
-	}
-	if was_mode and not touch_mode and phase in [Phase.OPEN, Phase.PREOPEN] {
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED;
-	}
-	}
-	#[func]
-	pub fn _refresh_guide_panel(&mut self) -> () {
-	if guide_box == Variant::nil() {
-		return;
-	}
-	for c in guide_box.get_children() {
-		guide_box.remove_child(c);
-		c.queue_free();
-	}
-	if guide_members.is_empty() {
-		return;
-	}
-	let mut waiting = 0;
-	for g in _queue_of(guide_slot) {
-		if g["phase"] == "queue" {
-			waiting += 1;
-		}
-	}
-	let mut title = _hud_label(guide_box, _t("案内モード中：グループ案内（%d人%s）" % [guide_members.size(),;
-	// GD: "・優先パス" if guide_members[0]["priority"] else ""],
-	// GD: "Guide mode: group (%d guests%s)" % [guide_members.size(),
-	// GD: ", fast pass" if guide_members[0]["priority"] else ""]), 19)
-	title.add_theme_color_override("font_color", Color(0.16, 0.13, 0.10));
-	let mut sub = _hud_label(guide_box, _t("何号車のゲート前に入れますか？（空き %d席／ゲート前 %d人／未案内 %d人）" % [;
-	// GD: _capacity_of(guide_slot) - staged_seats[guide_slot].size(),
-	// GD: staged_seats[guide_slot].size(), waiting],
-	// GD: "Which car's gate lane? (%d free / %d at gate / %d waiting)" % [
-	// GD: _capacity_of(guide_slot) - staged_seats[guide_slot].size(),
-	// GD: staged_seats[guide_slot].size(), waiting]), 15)
-	sub.add_theme_color_override("font_color", Color(0.35, 0.28, 0.18));
-	for car_idx in _active_cars(guide_slot) {
-		let mut free_here = 0;
-		for seat in _car_seats(guide_slot, car_idx) {
-			if not staged_seats[guide_slot].has(seat) {
-				free_here += 1;
-			}
-		}
-		let mut fits = _free_seats_from(guide_slot, car_idx).size() >= guide_members.size();
-		let mut label = _t("%d号車（空き%d席）" % [_car_number(guide_slot, car_idx), free_here],;
-		// GD: "Car %d (%d free)" % [_car_number(guide_slot, car_idx), free_here])
-		if not fits {
-			label += _t("　入りきりません", "  does not fit");
-		}
-		let mut ci = car_idx;
-		let mut members_copy = guide_members.duplicate();
-		let mut slot_copy = guide_slot;
-		// GD: _make_button(guide_box, label,
-		// GD: func() -> void: _guide_group_to_car(members_copy, slot_copy, ci),
-		// GD: not fits, 46 if touch_mode else 40, 17)
-	}
-	// GD: _make_button(guide_box, _t("やめる（案内モード終了）", "Cancel (exit guide mode)"),
-	func() -> void: _close_guide_panel(), false, 40, 15);
-	}
-	#[func]
-	pub fn _take_staged(&mut self, slot: i64) -> Variant {
-	let mut out = _staged_guests(slot);
-	let mut q = _queue_of(slot);
-	for g in out {
-		q.erase(g);
-	}
-	staged_seats[slot] = {};
-	return out;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _staged_guests(&mut self, slot: i64) -> Variant {
-	let mut seats = staged_seats[slot].keys();
-	seats.sort();
-	let mut out = [];
-	for seat in seats {
-		out.append(staged_seats[slot][seat]);
-	}
-	return out;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _update_guests(&mut self, delta: f64) -> () {
-	if shot_mode > 0 {
-		return;
-	}
-	for slot in 2 {
-		_update_queue(delta, slot);
-	}
-	// wait-time signs follow the real queues
-	wait_sign_timer -= delta;
-	if wait_sign_timer <= 0.0 {
-		wait_sign_timer = 0.5;
-		_update_wait_sign();
-		_update_wait2_sign();
-	}
-	}
-	#[func]
-	pub fn _update_queue(&mut self, delta: f64, slot: i64) -> () {
-	let mut q = _queue_of(slot);
-	let mut rows_normal = _queue_rows(slot, false);
-	let mut rows_prio = _queue_rows(slot, true);
-	// paths and their lengths are constant; compute once per frame
-	// instead of rebuilding the offset path for every guest
-	let mut path_normal = _queue_path(slot);
-	let mut path_prio = _fastpass_path(slot);
-	let mut total_normal = _path_total(path_normal);
-	let mut total_prio = _path_total(path_prio);
-	let mut has_prio_waiting = false;
-	for g0 in q {
-		if g0["phase"] == "queue" and g0["priority"] {
-			has_prio_waiting = true;
-			break;
-		}
-	}
-	let mut i = 0;
-	let mut staged_before = 0;
-	while i < q.size() {
-		let mut g = q[i];
-		if g["phase"] != "queue" {
-			staged_before += 1;
-			i += 1;
-			continue;
-		}
-		g["wait_time"] += delta;
-		let mut path = path_prio if g["priority"] else path_normal;
-		let mut path_total = total_prio if g["priority"] else total_normal;
-		let mut target = Variant::nil();
-		let mut row_info = (rows_prio if g["priority"] else rows_normal).get(;
-		// GD: g["node"].get_instance_id(), {"row": 0, "offset": 0.0})
-		let mut side_off = float(row_info.get("offset", 0.0));
-		g["queue_row"] = int(row_info.get("row", 0));
-		g["queue_offset"] = side_off;
-		if g["priority"] {
-			target = maxf(0.0, path_total - 3.0 - float(row_info.get("row", 0)) * 1.05);
-		}
-		} else {
-		target = _queue_slot_d(int(row_info.get("row", 0)));
-		// merge rule: while priority guests are waiting, normal
-		// guests who have not passed the merge point hold there
-		// GD: if has_prio_waiting and float(g["queue_d"]) < MERGE_QUEUE_D \
-		if true { // GD: and target > MERGE_QUEUE_D:
-		}
-		target = MERGE_QUEUE_D - float(row_info.get("row", 0)) * 1.05;
-	}
-	let mut d = g["queue_d"];
-	// never roll back: row/merge recomputation (a priority group
-	// joining ahead, a pair partner leaving) can move the target
-	// behind the guest; hold position instead of walking backwards
-	target = maxf(target, d);
-	// smooth the lateral row offset so pair changes don't teleport
-	let mut disp_off = float(g.get("queue_offset_disp", side_off));
-	disp_off = move_toward(disp_off, side_off, delta * 0.9);
-	g["queue_offset_disp"] = disp_off;
-	side_off = disp_off;
-	if target - d > 0.03 {
-		let mut speed = 2.6 if g["priority"] else 1.45;
-		let mut step = clampf(target - d, 0.0, speed * delta);
-		g["queue_d"] = d + step;
-		g["walk_phase"] += delta * 7.4;
-		let mut gait_cos = _pose_walk(g, g["walk_phase"]);
-		let mut pos = _path_pos_at(path, g["queue_d"]) \;
-		// GD: + _queue_side_offset(path, float(g["queue_d"]), side_off, path_total)
-		pos.y += absf(gait_cos) * 0.035;
-		g["node"].global_position = pos;
-		let mut ahead = _path_pos_at(path, clampf(g["queue_d"] + 0.6, 0.0, path_total));
-		let mut dir = ahead - g["node"].global_position;
-		dir.y = 0.0;
-		if dir.length() > 0.01 {
-			g["node"].rotation.y = atan2(dir.x, dir.z);
-		}
-	}
-	} else {
-		_pose_neutral(g);
-		let mut pos2 = _path_pos_at(path, d) + _queue_side_offset(path, d, side_off, path_total);
-		g["node"].global_position = pos2;
-		let mut ahead2 = _path_pos_at(path, minf(path_total, d + 0.6));
-		let mut dir2 = ahead2 - pos2;
-		dir2.y = 0.0;
-		if dir2.length() > 0.01 {
-			g["node"].rotation.y = atan2(dir2.x, dir2.z);
-		}
-	}
-	i += 1;
-	// giving up is judged per group: when the group's patience runs out
-	// everyone leaves together (a group never splits). Groups with a
-	// member already guided to the gate stay.
-	if phase == Phase.OPEN and not closing {
-		let mut expired = [];
-		for g2 in q {
-			// GD: if g2["phase"] == "queue" and float(g2["wait_time"]) > float(g2["patience"]) \
-			if true { // GD: and not expired.has(int(g2["group"])):
-			}
-			let mut has_staged = false;
-			for g3 in q {
-				if int(g3["group"]) == int(g2["group"]) and g3["phase"] != "queue" {
-					has_staged = true;
-				}
-			}
-			if not has_staged {
-				expired.append(int(g2["group"]));
-			}
-		}
-		for gid in expired {
-			let mut members = [];
-			let mut j = q.size() - 1;
-			while j >= 0 {
-				if int(q[j]["group"]) == gid and q[j]["phase"] == "queue" {
-					members.append(q[j]);
-					q.remove_at(j);
-				}
-				j -= 1;
-			}
-			if members.is_empty() {
-				continue;
-			}
-			let mut other = 1 - slot;
-			let mut wants_transfer = false;
-			for g4 in members {
-				if str(g4.get("personality", "")) in ["impatient", "thrill"] {
-					wants_transfer = true;
-				}
-			}
-			// GD: if _circulation_allowed() and c_lv[other] > 0 and wants_transfer \
-			// GD: and int(members[0].get("roam_count", 0)) < 1 \
-			if true { // GD: and _queue_of(other).size() + 4 <= q.size():
-			}
-			_transfer_group(members, slot);
-			} else {
-			day_gave_up += members.size();
-			_add_rep(-1.0, slot);
-			for g4 in members {
-				_maybe_post_giveup_review(g4, slot);
-				_guest_leave(g4, slot);
-			}
-			// GD: _show_message(_t("%d人のグループが待ちきれず帰ってしまいました（評判 -1 pt）" % members.size(),
-			// GD: "A group of %d gave up waiting and left (rep -1 pt)" % members.size()))
-		}
-		_update_wait_sign();
-		_update_wait2_sign();
-	}
-	}
-	#[func]
-	pub fn _guest_give_up(&mut self, index: i64, count_it: Variant, slot: Variant) -> () {
-	let mut q = _queue_of(slot);
-	let mut g = q[index];
-	q.remove_at(index);
-	if count_it {
-		day_gave_up += 1;
-	}
-	_guest_leave(g, slot);
-	}
-	#[func]
-	pub fn _guest_leave(&mut self, g: Variant, slot: Variant) -> () {
-	g["phase"] = "walk";
-	g["dest"] = "gone";
-	// back out along the queue to the entrance, then to the promenade
-	let mut path = _queue_path(slot);
-	let mut wp = [];
-	let mut acc = 0.0;
-	let mut pts = [];
-	for j in path.size() - 1 {
-		pts.append([acc, path[j]]);
-		acc += path[j].distance_to(path[j + 1]);
-	}
-	pts.reverse();
-	for e in pts {
-		if e[0] < g["queue_d"] - 0.2 {
-			wp.append(e[1]);
-		}
-	}
-	wp.append(Vector3(10.5, 0, 21.5) + (C2_OFFSET if slot == 1 else Vector3.ZERO));
-	if slot == 1 {
-		wp.append(Vector3(66.5, 0, 21.5));
-	}
-	g["wp"] = wp;
-	}
-	#[func]
-	pub fn _update_wait2_sign(&mut self) -> () {
-	let mut mins = 0;
-	if not queue2.is_empty() {
-		mins = int(ceil(float(queue2.size()) / float(_capacity_of(1)))) * 2;
-	}
-	let mut txt = _t("約%d分" % mins, "~%d min" % mins);
-	if txt == wait2_sign_text or wait2_sign_root == Variant::nil() {
-		return;
-	}
-	wait2_sign_text = txt;
-	_set_carved_text(wait2_sign_root, txt);
 	}
 }

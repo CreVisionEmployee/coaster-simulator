@@ -6,6 +6,1855 @@ use crate::main_class::Main;
 #[godot_api]
 impl Main {
 	#[func]
+	pub fn _facade_mat(&mut self, variant: GString, tint: Color, glass: Color, tile: Vector2, seed_v: f64) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/brick/brick" if variant == "brick" \;
+	// GD: else "res://assets/facade/" + variant
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _facade_shader == Variant::nil() {
+		_facade_shader = Shader.new();
+		_facade_shader.code = FACADE_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _facade_shader;
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	m.set_shader_parameter("glass_tint", glass);
+	m.set_shader_parameter("tile_m", tile);
+	m.set_shader_parameter("seed_v", seed_v);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.55 if geometry_merge_enabled else 0.8)
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _station_roof_underside(&mut self, parent: Gd<Node>, off: Vector3) -> () {
+	let mut under = boxm(parent, Vector3(0, PLATFORM_Y + 4.22, 5.1) + off,;
+	Vector3(25.2, 0.06, 8.8), MATS["roof_under"]);
+	under.rotation.x = 0.045;
+	for i in 16 {
+		let mut rx = -12.0 + float(i) * 1.6;
+		let mut rafter = boxm(parent,;
+		// GD: Vector3(rx, PLATFORM_Y + 4.10, 5.1) + off,
+		Vector3(0.09, 0.15, 8.8), MATS["support_dark"]);
+		rafter.rotation.x = 0.045;
+	}
+	for pz in [1.6, 5.1, 8.6] {
+		let mut purlin = boxm(parent,;
+		// GD: Vector3(0, PLATFORM_Y + 4.00, pz) + off,
+		Vector3(25.2, 0.11, 0.13), MATS["support_dark"]);
+		purlin.rotation.x = 0.045;
+	}
+	}
+	#[func]
+	pub fn _facade_tex(&mut self, base: Color, win: Color, cols: i64, rows: i64, seed_v: i64) -> Variant {
+	let mut img = Image.create(256, 256, false, Image.FORMAT_RGB8);
+	img.fill(base);
+	let mut r = RandomNumberGenerator.new();
+	r.seed = seed_v;
+	let mut cw = 256.0 / cols;
+	let mut ch = 256.0 / rows;
+	for row in rows {
+		img.fill_rect(Rect2i(0, int(row * ch), 256, 2), base.darkened(0.18));
+		for col in cols {
+			let mut x = int(col * cw + cw * 0.22);
+			let mut y = int(row * ch + ch * 0.20);
+			let mut w = int(cw * 0.56);
+			let mut h = int(ch * 0.58);
+			let mut wc = win.lerp(Color(0.62, 0.72, 0.80), r.randf() * 0.38);
+			if r.randf() < 0.08 {
+				wc = Color(0.92, 0.78, 0.52);
+			}
+			img.fill_rect(Rect2i(x - 1, y - 1, w + 2, h + 2), base.darkened(0.30));
+			img.fill_rect(Rect2i(x, y, w, h), wc);
+			img.fill_rect(Rect2i(x, y, w, 2), wc.lightened(0.35));
+		}
+	}
+	return ImageTexture.create_from_image(img);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _brick_tex(&mut self) -> Variant {
+	let mut img = Image.create(256, 256, false, Image.FORMAT_RGB8);
+	img.fill(Color(0.46, 0.30, 0.24));
+	let mut r = RandomNumberGenerator.new();
+	r.seed = 777;
+	for row in 16 {
+		let mut y = row * 16;
+		img.fill_rect(Rect2i(0, y, 256, 2), Color(0.56, 0.51, 0.45));
+		let mut off = 32 if row % 2 == 0 else 0;
+		for col in 5 {
+			let mut x = (col * 64 + off) % 256;
+			img.fill_rect(Rect2i(x, y, 2, 16), Color(0.56, 0.51, 0.45));
+		}
+		for i in 26 {
+			// GD: img.fill_rect(Rect2i(r.randi_range(0, 250), y + r.randi_range(2, 12), r.randi_range(3, 9), 2),
+			Color(0.45, 0.30, 0.25).lerp(Color(0.62, 0.44, 0.34), r.randf()));
+		}
+	}
+	return ImageTexture.create_from_image(img);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _paving_tex(&mut self) -> Variant {
+	let mut size = int(_quality_settings()["texture_size"]);
+	let mut img = _noise_img(4242, 0.055, 0.30, 0.55, size);
+	img.convert(Image.FORMAT_RGB8);
+	let mut step = size / 4;
+	let mut joint = maxi(2, size / 128);
+	for i in range(0, size + 1, step) {
+		img.fill_rect(Rect2i(i - joint / 2, 0, joint, size), Color(0.62, 0.61, 0.57));
+		img.fill_rect(Rect2i(0, i - joint / 2, size, joint), Color(0.62, 0.61, 0.57));
+	}
+	return ImageTexture.create_from_image(img);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _wood_tex(&mut self) -> Variant {
+	let mut img = Image.create(256, 256, false, Image.FORMAT_RGB8);
+	let mut r = RandomNumberGenerator.new();
+	r.seed = 31337;
+	for band in 6 {
+		let mut y = band * 43;
+		let mut c = Color(0.48, 0.34, 0.20).lerp(Color(0.60, 0.44, 0.27), r.randf());
+		img.fill_rect(Rect2i(0, y, 256, 43), c);
+		img.fill_rect(Rect2i(0, y, 256, 3), Color(0.30, 0.20, 0.12));
+		for i in 34 {
+			let mut gy = y + r.randi_range(5, 38);
+			// GD: img.fill_rect(Rect2i(r.randi_range(0, 180), gy, r.randi_range(30, 76), 1),
+			c.darkened(r.randf_range(0.10, 0.30)));
+		}
+	}
+	return ImageTexture.create_from_image(img);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _roof_tex(&mut self) -> Variant {
+	let mut img = Image.create(256, 256, false, Image.FORMAT_RGB8);
+	img.fill(Color(0.13, 0.28, 0.31));
+	let mut r = RandomNumberGenerator.new();
+	r.seed = 909;
+	for i in range(0, 257, 32) {
+		img.fill_rect(Rect2i(i, 0, 3, 256), Color(0.11, 0.22, 0.24));
+		img.fill_rect(Rect2i(i + 3, 0, 2, 256), Color(0.26, 0.44, 0.46));
+	}
+	for i in 300 {
+		let mut v = r.randf_range(-0.05, 0.05);
+		// GD: img.fill_rect(Rect2i(r.randi_range(0, 252), r.randi_range(0, 252), 4, 4),
+		Color(0.17 + v, 0.33 + v, 0.36 + v));
+	}
+	return ImageTexture.create_from_image(img);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _chainlink_tex(&mut self) -> Variant {
+	let mut img = Image.create(128, 128, false, Image.FORMAT_RGBA8);
+	img.fill(Color(0, 0, 0, 0));
+	for y in 128 {
+		for x in 128 {
+			if (x + y) % 16 < 2 or (x - y + 128) % 16 < 2 {
+				img.set_pixel(x, y, Color(0.62, 0.65, 0.68, 1.0));
+			}
+		}
+	}
+	return ImageTexture.create_from_image(img);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _sign_stone_tex(&mut self) -> Variant {
+	// weathered sandstone slab: block joints, chisel speckle, cracks, moss
+	let mut img = Image.create(512, 256, false, Image.FORMAT_RGB8);
+	let mut r = RandomNumberGenerator.new();
+	r.seed = 20261213;
+	img.fill(Color(0.50, 0.43, 0.32));
+	for i in 2600 {
+		let mut v = r.randf_range(-0.09, 0.09);
+		// GD: img.fill_rect(Rect2i(r.randi_range(0, 506), r.randi_range(0, 250),
+		// GD: r.randi_range(2, 7), r.randi_range(2, 5)),
+		Color(0.50 + v, 0.43 + v * 0.9, 0.32 + v * 0.7));
+	}
+	// horizontal block joints
+	for jy in [64, 128, 192] {
+		img.fill_rect(Rect2i(0, jy, 512, 3), Color(0.30, 0.25, 0.18));
+		img.fill_rect(Rect2i(0, jy + 3, 512, 2), Color(0.62, 0.55, 0.42));
+	}
+	for jx in [128, 320] {
+		img.fill_rect(Rect2i(jx, 0, 3, 64), Color(0.42, 0.36, 0.27));
+		img.fill_rect(Rect2i(jx + 170, 128, 3, 64), Color(0.42, 0.36, 0.27));
+	}
+	// carved inner groove border
+	for t in 3 {
+		let mut m = 14 + t * 3;
+		let mut gc = Color(0.28, 0.23, 0.16) if t == 0 else Color(0.66, 0.58, 0.44);
+		img.fill_rect(Rect2i(m, m, 512 - m * 2, 2), gc);
+		img.fill_rect(Rect2i(m, 256 - m - 2, 512 - m * 2, 2), gc);
+		img.fill_rect(Rect2i(m, m, 2, 256 - m * 2), gc);
+		img.fill_rect(Rect2i(512 - m - 2, m, 2, 256 - m * 2), gc);
+	}
+	// cracks: dark random walks
+	for c in 7 {
+		let mut px = r.randi_range(20, 490);
+		let mut py = r.randi_range(0, 60) if c % 2 == 0 else r.randi_range(190, 250);
+		for s in r.randi_range(14, 30) {
+			img.fill_rect(Rect2i(px, py, 2, 3), Color(0.30, 0.25, 0.18));
+			px += r.randi_range(-4, 4);
+			py += r.randi_range(1, 6) if c % 2 == 0 else -r.randi_range(1, 6);
+			px = clampi(px, 2, 508);
+			py = clampi(py, 2, 252);
+		}
+	}
+	// moss blotches creeping from the edges
+	for i in 110 {
+		let mut edge = r.randi_range(0, 3);
+		let mut mx = r.randi_range(0, 505);
+		let mut my = r.randi_range(0, 249);
+		if edge == 0 {
+			my = r.randi_range(0, 34);
+		}
+		} else if edge == 1 {
+		my = r.randi_range(218, 249);
+	}
+	} else if edge == 2 {
+		mx = r.randi_range(0, 40);
+	}
+	} else {
+		mx = r.randi_range(468, 505);
+	}
+	let mut g = r.randf_range(0.22, 0.36);
+	// GD: img.fill_rect(Rect2i(mx, my, r.randi_range(2, 6), r.randi_range(2, 5)),
+	Color(g * 0.62, g, g * 0.45));
+	return ImageTexture.create_from_image(img);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _carved_text_width(&mut self, text: GString, height: f64) -> Variant {
+	// TextMesh: font_size 256, pixel_size height/128, so one em is
+	// 2*height metres. Measure with the real sign font (both languages).
+	let mut f = sign_font if sign_font else font;
+	if f == Variant::nil() {
+		return float(text.length()) * height;
+	}
+	let mut widest = 0.0;
+	for line in text.split("\n") {
+		widest = maxf(widest, f.get_string_size(line,;
+		// GD: HORIZONTAL_ALIGNMENT_LEFT, -1, 256).x * height / 128.0)
+	}
+	return widest;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _fit_carved(&mut self, text: GString, height: f64, max_w: f64, max_h: f64) -> Variant {
+	// Fit carved lettering inside its board: wrap long phrases at a
+	// space when that keeps them larger, otherwise shrink uniformly.
+	// Japanese and English both go through the same measured fit.
+	let mut h = height;
+	if max_h > 0.0 {
+		h = minf(h, max_h / 1.45);
+	}
+	let mut w = _carved_text_width(text, h);
+	if max_w <= 0.0 or w <= max_w {
+		return {"text": text, "height": h, "width": w};
+	}
+	let mut words = text.split(" ");
+	if words.size() >= 2 and max_h > 0.0 {
+		let mut best = {};
+		for cut in range(1, words.size()) {
+			let mut line1 = " ".join(words.slice(0, cut));
+			let mut line2 = " ".join(words.slice(cut));
+			let mut wrapped = line1 + "\n" + line2;
+			let mut wh = minf(h, max_h / 2.55);
+			let mut ww = _carved_text_width(wrapped, wh);
+			if ww > max_w {
+				wh *= max_w / ww;
+				ww = max_w;
+			}
+			if best.is_empty() or wh > float(best["height"]) {
+				best = {"text": wrapped, "height": wh, "width": ww};
+			}
+		}
+		// wrapped text wins only if it stays at least as large as the
+		// single-line shrink would be
+		if not best.is_empty() and float(best["height"]) >= h * max_w / w {
+			return best;
+		}
+	}
+	h *= max_w / w;
+	return {"text": text, "height": h, "width": max_w};
+		Variant::nil()
+	}
+	#[func]
+	pub fn _carved_text(&mut self, parent: Gd<Node>, pos: Vector3, text: GString, height: f64, rot_y: Variant, material: Variant, max_w: Variant, max_h: Variant) -> Variant {
+	// Real extruded lettering (TextMesh) in gilt metal over a dark bronze
+	// shadow layer, so the glyphs catch light like carved, gold-filled stone.
+	let mut fit = _fit_carved(text, height, max_w, max_h);
+	text = str(fit["text"]);
+	height = float(fit["height"]);
+	let mut root = Node3D.new();
+	root.position = pos;
+	root.rotation.y = rot_y;
+	root.set_meta("fitted_width", float(fit["width"]));
+	root.set_meta("fitted_height", height);
+	root.set_meta("max_width", max_w);
+	root.set_meta("max_height", max_h);
+	root.set_meta("base_height", height);
+	parent.add_child(root);
+	let mut depth = height * 0.20;
+	for layer in 2 {
+		let mut tm = TextMesh.new();
+		tm.text = text;
+		if sign_font {
+			tm.font = sign_font;
+		}
+		} else if font {
+		tm.font = font;
+	}
+	tm.font_size = 256;
+	tm.pixel_size = height / 128.0;
+	tm.depth = depth;
+	tm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER;
+	tm.vertical_alignment = VERTICAL_ALIGNMENT_CENTER;
+	tm.material = MATS["bronze_dark"] if layer == 0 else (material if material else MATS["gold_letter"]);
+	let mut mi = MeshInstance3D.new();
+	mi.mesh = tm;
+	if layer == 0 {
+		mi.scale = Vector3(1.045, 1.07, 1.0);
+		mi.position = Vector3(0, -height * 0.035, -depth * 0.62);
+	}
+	root.add_child(mi);
+	return root;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _set_carved_text(&mut self, root: Gd<Node3D>, text: GString) -> () {
+	// dynamic carved text (wait-time board): refit on every change so
+	// "~12 min" can never spill out of the frame either.
+	if root == Variant::nil() or not is_instance_valid(root) {
+		return;
+	}
+	let mut base_h = float(root.get_meta("base_height", 0.4));
+	let mut fit = _fit_carved(text, base_h, float(root.get_meta("max_width", 0.0)),;
+	float(root.get_meta("max_height", 0.0)));
+	let mut ratio = float(fit["height"]) / maxf(0.001, base_h);
+	root.scale = Vector3(ratio, ratio, 1.0);
+	root.set_meta("fitted_width", float(fit["width"]));
+	for child in root.get_children() {
+		let mut mi = child as MeshInstance3D;
+		if mi and mi.mesh is TextMesh {
+			// GD: (mi.mesh as TextMesh).text = str(fit["text"])
+		}
+	}
+	}
+	#[func]
+	pub fn _sign_text(&mut self, parent: Gd<Node>, pos: Vector3, ja: GString, en: GString, height: f64, rot_y: Variant, material: Variant, group: Variant, max_w: Variant, max_h: Variant) -> Variant {
+	// Registered carved sign with an explicit board inner size: the
+	// lettering is measured with the real font and wrapped/shrunk to
+	// fit inside the frame in both languages (2026-12-16 fix).
+	let mut text = en if lang == "en" else ja;
+	let mut node = _carved_text(parent, pos, text, height, rot_y, material, max_w, max_h);
+	// GD: dynamic_signs.append({"parent": parent, "pos": pos, "height": height,
+	// GD: "rot": rot_y, "ja": ja, "en": en, "node": node, "material": material,
+	// GD: "group": group, "max_w": max_w, "max_h": max_h})
+	return node;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _refresh_dynamic_signs(&mut self) -> () {
+	let mut kept = [];
+	for e in dynamic_signs {
+		if not is_instance_valid(e["parent"]) {
+			continue;
+		}
+		if is_instance_valid(e["node"]) {
+			// GD: e["node"].queue_free()
+		}
+		let mut text = e["en"] if lang == "en" else e["ja"];
+		e["node"] = _carved_text(e["parent"], e["pos"], text, float(e["height"]),;
+		// GD: float(e["rot"]), e["material"], float(e.get("max_w", 0.0)),
+		float(e.get("max_h", 0.0)));
+		kept.append(e);
+	}
+	dynamic_signs = kept;
+	for e in panel_sign_labels {
+		if is_instance_valid(e["label"]) {
+			e["label"].text = e["en"] if lang == "en" else e["ja"];
+			_fit_label3d(e["label"], float(e.get("max_w", 0.0)));
+		}
+	}
+	_refresh_name_signs();
+	wait_sign_text = "";
+	wait2_sign_text = "";
+	_update_wait_sign();
+	_update_wait2_sign();
+	_apply_upgrades_visual();
+	}
+	#[func]
+	pub fn _coaster_name_disp(&mut self, slot: i64) -> Variant {
+	// Preset names translate; a name the player typed stays as entered.
+	if lang != "en" {
+		return c_name[slot];
+	}
+	let mut presets = {;
+	// GD: "遺跡探検トロッコ": "Ruins Expedition Trolley",
+	// GD: "神殿トロッコ": "Temple Trolley",
+	// GD: "ジャングル探検号": "Jungle Expedition",
+	// GD: "黄金遺跡号": "Golden Ruins Express",
+	// GD: "石像トロッコ": "Stone Statue Trolley",
+	// GD: "探検トロッコ": "Expedition Trolley",
+	// GD: "遺跡急行": "Ruins Express",
+	// GD: "トロッコ探検隊": "Trolley Expedition Team",
+	// GD: }
+	return str(presets.get(c_name[slot], c_name[slot]));
+		Variant::nil()
+	}
+	#[func]
+	pub fn _sign_board(&mut self, parent: Gd<Node>, pos: Vector3, w: f64, h: f64, rot_y: Variant, dark: Variant) -> Variant {
+	// Stone slab in a heavy timber frame: gilt corner brackets + bolts,
+	// moss at the corners, a vine creeping over one edge. Front faces +Z.
+	let mut root = Node3D.new();
+	root.position = pos;
+	root.rotation.y = rot_y;
+	parent.add_child(root);
+	sign_positions.append(pos);
+	let mut slab = MATS["sign_stone_dark"] if dark else MATS["sign_stone"];
+	boxm(root, Vector3(0, 0, -0.055), Vector3(w + 0.10, h + 0.10, 0.09), MATS["stone_dark"]);
+	boxm(root, Vector3(0, 0, 0.0), Vector3(w, h, 0.15), slab);
+	// timber frame (wood_cap: same summer look as wood_dark, own
+	// variant so winter caps the frame's top edge with snow,
+	// batch 50)
+	let mut frame_mat = MATS.get("wood_cap", MATS["wood_dark"]);
+	let mut ft = minf(0.13, h * 0.16);
+	boxm(root, Vector3(0, h * 0.5 + ft * 0.32, 0.02), Vector3(w + ft * 1.7, ft, 0.20), frame_mat);
+	boxm(root, Vector3(0, -h * 0.5 - ft * 0.32, 0.02), Vector3(w + ft * 1.7, ft, 0.20), frame_mat);
+	boxm(root, Vector3(-w * 0.5 - ft * 0.32, 0, 0.02), Vector3(ft, h, 0.20), frame_mat);
+	boxm(root, Vector3(w * 0.5 + ft * 0.32, 0, 0.02), Vector3(ft, h, 0.20), frame_mat);
+	// corner brackets + bolts
+	for sx in [-1.0, 1.0] {
+		for sy in [-1.0, 1.0] {
+			let mut cx = sx * (w * 0.5 + ft * 0.32);
+			let mut cy = sy * (h * 0.5 + ft * 0.32);
+			boxm(root, Vector3(cx, cy, 0.13), Vector3(ft * 1.5, ft * 1.5, 0.035), MATS["bronze_dark"]);
+			// GD: cylm(root, Vector3(cx, cy, 0.16), 0.030, 0.030, 0.035, MATS["gold_letter"],
+			Vector3(std::f64::consts::PI / 2, 0, 0), 12);
+		}
+	}
+	// moss + vine over the top-left corner
+	// GD: spherem(root, Vector3(-w * 0.42, h * 0.5 + ft * 0.4, 0.06), 0.13, MATS["moss"],
+	Vector3(1.6, 0.45, 0.8));
+	// GD: spherem(root, Vector3(w * 0.38, -h * 0.5 - ft * 0.35, 0.05), 0.11, MATS["moss"],
+	Vector3(1.5, 0.4, 0.8));
+	let mut vine_top = Vector3(-w * 0.5 - ft * 0.3, h * 0.5 + ft * 0.5, 0.10);
+	let mut vine_mid = vine_top + Vector3(0.10, -h * 0.34, 0.03);
+	let mut vine_tip = vine_mid + Vector3(-0.06, -h * 0.30, 0.02);
+	beam(root, vine_top, vine_mid, 0.022, MATS["foliage3"], 6);
+	beam(root, vine_mid, vine_tip, 0.018, MATS["foliage3"], 6);
+	for t in [0.25, 0.55, 0.85] {
+		let mut lp = vine_top.lerp(vine_tip, t);
+		// GD: spherem(root, lp + Vector3(0.07, 0, 0.03), 0.075, MATS["foliage2"],
+		Vector3(1.25, 0.5, 0.7));
+	}
+	return root;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _sign_chains(&mut self, parent: Gd<Node>, top_y: f64, board_top: Vector3, spread: f64) -> () {
+	// two hanging chains (alternating links) from a beam down to a sign board
+	for sx in [-1.0, 1.0] {
+		let mut from = Vector3(board_top.x + sx * spread, top_y, board_top.z);
+		let mut to = Vector3(board_top.x + sx * spread * 0.92, board_top.y, board_top.z);
+		let mut n = maxi(2, int(from.distance_to(to) / 0.085));
+		for i in n {
+			let mut p = from.lerp(to, (float(i) + 0.5) / float(n));
+			let mut link = MeshInstance3D.new();
+			let mut tor = TorusMesh.new();
+			tor.inner_radius = 0.026;
+			tor.outer_radius = 0.042;
+			tor.material = MATS["steel_dark"];
+			link.mesh = tor;
+			link.position = p;
+			link.rotation.y = std::f64::consts::PI / 2 if i % 2 == 0 else 0.0;
+			parent.add_child(link);
+		}
+	}
+	}
+	#[func]
+	pub fn _sign_glow(&mut self, pos: Vector3, energy: Variant, range_m: Variant) -> () {
+	// Android: skip the omni lights entirely (commit 507f872);
+	// the gilt lettering is emissive material, so it stays readable
+	if OS.has_feature("android") {
+		return;
+	}
+	// warm lantern light so the gilt lettering glints (no shadows: llvmpipe)
+	let mut omni = OmniLight3D.new();
+	omni.position = pos;
+	omni.light_color = Color(1.0, 0.80, 0.52);
+	omni.light_energy = energy;
+	omni.omni_range = range_m;
+	omni.omni_attenuation = 1.4;
+	omni.shadow_enabled = false;
+	add_child(omni);
+	}
+	#[func]
+	pub fn _haze_opt_in(&mut self, m: Variant, strength: Variant) -> Variant {
+	if m is ShaderMaterial {
+		let mut sm = m as ShaderMaterial;
+		sm.set_shader_parameter("haze_strength", strength);
+		if not _haze_mats.has(sm) {
+			_haze_mats.append(sm);
+		}
+	}
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _metal_mat(&mut self, set_name: GString, tint: Color, tile_m: f64, rough_mul: Variant, metal_mul: Variant, wear_top: Variant, dir: Variant, local: Variant, emission: Variant, 0: Variant, 0): Variant, normal_mul: Variant) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/" + dir + "/" + set_name;
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _metal_shader == Variant::nil() {
+		_metal_shader = Shader.new();
+		_metal_shader.code = METAL_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _metal_shader;
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("metalness_tex", load(base + "_metal" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	m.set_shader_parameter("tile_m", tile_m);
+	m.set_shader_parameter("rough_mul", rough_mul);
+	m.set_shader_parameter("metal_mul", metal_mul);
+	m.set_shader_parameter("wear_top", wear_top);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: (0.5 if geometry_merge_enabled else 0.7) * normal_mul)
+	m.set_shader_parameter("local_space", 1.0 if local else 0.0);
+	m.set_shader_parameter("emission_color", emission);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _paint_mat(&mut self, tint: Color, local: Variant) -> Variant {
+	let mut m = _metal_mat("paint", tint, 2.0, 0.8, 0.18, 0.0, "paint", local);
+	if m == Variant::nil() {
+		m = _pmat(tint, 0.45, 0.15);
+	}
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _ferris_snow_mat(&mut self, tint: Color, mode: f64, strength: f64) -> Variant {
+	let mut m = _paint_mat(tint);
+	if m is ShaderMaterial {
+		let mut sm = m as ShaderMaterial;
+		sm.set_shader_parameter("snow_mode", mode);
+		sm.set_shader_parameter("snow_strength", strength);
+		// merged geometry bakes wheel-space (XY ring plane)
+		// positions; desktop keeps the torus mesh-local XZ ring
+		// GD: sm.set_shader_parameter("snow_plane",
+		// GD: 1.0 if geometry_merge_enabled else 0.0)
+		// GD: sm.set_shader_parameter("snow_amount",
+		// GD: 1.0 if _season() == "winter" else 0.0)
+		_slope_snow_mats.append(sm);
+	}
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _paint_gentle_mat(&mut self, tint: Color, rough_base: f64, seed_v: f64, local: Variant, oil: Variant, grime_y0: Variant, tile: Variant, snow: Variant, snow_cover_floor: Variant, snow_local: Variant, snow_seed: Variant) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/paint/paint";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		let mut fb = _pmat(tint, rough_base, 0.1);
+		fb.set_meta("base_tint", tint);
+		return fb;
+	}
+	if _paint_gentle_shader == Variant::nil() {
+		_paint_gentle_shader = Shader.new();
+		_paint_gentle_shader.code = PAINT_GENTLE_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _paint_gentle_shader;
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("paint_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("paint_ao", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("paint_rough", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("paint_normal", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	m.set_shader_parameter("rough_base", rough_base);
+	m.set_shader_parameter("seed_v", seed_v);
+	m.set_shader_parameter("local_space", 1.0 if local else 0.0);
+	// car-local parts sit near y=0 in model space; lift the grime
+	// band so the stripe/pad are not uniformly dirtied
+	m.set_shader_parameter("grime_lift", 0.30 if local else 0.0);
+	m.set_shader_parameter("grime_y0", grime_y0);
+	m.set_shader_parameter("oil_amount", oil);
+	m.set_shader_parameter("tile_scale", tile);
+	if snow > 0.001 {
+		// winter snow cap (batches 56, 59): registered with the
+		// slope snow drive so sun / sparkle / shade follow the
+		// day cycle and snow_amount follows the season
+		m.set_shader_parameter("snow_strength", snow);
+		m.set_shader_parameter("snow_cover_floor", snow_cover_floor);
+		m.set_shader_parameter("snow_local", snow_local);
+		m.set_shader_parameter("snow_seed", snow_seed);
+		// GD: m.set_shader_parameter("snow_amount",
+		// GD: 1.0 if _season() == "winter" else 0.0)
+		_slope_snow_mats.append(m);
+	}
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _carousel_canopy_mat(&mut self, center: Vector2) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/paint/paint";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return _pmat(Color(0.66, 0.24, 0.20), 0.7);
+	}
+	if _canopy_shader == Variant::nil() {
+		_canopy_shader = Shader.new();
+		_canopy_shader.code = CANOPY_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _canopy_shader;
+	m.set_shader_parameter("paint_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("paint_ao", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("paint_rough", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("paint_normal", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("center", center);
+	// winter snow (batch 53): season + day-cycle driven
+	// GD: m.set_shader_parameter("snow_amount",
+	// GD: 1.0 if _season() == "winter" else 0.0)
+	_slope_snow_mats.append(m);
+	// distant attraction: canopy takes the aerial haze (69)
+	return _haze_opt_in(m);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _painted_wood_mat(&mut self, tint: Color, seed_v: f64) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut wbase = "res://assets/wood/wood";
+	let mut pbase = "res://assets/paint/paint";
+	// GD: if not ResourceLoader.exists(wbase + "_color" + suffix + ".jpg") \
+	if true { // GD: or not ResourceLoader.exists(pbase + "_color" + suffix + ".jpg"):
+	}
+	return _pmat(tint, 0.5, 0.1);
+	if _painted_wood_shader == Variant::nil() {
+		_painted_wood_shader = Shader.new();
+		_painted_wood_shader.code = PAINTED_WOOD_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _painted_wood_shader;
+	m.set_meta("base_tint", tint);
+	m.set_meta("wood_grain", true);
+	m.set_shader_parameter("wood_tex", load(wbase + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("wood_normal", load(wbase + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("wood_rough", load(wbase + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("wood_ao", load(wbase + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("paint_tex", load(pbase + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	// GD: m.set_shader_parameter("uv_offset",
+	Vector2(fmod(seed_v * 7.31, 1.0), fmod(seed_v * 3.97, 1.0)));
+	m.set_shader_parameter("seed_v", seed_v);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.4 if geometry_merge_enabled else 0.55)
+	// winter snow cap (batch 58): registered with the slope
+	// snow drive so sun / sparkle / shade follow the day
+	// cycle and snow_amount follows the season
+	m.set_shader_parameter("snow_strength", 0.95);
+	// GD: m.set_shader_parameter("snow_amount",
+	// GD: 1.0 if _season() == "winter" else 0.0)
+	_slope_snow_mats.append(m);
+	// distant attraction: horses take the aerial haze (69)
+	return _haze_opt_in(m);
+		Variant::nil()
+	}
+	#[func]
+	pub fn _line_mat(&mut self, color: Color, seed_v: f64) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/paint/paint";
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return _pmat(color, 0.7);
+	}
+	if _line_shader == Variant::nil() {
+		_line_shader = Shader.new();
+		_line_shader.code = LINE_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _line_shader;
+	m.set_meta("base_tint", color);
+	m.set_shader_parameter("paint_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("paint_ao", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("paint_rough", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("paint_normal", load(base + "_normal" + suffix + ".jpg"));
+	// GD: m.set_shader_parameter("substrate_tex",
+	load("res://assets/facade/facade2_color" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("paint_color", color);
+	m.set_shader_parameter("seed_v", seed_v);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _concrete_mat(&mut self, dir: GString, set_name: GString, tint: Color, tile: Vector2, joint: Variant, crack: Variant, seed_v: Variant) -> Variant {
+	// PC keeps the 2K maps; Web/Android (merged) and low tier use 1K.
+	let mut suffix = "_1k" if geometry_merge_enabled or quality_tier == "low" else "";
+	let mut base = "res://assets/" + dir + "/" + set_name;
+	if not ResourceLoader.exists(base + "_color" + suffix + ".jpg") {
+		return Variant::nil();
+	}
+	if _concrete_shader == Variant::nil() {
+		_concrete_shader = Shader.new();
+		_concrete_shader.code = CONCRETE_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _concrete_shader;
+	m.set_meta("base_tint", tint);
+	m.set_shader_parameter("albedo_tex", load(base + "_color" + suffix + ".jpg"));
+	m.set_shader_parameter("normal_tex", load(base + "_normal" + suffix + ".jpg"));
+	m.set_shader_parameter("roughness_tex", load(base + "_rough" + suffix + ".jpg"));
+	m.set_shader_parameter("ao_tex", load(base + "_ao" + suffix + ".jpg"));
+	m.set_shader_parameter("macro_tex", _noise_tex(7331, 0.05, 0.5, 0.9));
+	m.set_shader_parameter("tint", tint);
+	m.set_shader_parameter("tile_m", tile);
+	m.set_shader_parameter("joint_strength", joint);
+	m.set_shader_parameter("crack_strength", crack);
+	m.set_shader_parameter("seed_v", seed_v);
+	// GD: m.set_shader_parameter("normal_strength",
+	// GD: 0.55 if geometry_merge_enabled else 0.8)
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _build_materials(&mut self) -> () {
+	let mut grass_n = _normal_tex(101, 0.09, 1.6);
+	let mut conc_n = _normal_tex(202, 0.05, 1.0);
+	MATS["grass"] = _ground_mat("grass", 1.8, Color(0.70, 0.84, 0.60), 0.7);
+	if MATS["grass"] == Variant::nil() {
+		MATS["grass"] = _tmat(_noise_tex(11, 0.045, 0.22, 0.85), Color(0.30, 0.54, 0.22), 1.0, 0.0, Vector3(90, 90, 1), grass_n);
+	}
+	// translucent lawn patches scattered over the base grass (PC detail)
+	MATS["grass_park"] = _ground_mat("grass", 1.6, Color(0.82, 0.96, 0.70),;
+	// GD: 0.7, 1.0, 1.0, 0.42)
+	if MATS["grass_park"] == Variant::nil() {
+		MATS["grass_park"] = _tmat(_noise_tex(12, 0.06, 0.24, 0.8), Color(0.37, 0.59, 0.27), 1.0, 0.0, Vector3(26, 26, 1), grass_n);
+	}
+	MATS["gravel"] = _ground_mat("gravel", 1.6, Color(0.94, 0.91, 0.86), 0.9);
+	if MATS["gravel"] == Variant::nil() {
+		MATS["gravel"] = _tmat(_noise_tex(21, 0.14, 0.18, 0.95), Color(0.74, 0.68, 0.56), 1.0, 0.0, Vector3(30, 22, 1), conc_n);
+	}
+	// asphalt PBR (Asphalt 001, photo is bright grey so tinted down
+	// to road darkness; tile keeps the photo aspect)
+	MATS["asphalt"] = _concrete_mat("concrete", "asphalt",;
+	Color(0.90, 0.90, 0.94), Vector2(2.6, 1.87), 0.0, 0.8, 0.19);
+	if MATS["asphalt"] == Variant::nil() {
+		MATS["asphalt"] = _tmat(_noise_tex(31, 0.11, 0.10, 0.7), Color(0.34, 0.34, 0.36), 0.96, 0.0, Vector3(40, 4, 1), conc_n);
+	}
+	MATS["sidewalk"] = _ground_mat("paving", 3.5, Color(0.86, 0.85, 0.82), 0.8);
+	MATS["plaza"] = _ground_mat("paving", 3.5, Color(0.92, 0.89, 0.83), 0.8);
+	MATS["platform_top"] = _ground_mat("paving", 3.5, Color(0.82, 0.81, 0.78), 0.75);
+	for _gk in ["sidewalk", "plaza", "platform_top"] {
+		if MATS[_gk] == Variant::nil() {
+			MATS[_gk] = _tmat(_paving_tex(), Color(0.85, 0.83, 0.78), 0.94, 0.0, Vector3(24, 8, 1), conc_n);
+		}
+	}
+	// concrete PBR: smooth Concrete 034 (facade2 set) for light
+	// concrete, rough Concrete 048 (facade3 set) tinted down for dark;
+	// expansion joints + hairline cracks from the shader
+	MATS["concrete"] = _concrete_mat("facade", "facade2",;
+	Color(1.06, 1.00, 0.92), Vector2(2.4, 1.2), 0.8, 0.45, 0.07);
+	if MATS["concrete"] == Variant::nil() {
+		MATS["concrete"] = _tmat(_noise_tex(41, 0.05, 0.30, 0.55), Color(0.78, 0.77, 0.73), 0.95, 0.0, Vector3(6, 2, 1), conc_n);
+	}
+	MATS["concrete_dark"] = _concrete_mat("facade", "facade3",;
+	Color(1.02, 1.00, 0.97), Vector2(2.6, 2.6), 0.8, 0.55, 0.41);
+	if MATS["concrete_dark"] == Variant::nil() {
+		MATS["concrete_dark"] = _tmat(_noise_tex(42, 0.06, 0.22, 0.6), Color(0.58, 0.57, 0.54), 0.97, 0.0, Vector3(4, 2, 1), conc_n);
+	}
+	// wood PBR: Wood 051 grain (dark base, tinted up for light wood),
+	// Planks 016 decking for the alighting platform / stair treads
+	MATS["wood"] = _wood_mat("wood", Color(1.95, 1.60, 1.28), 0.8);
+	MATS["wood_dark"] = _wood_mat("wood", Color(1.10, 0.94, 0.80), 0.8,;
+	Vector2(0.37, 0.61));
+	MATS["wood_deck"] = _wood_mat("deck", Color(0.98, 0.90, 0.82), 1.8,;
+	// GD: Vector2.ZERO, 1.0)
+	// bench slats / fence top rails / handrails get their own wood
+	// variants (same summer look as wood / wood_dark) so winter can
+	// cap just those tops with snow (batch 48)
+	MATS["wood_bench"] = _wood_mat("wood", Color(1.95, 1.60, 1.28), 0.8);
+	MATS["wood_rail"] = _wood_mat("wood", Color(1.10, 0.94, 0.80), 0.8,;
+	Vector2(0.37, 0.61));
+	// stall / shop counter tops and shelves: same summer look
+	// as wood_dark, own variant so winter caps just those tops
+	// with snow (batch 49)
+	MATS["wood_counter"] = _wood_mat("wood", Color(1.10, 0.94, 0.80),;
+	// GD: 0.8, Vector2(0.37, 0.61))
+	// sign frames / lantern-post caps: same summer look as
+	// wood_dark, own variant so winter caps just those top
+	// edges with snow (batch 50)
+	MATS["wood_cap"] = _wood_mat("wood", Color(1.10, 0.94, 0.80),;
+	// GD: 0.8, Vector2(0.37, 0.61))
+	// GD: for wk in ["wood", "wood_dark", "wood_deck", "wood_bench",
+	if true { // GD: "wood_rail", "wood_counter", "wood_cap"]:
+	}
+	if MATS[wk] == Variant::nil() {
+		MATS[wk] = _tmat(_wood_tex(), Color(1, 1, 1), 0.88);
+	}
+	// winter thin snow on deck boards / stair treads (batch 47);
+	// drift cap on bench slats and a narrower cap on round rails
+	// and fence top rails (batch 48)
+	_set_snow_params(MATS["wood_deck"], 1.0, 0.0, 0.35, 0.80);
+	_set_snow_params(MATS["wood_bench"], 1.0, 1.0, 0.50, 0.88);
+	_set_snow_params(MATS["wood_rail"], 0.95, 1.0, 0.55, 0.92);
+	// counters get wiped by trade, so a thinner cap (batch 49)
+	_set_snow_params(MATS["wood_counter"], 0.85, 1.0, 0.50, 0.88);
+	// sign frame top edges / lantern caps hold a full drift
+	// cap like the bench slats (batch 50)
+	_set_snow_params(MATS["wood_cap"], 0.95, 1.0, 0.50, 0.88);
+	// sleepers: same Wood 051 grain, sun-bleached and grimy (weather),
+	// grey-brown tint; per-instance colour varies tie to tie
+	MATS["sleeper"] = _wood_mat("wood", Color(2.45, 2.28, 2.08), 0.8,;
+	Vector2(0.53, 0.29), 1.15, 0.75);
+	if MATS["sleeper"] == Variant::nil() {
+		MATS["sleeper"] = _tmat(_wood_tex(), Color(0.55, 0.47, 0.40), 0.95);
+	}
+	// bark PBR: palm trunks / fence posts / logs / OSS tree trunks,
+	// uv_scale per family keeps one tile near 1.2 m of trunk
+	MATS["bark"] = _bark_mat(Color(0.92, 0.88, 0.84), Vector2(1.0, 3.5));
+	MATS["bark_post"] = _bark_mat(Color(0.78, 0.72, 0.66), Vector2(0.45, 1.1),;
+	Vector2(0.31, 0.57));
+	MATS["bark_log"] = _bark_mat(Color(0.85, 0.80, 0.74), Vector2(1.4, 3.0),;
+	Vector2(0.63, 0.19));
+	MATS["bark_tree"] = _bark_mat(Color(0.95, 0.93, 0.90), Vector2(2.0, 2.0),;
+	Vector2(0.17, 0.83));
+	// long fence rails: many repeats along the axis so the bark grain
+	// is not smeared over tens of metres
+	MATS["bark_rail"] = _bark_mat(Color(0.80, 0.74, 0.68), Vector2(0.35, 16.0),;
+	Vector2(0.47, 0.29));
+	for bk in ["bark", "bark_post", "bark_log", "bark_tree", "bark_rail"] {
+		if MATS[bk] == Variant::nil() {
+			MATS[bk] = _tmat(_noise_tex(51, 0.10, 0.12, 0.9),;
+			Color(0.44, 0.34, 0.23), 1.0, 0.0, Vector3(2, 3, 1));
+		}
+	}
+	// winter snow cap on fence / queue rails and their post caps
+	// (batch 48); bark_post_snow is a copy so other bark_post
+	// parts (lantern / torch / flag poles, tops covered) keep
+	// their summer tops
+	MATS["bark_post_snow"] = (MATS["bark_post"] as Material).duplicate();
+	_set_snow_params(MATS["bark_rail"], 0.95, -1.0, 0.68, 0.95);
+	_set_snow_params(MATS["bark_post_snow"], 0.85, -1.0, 0.55, 0.92);
+	// entrance / exit / priority arch logs and sign posts: same
+	// summer look as bark_log / bark_post, own variants so winter
+	// caps just the crossbeam strip and post tops with snow
+	// (batch 51); the thicker arch log holds a wider strip than
+	// a fence rail, the distant wooden coaster stays summer
+	MATS["bark_log_snow"] = (MATS["bark_log"] as Material).duplicate();
+	MATS["bark_sign_post_snow"] = \;
+	// GD: (MATS["bark_post"] as Material).duplicate()
+	_set_snow_params(MATS["bark_log_snow"], 0.95, -1.0, 0.55, 0.92);
+	// GD: _set_snow_params(MATS["bark_sign_post_snow"], 0.85, -1.0,
+	// GD: 0.55, 0.92)
+	// distant wooden coaster logs take the aerial haze (batch
+	// 69); opted in after the bark_log_snow duplicate above so
+	// the near entrance-arch logs stay untouched
+	_haze_opt_in(MATS["bark_log"]);
+	// foliage: real-leaf texture (hedges/bushes) + alpha cluster cards
+	// (tree canopies); procedural noise fallback if assets are missing
+	MATS["foliage1"] = _foliage_mat("hedge", Color(0.82, 0.92, 0.78), 0.95);
+	MATS["foliage2"] = _foliage_mat("hedge", Color(0.95, 1.0, 0.84), 0.78,;
+	Vector2(0.37, 0.61));
+	MATS["foliage3"] = _foliage_mat("hedge", Color(0.66, 0.82, 0.68), 1.12,;
+	Vector2(0.71, 0.23));
+	MATS["foliage_palm"] = _palm_frond_mat(Color(0.66, 0.90, 0.62));
+	if MATS["foliage_palm"] == Variant::nil() {
+		MATS["foliage_palm"] = _foliage_mat("hedge",;
+		Color(0.80, 0.95, 0.76), 0.85, Vector2(0.13, 0.47), false, true);
+	}
+	MATS["conifer"] = _foliage_mat("hedge", Color(0.55, 0.78, 0.64), 0.72,;
+	Vector2(0.53, 0.89), false, true);
+	MATS["tree_leaf"] = _foliage_mat("leafcard", Color(0.86, 0.94, 0.82), 1.0,;
+	// GD: Vector2.ZERO, true)
+	MATS["tree_pine"] = _foliage_mat("pinecard", Color(0.88, 0.96, 0.86), 1.0,;
+	// GD: Vector2.ZERO, true, true)
+	let mut fol_fallback = {;
+	// GD: "foliage1": [61, Color(0.26, 0.52, 0.20)],
+	// GD: "foliage2": [62, Color(0.34, 0.60, 0.22)],
+	// GD: "foliage3": [63, Color(0.20, 0.46, 0.20)],
+	// GD: "foliage_palm": [62, Color(0.30, 0.56, 0.24)],
+	// GD: "conifer": [64, Color(0.16, 0.38, 0.22)],
+	// GD: "tree_leaf": [61, Color(0.30, 0.52, 0.22)],
+	// GD: "tree_pine": [64, Color(0.18, 0.40, 0.24)],
+	// GD: }
+	for fk in fol_fallback {
+		if MATS[fk] == Variant::nil() {
+			MATS[fk] = _tmat(_noise_tex(fol_fallback[fk][0], 0.16, 0.16, 1.05),;
+			// GD: fol_fallback[fk][1], 1.0, 0.0, Vector3(3, 3, 1))
+		}
+	}
+	MATS["roof"] = _tmat(_roof_tex(), Color(1, 1, 1), 0.62, 0.15, Vector3(10, 4, 1));
+	// station roof underside: dark plank ceiling (Planks 016)
+	MATS["roof_under"] = _wood_mat("deck", Color(0.72, 0.64, 0.56), 1.8,;
+	Vector2(0.41, 0.73), 1.0);
+	if MATS["roof_under"] == Variant::nil() {
+		MATS["roof_under"] = _pmat(Color(0.42, 0.34, 0.26), 0.92);
+	}
+	MATS["steel"] = _metal_mat("rail", Color(1.28, 1.30, 1.34), 0.9, 1.05, 0.85);
+	if MATS["steel"] == Variant::nil() {
+		MATS["steel"] = _pmat(Color(0.55, 0.58, 0.62), 0.38, 0.85);
+	}
+	MATS["steel_dark"] = _metal_mat("iron", Color(1.15, 1.05, 0.95), 1.1, 1.0);
+	if MATS["steel_dark"] == Variant::nil() {
+		MATS["steel_dark"] = _pmat(Color(0.28, 0.30, 0.33), 0.5, 0.7);
+	}
+	MATS["rail"] = _metal_mat("rail", Color(1.38, 1.38, 1.42), 0.4, 0.95, 0.8, 1.0);
+	if MATS["rail"] == Variant::nil() {
+		MATS["rail"] = _pmat(Color(0.72, 0.74, 0.76), 0.22, 0.95);
+	}
+	MATS["support"] = _wood_mat("wood", Color(1.45, 1.18, 0.95), 0.8,;
+	Vector2(0.63, 0.19));
+	MATS["support_dark"] = _wood_mat("wood", Color(0.98, 0.82, 0.68), 0.8,;
+	Vector2(0.17, 0.83));
+	for sk in ["support", "support_dark"] {
+		if MATS[sk] == Variant::nil() {
+			MATS[sk] = _tmat(_wood_tex(), Color(0.62, 0.50, 0.38), 0.92);
+		}
+	}
+	// winch-bicycle pedal tops: same summer look as support, own
+	// left/right variants so winter lays thin local-space snow
+	// on just those boards (batch 61); distinct seeds keep the
+	// two pedals from wearing identical frost
+	MATS["wood_pedal_l"] = _wood_mat("wood",;
+	Color(1.45, 1.18, 0.95), 0.8, Vector2(0.63, 0.19));
+	MATS["wood_pedal_r"] = _wood_mat("wood",;
+	Color(1.45, 1.18, 0.95), 0.8, Vector2(0.63, 0.19));
+	for pk in ["wood_pedal_l", "wood_pedal_r"] {
+		if MATS[pk] == Variant::nil() {
+			MATS[pk] = _tmat(_wood_tex(),;
+			Color(0.62, 0.50, 0.38), 0.92);
+		}
+	}
+	// GD: _set_snow_params(MATS["wood_pedal_l"], 0.82, 2.0,
+	// GD: 0.50, 0.88, 1.0, Vector2(14.6, 5.2))
+	// GD: _set_snow_params(MATS["wood_pedal_r"], 0.82, 2.0,
+	// GD: 0.50, 0.88, 1.0, Vector2(6.8, 15.9))
+	// winch drum barrel: same summer look as support, own
+	// variant so winter lays local-space snow on just the
+	// exposed wood strips beside the rope wraps (batch 62);
+	// cylinder -Z is world-up until merging bakes the drum
+	// into drum space (then Y-up)
+	MATS["wood_drum"] = _wood_mat("wood",;
+	Color(1.45, 1.18, 0.95), 0.8, Vector2(0.63, 0.19));
+	if MATS["wood_drum"] == Variant::nil() {
+		MATS["wood_drum"] = _tmat(_wood_tex(),;
+		Color(0.62, 0.50, 0.38), 0.92);
+	}
+	// GD: _set_snow_params(MATS["wood_drum"], 0.90, 3.0,
+	// GD: 0.45, 0.85,
+	// GD: 1.0 if geometry_merge_enabled else 2.0,
+	Vector2(18.3, 7.9));
+	// winch-drum flanges: same summer look as steel_dark, own
+	// variants so winter lays local-space snow on just the two
+	// rusted-iron discs' top edges (batch 63); cylinder -Z is
+	// world-up until merging bakes the drum into drum space
+	// (then Y-up). Distinct seeds keep the pair from matching
+	MATS["iron_flange_a"] = _metal_mat("iron",;
+	Color(1.15, 1.05, 0.95), 1.1, 1.0);
+	MATS["iron_flange_b"] = _metal_mat("iron",;
+	Color(1.15, 1.05, 0.95), 1.1, 1.0);
+	for fk2 in ["iron_flange_a", "iron_flange_b"] {
+		if MATS[fk2] == Variant::nil() {
+			MATS[fk2] = MATS["steel_dark"];
+		}
+		} else if MATS[fk2] is ShaderMaterial {
+		let mut fsm = MATS[fk2] as ShaderMaterial;
+		fsm.set_shader_parameter("snow_mode", 3.0);
+		fsm.set_shader_parameter("snow_strength", 0.90);
+		// GD: fsm.set_shader_parameter("snow_plane",
+		// GD: 1.0 if geometry_merge_enabled else 0.0)
+		// GD: fsm.set_shader_parameter("snow_seed",
+		// GD: Vector2(13.7, 4.3) if fk2 == "iron_flange_a"
+		// GD: else Vector2(6.1, 16.8))
+		// GD: fsm.set_shader_parameter("snow_amount",
+		// GD: 1.0 if _season() == "winter" else 0.0)
+		_slope_snow_mats.append(fsm);
+	}
+	// platform-corner pulley + lift-base sprocket rims: same
+	// summer look as steel_dark, own variants so winter lays
+	// local-space snow on just the two torus rims' top arcs
+	// (batch 64); torus-local -Z is world-up until merging
+	// bakes the wheels into the XY plane around their centres
+	// (then Y-up). Distinct seeds keep the pair from matching
+	MATS["iron_pulley"] = _metal_mat("iron",;
+	Color(1.15, 1.05, 0.95), 1.1, 1.0);
+	MATS["iron_sprocket"] = _metal_mat("iron",;
+	Color(1.15, 1.05, 0.95), 1.1, 1.0);
+	for pk3 in ["iron_pulley", "iron_sprocket"] {
+		if MATS[pk3] == Variant::nil() {
+			MATS[pk3] = MATS["steel_dark"];
+		}
+		} else if MATS[pk3] is ShaderMaterial {
+		let mut psm3 = MATS[pk3] as ShaderMaterial;
+		psm3.set_shader_parameter("snow_mode", 4.0);
+		psm3.set_shader_parameter("snow_strength", 0.90);
+		// GD: psm3.set_shader_parameter("snow_plane",
+		// GD: 1.0 if geometry_merge_enabled else 0.0)
+		// GD: psm3.set_shader_parameter("snow_seed",
+		// GD: Vector2(9.4, 17.2) if pk3 == "iron_pulley"
+		// GD: else Vector2(15.8, 3.6))
+		// GD: psm3.set_shader_parameter("snow_center",
+		Vector3(11.85, PLATFORM_Y + 1.10, 1.95);
+		// GD: if pk3 == "iron_pulley"
+		// GD: else Vector3(18.2, 1.35, -1.8))
+		// GD: psm3.set_shader_parameter("snow_amount",
+		// GD: 1.0 if _season() == "winter" else 0.0)
+		_slope_snow_mats.append(psm3);
+	}
+	// guide board / photo flash / shoe & badge whites: gentle paint
+	MATS["white_paint"] = _paint_gentle_mat(Color(0.94, 0.94, 0.91), 0.38, 0.71);
+	// ferris wheel painted metal: white rim/roofs, light-grey frame
+	// and spokes; local-space projection so paint rotates with wheel.
+	// Rim and gondola roofs carry a winter snow cap (batch 55),
+	// glued in local space so it turns with the wheel
+	// distant attraction: whole wheel takes the aerial haze (68)
+	MATS["ferris_rim"] = _haze_opt_in(;
+	_ferris_snow_mat(Color(1.02, 1.0, 0.96), 2.0, 0.95));
+	MATS["ferris_roof"] = _haze_opt_in(;
+	_ferris_snow_mat(Color(1.02, 1.0, 0.96), 1.0, 0.95));
+	MATS["ferris_frame"] = _haze_opt_in(;
+	_paint_mat(Color(0.72, 0.76, 0.80)));
+	MATS["ferris_support"] = _haze_opt_in(;
+	_paint_mat(Color(0.78, 0.82, 0.86), false));
+	MATS["ferris_glass"] = _haze_opt_in(_metal_mat("paint",;
+	// GD: Color(0.30, 0.44, 0.56), 2.0, 0.35, 0.7, 0.0,
+	// GD: "paint", true))
+	if MATS["ferris_glass"] == Variant::nil() {
+		MATS["ferris_glass"] = _pmat(Color(0.35, 0.48, 0.58), 0.12, 0.6);
+	}
+	MATS["cream"] = _paint_gentle_mat(Color(0.94, 0.89, 0.76), 0.42, 0.13);
+	MATS["red_paint"] = _paint_gentle_mat(Color(0.72, 0.16, 0.14), 0.30, 0.29);
+	MATS["leather"] = _tmat(_noise_tex(71, 0.20, 0.10, 0.7), Color(0.24, 0.36, 0.56), 0.95);
+	MATS["black"] = _rubber_mat(0.0, Color(1.22, 1.22, 1.26));
+	if MATS["black"] == Variant::nil() {
+		MATS["black"] = _pmat(Color(0.13, 0.13, 0.14), 0.7, 0.2);
+	}
+	MATS["tire"] = _rubber_mat(1.0, Color(0.98, 0.98, 1.02));
+	if MATS["tire"] == Variant::nil() {
+		MATS["tire"] = _pmat(Color(0.10, 0.10, 0.11), 0.95);
+	}
+	MATS["glass"] = _plastic_glass_mat(1.0, Color(0.30, 0.42, 0.52), 0.37);
+	// dispatch-panel trim yellow: vivid gentle paint, visibility kept
+	MATS["yellow"] = _paint_gentle_mat(Color(0.92, 0.72, 0.16), 0.34, 0.83);
+	// platform safety lines: worn line paint over concrete
+	MATS["white_line"] = _line_mat(Color(0.93, 0.93, 0.90), 0.0);
+	MATS["yellow_line"] = _line_mat(Color(0.92, 0.72, 0.16), 0.47);
+	MATS["orange"] = _paint_gentle_mat(Color(0.88, 0.50, 0.15), 0.36, 0.97);
+	MATS["teal_paint"] = _paint_gentle_mat(Color(0.16, 0.42, 0.45), 0.40, 0.53);
+	// facade PBR (Plaster 001 / Concrete 034 / Concrete 048) with
+	// shader window grid; procedural grid remains as fallback
+	MATS["facade1"] = _facade_mat("facade1", Color(0.98, 0.86, 0.70),;
+	Color(0.16, 0.26, 0.36), Vector2(2.2, 2.2), 11.0);
+	if MATS["facade1"] == Variant::nil() {
+		MATS["facade1"] = _tmat(_facade_tex(Color(0.60, 0.53, 0.43), Color(0.16, 0.26, 0.36), 8, 10, 1001), Color(1, 1, 1), 0.85);
+	}
+	MATS["facade2"] = _facade_mat("facade2", Color(0.82, 0.94, 1.05),;
+	Color(0.12, 0.22, 0.34), Vector2(2.4, 1.2), 23.0);
+	if MATS["facade2"] == Variant::nil() {
+		MATS["facade2"] = _tmat(_facade_tex(Color(0.48, 0.54, 0.60), Color(0.12, 0.22, 0.34), 10, 12, 1002), Color(1, 1, 1), 0.6, 0.2);
+	}
+	MATS["facade3"] = _facade_mat("facade3", Color(1.38, 1.32, 1.22),;
+	Color(0.18, 0.30, 0.40), Vector2(2.6, 2.6), 37.0);
+	if MATS["facade3"] == Variant::nil() {
+		MATS["facade3"] = _tmat(_facade_tex(Color(0.66, 0.61, 0.52), Color(0.18, 0.30, 0.40), 7, 9, 1003), Color(1, 1, 1), 0.88);
+	}
+	// brick PBR (Bricks 051) on the same window-grid shader, so brick
+	// buildings get recessed windows + evening lit windows too;
+	// procedural brick remains as fallback
+	MATS["brick"] = _facade_mat("brick", Color(1.14, 1.06, 1.00),;
+	Color(0.15, 0.24, 0.34), Vector2(3.0, 3.0), 53.0);
+	if MATS["brick"] == Variant::nil() {
+		MATS["brick"] = _tmat(_brick_tex(), Color(1, 1, 1), 0.92, 0.0, Vector3(4, 4, 1));
+	}
+	// rooftop clutter (batch 36): the skyline roofs were one pale
+	// concrete slab with paler concrete boxes/tanks melting into it.
+	// Real roofs read as a dark asphalt membrane with seams, chipped
+	// painted-metal water tanks, rusted iron, and grey/beige HVAC
+	// boxes -- all reusing the CC0 sets already in the ledger
+	// (Asphalt 001 / PaintedMetal 011 / MetalPlates 012 / Concrete
+	// 048), so no new assets. Picks are hashed from position in
+	// _detail_building, never extra rng draws.
+	MATS["roof_membrane"] = _concrete_mat("concrete", "asphalt",;
+	Color(0.98, 0.95, 0.90), Vector2(3.0, 2.16), 0.85, 0.35, 0.31);
+	if MATS["roof_membrane"] is ShaderMaterial {
+		// skyline roof slab takes the aerial haze with its facade
+		// GD: (MATS["roof_membrane"] as ShaderMaterial) \
+		.set_shader_parameter("haze_strength", 1.0);
+	}
+	if MATS["roof_membrane"] == Variant::nil() {
+		MATS["roof_membrane"] = MATS["concrete_dark"];
+	}
+	// tanks / HVAC melt with their facades (batch 68); the
+	// antenna gets its own iron variant so the shared near
+	// steel_dark hardware stays untouched
+	MATS["roof_tank1"] = _haze_opt_in(;
+	_paint_mat(Color(0.60, 0.67, 0.65), false));
+	MATS["roof_tank2"] = _haze_opt_in(;
+	_paint_mat(Color(0.78, 0.75, 0.68), false));
+	MATS["roof_tank3"] = _haze_opt_in(;
+	_metal_mat("iron", Color(1.32, 1.06, 0.84), 1.4));
+	if MATS["roof_tank3"] == Variant::nil() {
+		MATS["roof_tank3"] = MATS["steel_dark"];
+	}
+	MATS["roof_hvac1"] = _haze_opt_in(;
+	_paint_gentle_mat(Color(0.56, 0.60, 0.64), 0.52, 0.41));
+	MATS["roof_hvac2"] = _haze_opt_in(;
+	_paint_gentle_mat(Color(0.69, 0.63, 0.51), 0.56, 0.59));
+	MATS["roof_antenna"] = _haze_opt_in(;
+	_metal_mat("iron", Color(1.15, 1.05, 0.95), 1.1, 1.0));
+	if MATS["roof_antenna"] == Variant::nil() {
+		MATS["roof_antenna"] = MATS["steel_dark"];
+	}
+	MATS["roof_box"] = _concrete_mat("facade", "facade3",;
+	// GD: Color(1.02, 1.00, 0.97), Vector2(2.6, 2.6), 0.8,
+	// GD: 0.55, 0.41)
+	if MATS["roof_box"] is ShaderMaterial {
+		// GD: (MATS["roof_box"] as ShaderMaterial) \
+		.set_shader_parameter("haze_strength", 1.0);
+	}
+	if MATS["roof_box"] == Variant::nil() {
+		MATS["roof_box"] = MATS["concrete_dark"];
+	}
+	MATS["roof_penthouse"] = _concrete_mat("facade", "facade3",;
+	Color(1.00, 0.91, 0.78), Vector2(2.2, 2.2), 0.0, 0.6, 0.73);
+	if MATS["roof_penthouse"] is ShaderMaterial {
+		// GD: (MATS["roof_penthouse"] as ShaderMaterial) \
+		.set_shader_parameter("haze_strength", 1.0);
+	}
+	if MATS["roof_penthouse"] == Variant::nil() {
+		MATS["roof_penthouse"] = MATS["concrete"];
+	}
+	// red aviation beacon on the roof antennas: dim by day, bright
+	// from evening (energy driven in _update_daylight like the
+	// car running lights)
+	let mut beacon = StandardMaterial3D.new();
+	beacon.albedo_color = Color(0.45, 0.06, 0.05);
+	beacon.roughness = 0.35;
+	beacon.emission_enabled = true;
+	beacon.emission = Color(1.0, 0.10, 0.07);
+	beacon.emission_energy_multiplier = 0.25;
+	MATS["roof_beacon"] = beacon;
+	let mut cl = _tmat(_chainlink_tex(), Color(1, 1, 1), 0.45, 0.7, Vector3(24, 1.4, 1));
+	cl.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR;
+	cl.alpha_scissor_threshold = 0.45;
+	cl.cull_mode = BaseMaterial3D.CULL_DISABLED;
+	MATS["chainlink"] = cl;
+	// ancient-ruins expedition palette
+	// rough-hewn stone blocks (Bricks 076A): warm tint lifts the
+	// grey-green photo toward the old sandstone palette; the dark
+	// variant shares the world projection so courses stay continuous
+	MATS["stone"] = _stone_mat("block", Color(1.38, 1.24, 1.02), 2.4, 0.55);
+	MATS["stone_dark"] = _stone_mat("block", Color(0.96, 0.89, 0.76), 2.4, 0.65);
+	if MATS["stone"] == Variant::nil() {
+		MATS["stone"] = _tmat(_noise_tex(81, 0.07, 0.20, 0.8), Color(0.72, 0.66, 0.55), 0.97, 0.0, Vector3(3, 3, 1), conc_n);
+	}
+	if MATS["stone_dark"] == Variant::nil() {
+		MATS["stone_dark"] = _tmat(_noise_tex(82, 0.08, 0.16, 0.85), Color(0.55, 0.50, 0.42), 0.98, 0.0, Vector3(3, 3, 1), conc_n);
+	}
+	// stone lantern roofs: same summer look as stone, own
+	// variant so winter caps just those roofs with snow while
+	// the pyramid / statues / pillars stay bare (batch 50)
+	MATS["stone_cap"] = _stone_mat("block", Color(1.38, 1.24, 1.02),;
+	// GD: 2.4, 0.55)
+	if MATS["stone_cap"] == Variant::nil() {
+		MATS["stone_cap"] = MATS["stone"];
+	}
+	} else if MATS["stone_cap"] is ShaderMaterial {
+		// GD: (MATS["stone_cap"] as ShaderMaterial).set_shader_parameter(
+		// GD: "snow_strength", 1.0)
+	}
+	// promenade / path curbs (batch 71): same photographed stone
+	// at a tighter tile so the grain reads on a 24 cm block, a
+	// touch greyer than the ruins masonry, winter snow cap on
+	// the top face like the lantern roofs
+	MATS["curb_stone"] = _stone_mat("block", Color(1.95, 1.86, 1.64),;
+	// GD: 2.4, 0.25)
+	if MATS["curb_stone"] == Variant::nil() {
+		MATS["curb_stone"] = MATS["stone_dark"];
+	}
+	} else if MATS["curb_stone"] is ShaderMaterial {
+		// GD: (MATS["curb_stone"] as ShaderMaterial).set_shader_parameter(
+		// GD: "snow_strength", 0.9)
+	}
+	// natural boulders (Rock 051 + Moss 002 mats on top), split from
+	// the carved masonry so scattered rocks read as weathered rock
+	MATS["rock"] = _rock_mat();
+	if MATS["rock"] == Variant::nil() {
+		MATS["rock"] = _tmat(_noise_tex(87, 0.10, 0.18, 0.9), Color(0.52, 0.50, 0.44), 0.98, 0.0, Vector3(3, 3, 1), conc_n);
+	}
+	// promenade / paths: mossy medieval cobbles (real tile 1.25 x 2.5 m)
+	MATS["sandstone"] = _ground_mat("cobble", 2.5, Color(0.72, 0.70, 0.66), 1.0, 0.5);
+	if MATS["sandstone"] == Variant::nil() {
+		MATS["sandstone"] = _tmat(_paving_tex(), Color(0.82, 0.72, 0.54), 0.95, 0.0, Vector3(18, 6, 1), conc_n);
+	}
+	MATS["dirt"] = _ground_mat("dirt", 3.2, Color(0.86, 0.82, 0.76), 0.95);
+	if MATS["dirt"] == Variant::nil() {
+		MATS["dirt"] = _tmat(_noise_tex(83, 0.10, 0.16, 0.9), Color(0.62, 0.52, 0.38), 1.0, 0.0, Vector3(24, 18, 1), conc_n);
+	}
+	// canvas PBR (Fabric 061): alighting canopy + shop awning
+	MATS["canvas"] = _canvas_mat();
+	if MATS["canvas"] == Variant::nil() {
+		MATS["canvas"] = _tmat(_noise_tex(84, 0.16, 0.10, 0.6), Color(0.78, 0.70, 0.54), 0.95);
+	}
+	// washi/frosted-glass lampshades (Paper 001): lantern posts,
+	// stone lanterns and the canopy hanging lanterns share one
+	// material whose lit uniform follows the daylight cycle
+	MATS["lampshade"] = _lampshade_mat();
+	if MATS["lampshade"] == Variant::nil() {
+		let mut fb = _pmat(Color(1.0, 0.82, 0.52), 0.4);
+		fb.emission_enabled = true;
+		fb.emission = Color(1.0, 0.76, 0.42);
+		fb.emission_energy_multiplier = 1.2;
+		MATS["lampshade"] = fb;
+	}
+	// station hanging lamps: photographed gold metal (Metal 048 A)
+	// tinted down to aged brass for the shades, frosted-glass bulbs
+	// (Paper 001 reuse) whose lit uniform follows the daylight cycle
+	// the scan is pale mirror gold (roughness ~0.09): deepen the tint
+	// and roughen it so the shades read as aged brass, not silver
+	MATS["lamp_brass"] = _metal_mat("brass", Color(0.80, 0.50, 0.19),;
+	// GD: 0.35, 5.0, 0.78)
+	if MATS["lamp_brass"] == Variant::nil() {
+		MATS["lamp_brass"] = _pmat(Color(0.72, 0.55, 0.26), 0.32, 0.85);
+	}
+	MATS["lamp_bulb"] = _bulb_mat();
+	if MATS["lamp_bulb"] == Variant::nil() {
+		let mut bb = _pmat(Color(1.0, 0.93, 0.74), 0.35);
+		bb.emission_enabled = true;
+		bb.emission = Color(1.0, 0.90, 0.68);
+		bb.emission_energy_multiplier = 1.1;
+		MATS["lamp_bulb"] = bb;
+	}
+	// animated water + torch flame (procedural shaders, no assets):
+	// basin/pond/pool surface, fountain variant with rim foam,
+	// falling jets/spray, flame. Daylight cycle drives sky tint,
+	// rain rings, winter ice and flame glow in _update_daylight
+	MATS["water"] = _water_mat(false);
+	MATS["water_fountain"] = _water_mat(true);
+	MATS["water_fall"] = _water_fall_mat();
+	MATS["flame"] = _flame_mat();
+	// car headlight / taillight lenses: dirty-glass PBR (Plastic
+	// 018 B maps) tinted warm cream / red. Emission follows the
+	// daylight cycle in _update_daylight: dim running lights by
+	// day, bright from evening (coasters keep lights on for safety,
+	// so they never go fully dark like the lanterns)
+	MATS["headlight"] = _plastic_glass_mat(1.0,;
+	Color(1.0, 0.93, 0.74), 0.61, 0.55);
+	MATS["taillight"] = _plastic_glass_mat(1.0,;
+	Color(0.85, 0.16, 0.13), 0.83, 0.45);
+	// thatch PBR (ThatchedRoof 001A): station/shop roofs slope along
+	// Z, shrine roofs along X (course banding axis differs)
+	MATS["thatch"] = _roof_mat(0.0);
+	MATS["thatch_shrine"] = _roof_mat(1.0);
+	for tk in ["thatch", "thatch_shrine"] {
+		if MATS[tk] == Variant::nil() {
+			MATS[tk] = _tmat(_noise_tex(85, 0.22, 0.14, 1.0),;
+			Color(0.66, 0.55, 0.34), 1.0, 0.0, Vector3(8, 3, 1));
+		}
+	}
+	// bamboo PBR (Bamboo 001 B): one photographed culm per pole
+	MATS["bamboo"] = _bamboo_rope_mat("bamboo", "bamboo",;
+	Color(1.06, 1.0, 0.92), 0.0, 0.42);
+	if MATS["bamboo"] == Variant::nil() {
+		MATS["bamboo"] = _pmat(Color(0.72, 0.62, 0.38), 0.85);
+	}
+	// gold parts (finials, wheel hubs, emblems, badges) share the
+	// photographed Metal 048 A brass, tinted brighter than the lamp
+	// shades; local-space projection so moving hubs/badges carry
+	// their grain instead of swimming through a world texture.
+	// Metalness stays low and roughness high: at full metal the
+	// small parts only mirror sky/ground and read black or white
+	// outdoors, losing the gold entirely
+	MATS["gold"] = _metal_mat("brass", Color(1.10, 0.82, 0.34),;
+	// GD: 0.22, 5.5, 0.38, 0.0, "metal", true,
+	Color(0, 0, 0), 0.2);
+	if MATS["gold"] == Variant::nil() {
+		MATS["gold"] = _pmat(Color(0.85, 0.64, 0.22), 0.35, 0.75);
+	}
+	MATS["moss"] = _moss_mat();
+	if MATS["moss"] == Variant::nil() {
+		MATS["moss"] = _tmat(_noise_tex(86, 0.18, 0.14, 1.0), Color(0.32, 0.52, 0.26), 1.0, 0.0, Vector3(2, 2, 1));
+	}
+	// leather PBR (Leather 023): seats, lap-bar cushion, bike saddle
+	MATS["leather"] = _leather_mat(Color(1.14, 1.05, 0.95));
+	if MATS["leather"] == Variant::nil() {
+		MATS["leather"] = _tmat(_noise_tex(87, 0.18, 0.08, 0.6), Color(0.48, 0.32, 0.20), 0.82);
+	}
+	MATS["leather_dark"] = _leather_mat(Color(0.42, 0.40, 0.44));
+	if MATS["leather_dark"] == Variant::nil() {
+		MATS["leather_dark"] = _pmat(Color(0.13, 0.13, 0.14), 0.7, 0.2);
+	}
+	// trolley seat leather with local-space winter snow (batch
+	// 59): the bench top is brushed thin by riders (patchy frost
+	// in the seams), the backrest / headrest top edges hold a
+	// thicker cap, and the lap-bar cushion is handled thin like
+	// the seat. The cushion capsule's model-space up is +X until
+	// merging bakes it into pivot space (then +Y), hence the
+	// mode switch on geometry_merge_enabled.
+	MATS["leather_seat"] = _leather_mat(Color(1.14, 1.05, 0.95),;
+	// GD: 0.78, 0.28, 1.0, Vector2(3.1, 7.7))
+	if MATS["leather_seat"] == Variant::nil() {
+		MATS["leather_seat"] = MATS["leather"];
+	}
+	MATS["leather_seat_dark"] = _leather_mat(;
+	// GD: Color(0.42, 0.40, 0.44), 0.78, 0.28, 1.0,
+	Vector2(5.3, 2.9));
+	if MATS["leather_seat_dark"] == Variant::nil() {
+		MATS["leather_seat_dark"] = MATS["leather_dark"];
+	}
+	MATS["leather_back"] = _leather_mat(Color(1.14, 1.05, 0.95),;
+	// GD: 0.95, 0.48, 1.0, Vector2(9.2, 4.4))
+	if MATS["leather_back"] == Variant::nil() {
+		MATS["leather_back"] = MATS["leather"];
+	}
+	MATS["leather_back_dark"] = _leather_mat(;
+	// GD: Color(0.42, 0.40, 0.44), 0.95, 0.48, 1.0,
+	Vector2(1.8, 11.1));
+	if MATS["leather_back_dark"] == Variant::nil() {
+		MATS["leather_back_dark"] = MATS["leather_dark"];
+	}
+	MATS["leather_cushion"] = _leather_mat(Color(1.14, 1.05, 0.95),;
+	// GD: 0.68, 0.22, 1.0 if geometry_merge_enabled else 2.0,
+	Vector2(6.6, 8.8));
+	if MATS["leather_cushion"] == Variant::nil() {
+		MATS["leather_cushion"] = MATS["leather"];
+	}
+	// winch-bicycle saddle / grips with local-space winter snow
+	// (batch 60): the saddle is brushed thin where the operator
+	// sits, and the grips keep only a faint frosting because
+	// hands knock most snow off. Grip cylinders are rotated
+	// x=+90 degrees (world-up = model -Z, snow_local 3) until
+	// merging bakes them into scene space (then Y-up, mode 1).
+	MATS["leather_bike_saddle"] = _leather_mat(;
+	// GD: Color(1.14, 1.05, 0.95), 0.95, 0.55, 1.0,
+	Vector2(12.4, 3.6));
+	if MATS["leather_bike_saddle"] == Variant::nil() {
+		MATS["leather_bike_saddle"] = MATS["leather"];
+	}
+	MATS["leather_bike_grip"] = _leather_mat(;
+	// GD: Color(1.14, 1.05, 0.95), 0.68, 0.28,
+	// GD: 1.0 if geometry_merge_enabled else 3.0,
+	Vector2(4.9, 13.7));
+	if MATS["leather_bike_grip"] == Variant::nil() {
+		MATS["leather_bike_grip"] = MATS["leather"];
+	}
+	// pedal straps (batch 61): shoes brush them every revolution,
+	// so only a thin local-space frosting lodges in the seams;
+	// left/right seeds keep the pair from matching exactly
+	MATS["leather_bike_strap_l"] = _leather_mat(;
+	// GD: Color(1.14, 1.05, 0.95), 0.58, 0.12, 1.0,
+	Vector2(16.1, 8.4));
+	if MATS["leather_bike_strap_l"] == Variant::nil() {
+		MATS["leather_bike_strap_l"] = MATS["leather"];
+	}
+	MATS["leather_bike_strap_r"] = _leather_mat(;
+	// GD: Color(1.14, 1.05, 0.95), 0.58, 0.12, 1.0,
+	Vector2(9.7, 17.3));
+	if MATS["leather_bike_strap_r"] == Variant::nil() {
+		MATS["leather_bike_strap_r"] = MATS["leather"];
+	}
+	// rope PBR (Rope 001): diagonal hemp strands as helical twist
+	MATS["rope"] = _bamboo_rope_mat("rope", "rope",;
+	Color(1.32, 1.22, 1.04), 1.0, 0.75);
+	if MATS["rope"] == Variant::nil() {
+		MATS["rope"] = _pmat(Color(0.70, 0.60, 0.42), 0.95);
+	}
+	// winch-drum rope wraps: same summer look as rope, own
+	// variant so winter lays local-space snow between the
+	// strands (batch 62); torus -Z is world-up until merging
+	// bakes the wraps into drum space (then Y-up)
+	MATS["rope_drum"] = _bamboo_rope_mat("rope", "rope",;
+	Color(1.32, 1.22, 1.04), 1.0, 0.75);
+	if MATS["rope_drum"] == Variant::nil() {
+		MATS["rope_drum"] = _pmat(Color(0.70, 0.60, 0.42), 0.95);
+	}
+	if MATS["rope_drum"] is ShaderMaterial {
+		let mut rope_targets = [MATS["rope_drum"]];
+		if MATS["rope_drum"].has_meta("cyl_mat") {
+			// GD: rope_targets.append(
+			// GD: MATS["rope_drum"].get_meta("cyl_mat"))
+		}
+		for rt in rope_targets {
+			let mut rsm = rt as ShaderMaterial;
+			rsm.set_shader_parameter("snow_strength", 0.90);
+			// GD: rsm.set_shader_parameter("snow_local",
+			// GD: 1.0 if geometry_merge_enabled else 2.0)
+			// GD: rsm.set_shader_parameter("snow_seed",
+			Vector2(11.9, 19.4));
+			// GD: rsm.set_shader_parameter("snow_amount",
+			// GD: 1.0 if _season() == "winter" else 0.0)
+			_slope_snow_mats.append(rsm);
+		}
+	}
+	// carved-sign palette: cracked/mossy stone slab, gilt lettering, dark bronze
+	// weathered rock slab (Rock 030): fine grain keeps the gilt
+	// carved lettering readable; only a whisper of moss
+	let mut sign_n = _normal_tex(91, 0.09, 1.3);
+	MATS["sign_stone"] = _stone_mat("slab", Color(1.14, 1.02, 0.85), 2.6, 0.22);
+	MATS["sign_stone_dark"] = _stone_mat("slab", Color(0.76, 0.70, 0.60), 2.6, 0.30);
+	if MATS["sign_stone"] == Variant::nil() {
+		MATS["sign_stone"] = _tmat(_sign_stone_tex(), Color(0.92, 0.88, 0.82), 0.96, 0.0, Vector3.ONE, sign_n);
+	}
+	if MATS["sign_stone_dark"] == Variant::nil() {
+		MATS["sign_stone_dark"] = _tmat(_sign_stone_tex(), Color(0.62, 0.58, 0.52), 0.97, 0.0, Vector3.ONE, sign_n);
+	}
+	// sign slabs only ever form sign boards, so winter snow can
+	// rest on their top edge directly; the carved faces stay
+	// clear and the lettering readable (batch 50)
+	for sk in ["sign_stone", "sign_stone_dark"] {
+		if MATS[sk] is ShaderMaterial {
+			// GD: (MATS[sk] as ShaderMaterial).set_shader_parameter(
+			// GD: "snow_strength", 0.9)
+		}
+	}
+	// gilt lettering / dark bronze / brass plate: same Metal 048 A
+	// family at three tints, so every gold-coloured part in the
+	// park reads as one metal; lettering keeps its faint glow
+	MATS["gold_letter"] = _metal_mat("brass", Color(1.15, 0.88, 0.36),;
+	// GD: 0.18, 4.5, 0.35, 0.0, "metal", true,
+	Color(0.85, 0.58, 0.18) * 0.22, 0.2);
+	if MATS["gold_letter"] == Variant::nil() {
+		let mut gl = _pmat(Color(1.0, 0.78, 0.34), 0.28, 0.70);
+		gl.emission_enabled = true;
+		gl.emission = Color(0.85, 0.58, 0.18);
+		gl.emission_energy_multiplier = 0.22;
+		MATS["gold_letter"] = gl;
+	}
+	MATS["bronze_dark"] = _metal_mat("brass", Color(0.38, 0.30, 0.20),;
+	// GD: 0.22, 6.0, 0.40, 0.0, "metal", true,
+	Color(0, 0, 0), 0.2);
+	if MATS["bronze_dark"] == Variant::nil() {
+		MATS["bronze_dark"] = _pmat(Color(0.30, 0.21, 0.11), 0.45, 0.75);
+	}
+	MATS["vermilion_letter"] = _paint_gentle_mat(;
+	Color(0.82, 0.30, 0.16), 0.38, 0.61);
+	MATS["brass_plate"] = _metal_mat("brass", Color(0.95, 0.76, 0.38),;
+	// GD: 0.30, 5.5, 0.38, 0.0, "metal", true,
+	Color(0, 0, 0), 0.2);
+	if MATS["brass_plate"] == Variant::nil() {
+		MATS["brass_plate"] = _pmat(Color(0.72, 0.55, 0.26), 0.32, 0.85);
+	}
+	if quality_tier == "high" or quality_tier == "ultra" {
+		// finer surface grain on desktop: repeat procedural textures a
+		// little more often (signs/facades keep their authored scale)
+		// GD: for key in ["grass", "grass_park", "gravel", "asphalt", "sidewalk",
+		// GD: "plaza", "platform_top", "concrete", "concrete_dark", "wood",
+		// GD: "wood_dark", "bark", "foliage1", "foliage2", "foliage3",
+		// GD: "conifer", "roof", "support", "support_dark", "stone",
+		if true { // GD: "stone_dark", "sandstone", "dirt", "canvas", "thatch", "moss"]:
+		}
+		let mut mm = MATS[key] as StandardMaterial3D;
+		// GD: if mm:  # ground PBR shader materials keep world scale
+		mm.uv1_scale = Vector3(mm.uv1_scale.x * 1.45, mm.uv1_scale.y * 1.45, 1.0);
+	}
+	// winter path snow (batch 46): thin cover over dirt / gravel /
+	// cobble / paving, snow held in the joints, frozen-damp stone
+	// where it wears through. [cover_scale, joint, uncovered tint,
+	// uncovered mix]; snow_amount itself follows the season
+	let mut path_snow = {;
+	// GD: "dirt": [0.90, 0.20, 0.35, Color(0.72, 0.74, 0.82), 0.50],
+	// GD: "gravel": [0.75, 0.12, 0.55, Color(0.78, 0.80, 0.88), 0.45],
+	// GD: "sandstone": [0.45, 0.04, 0.85, Color(0.74, 0.76, 0.86), 0.42],
+	// GD: "sidewalk": [0.40, 0.02, 0.85, Color(0.80, 0.82, 0.90), 0.40],
+	// GD: "plaza": [0.40, 0.02, 0.85, Color(0.80, 0.82, 0.90), 0.40],
+	// GD: "platform_top": [0.30, 0.0, 0.70, Color(0.80, 0.82, 0.90), 0.35],
+	// GD: }
+	for pk in path_snow {
+		if MATS.get(pk) is ShaderMaterial {
+			let mut pm3 = MATS[pk] as ShaderMaterial;
+			// GD: pm3.set_shader_parameter("snow_cover_scale",
+			// GD: path_snow[pk][0])
+			// GD: pm3.set_shader_parameter("snow_cover_bias",
+			// GD: path_snow[pk][1])
+			pm3.set_shader_parameter("snow_joint", path_snow[pk][2]);
+			// GD: pm3.set_shader_parameter("snow_uncovered_tint",
+			// GD: path_snow[pk][3])
+			// GD: pm3.set_shader_parameter("snow_uncovered_mix",
+			// GD: path_snow[pk][4])
+		}
+	}
+	// GD: for live_key in ["foliage1", "foliage2", "foliage3", "foliage_palm",
+	// GD: "conifer", "tree_leaf", "tree_pine", "grass", "grass_park",
+	if true { // GD: "headlight", "taillight"]:
+	}
+	_mark_live(MATS[live_key]);
+	}
+	#[func]
+	pub fn boxm(&mut self, parent: Gd<Node>, pos: Vector3, size: Vector3, material: Variant, rot: Variant) -> Variant {
+	let mut mi = MeshInstance3D.new();
+	if material != Variant::nil() and material.has_meta("wood_grain") {
+		let mut wm = _wood_box_mesh(size, pos);
+		wm.surface_set_material(0, material);
+		mi.mesh = wm;
+	}
+	} else {
+		let mut bm = BoxMesh.new();
+		bm.size = size;
+		bm.material = material;
+		mi.mesh = bm;
+	}
+	mi.position = pos;
+	mi.rotation = rot;
+	parent.add_child(mi);
+	return mi;
+		Variant::nil()
+	}
+	#[func]
+	pub fn cylm(&mut self, parent: Gd<Node>, pos: Vector3, r_top: f64, r_bot: f64, height: f64, material: Variant, rot: Variant, seg: Variant) -> Variant {
+	if material != Variant::nil() and material.has_meta("cyl_mat") {
+		material = material.get_meta("cyl_mat");
+	}
+	let mut mi = MeshInstance3D.new();
+	let mut cm = CylinderMesh.new();
+	cm.top_radius = r_top;
+	cm.bottom_radius = r_bot;
+	cm.height = height;
+	cm.radial_segments = seg;
+	cm.material = material;
+	mi.mesh = cm;
+	mi.position = pos;
+	mi.rotation = rot;
+	parent.add_child(mi);
+	return mi;
+		Variant::nil()
+	}
+	#[func]
+	pub fn spherem(&mut self, parent: Gd<Node>, pos: Vector3, radius: f64, material: Variant, scale_v: Variant) -> Variant {
+	let mut mi = MeshInstance3D.new();
+	let mut sm = SphereMesh.new();
+	sm.radius = radius;
+	sm.height = radius * 2.0;
+	sm.radial_segments = 20;
+	sm.rings = 12;
+	sm.material = material;
+	mi.mesh = sm;
+	mi.position = pos;
+	mi.scale = scale_v;
+	parent.add_child(mi);
+	return mi;
+		Variant::nil()
+	}
+	#[func]
+	pub fn beam(&mut self, parent: Gd<Node>, p1: Vector3, p2: Vector3, r: f64, material: Variant, seg: Variant) -> Variant {
+	if material != Variant::nil() and material.has_meta("cyl_mat") {
+		material = material.get_meta("cyl_mat");
+	}
+	let mut dir = p2 - p1;
+	let mut len = dir.length();
+	let mut mi = MeshInstance3D.new();
+	let mut cm = CylinderMesh.new();
+	cm.top_radius = r;
+	cm.bottom_radius = r;
+	cm.height = len;
+	cm.radial_segments = seg;
+	cm.material = material;
+	mi.mesh = cm;
+	mi.position = (p1 + p2) * 0.5;
+	if len > 0.001 {
+		mi.basis = Basis(Quaternion(Vector3.UP, dir / len));
+	}
+	parent.add_child(mi);
+	return mi;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _mark_live(&mut self, m: Variant) -> () {
+	if m {
+		// GD: _live_mats[m.get_rid()] = true
+	}
+	}
+	#[func]
+	pub fn _merge_key(&mut self, m: Variant, cast_shadow: i64) -> Variant {
+	if m == Variant::nil() {
+		return "Variant::nil()|%d" % cast_shadow;
+	}
+	if _live_mats.has(m.get_rid()) {
+		return "live|%s|%d" % [str(m.get_rid()), cast_shadow];
+	}
+	let mut sm = m as StandardMaterial3D;
+	if sm == Variant::nil() {
+		return "mat|%s|%d" % [str(m.get_rid()), cast_shadow];
+	}
+	let mut parts = [;
+	// GD: str(sm.albedo_texture.get_rid()) if sm.albedo_texture else "-",
+	// GD: str(sm.normal_texture.get_rid()) if sm.normal_texture else "-",
+	// GD: str(sm.emission_texture.get_rid()) if sm.emission_texture else "-",
+	// GD: str(sm.uv1_scale), str(sm.uv1_offset),
+	// GD: sm.texture_repeat, sm.texture_filter,
+	// GD: snappedf(sm.roughness, 0.1), snappedf(sm.metallic, 0.1),
+	// GD: snappedf(sm.metallic_specular, 0.1),
+	// GD: sm.transparency, snappedf(sm.alpha_scissor_threshold, 0.05),
+	// GD: sm.cull_mode, sm.shading_mode, sm.depth_draw_mode,
+	// GD: sm.no_depth_test,
+	// GD: sm.emission_enabled, str(sm.emission),
+	// GD: snappedf(sm.emission_energy_multiplier, 0.05),
+	// GD: sm.normal_enabled, snappedf(sm.normal_scale, 0.1),
+	// GD: sm.vertex_color_use_as_albedo, cast_shadow,
+	// GD: ]
+	let mut key = "";
+	for p in parts {
+		key += str(p) + "|";
+	}
+	return key;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _merge_material(&mut self, m: Variant) -> Variant {
+	// clone with white albedo; the real albedo is baked into vertex colours
+	if m == Variant::nil() {
+		let mut d = StandardMaterial3D.new();
+		d.vertex_color_use_as_albedo = true;
+		return d;
+	}
+	if _live_mats.has(m.get_rid()) {
+		return m;
+	}
+	let mut sm = m as StandardMaterial3D;
+	if sm == Variant::nil() {
+		return m;
+	}
+	let mut cm = sm.duplicate() as StandardMaterial3D;
+	cm.albedo_color = Color.WHITE;
+	cm.vertex_color_use_as_albedo = true;
+	cm.roughness = snappedf(sm.roughness, 0.1);
+	cm.metallic = snappedf(sm.metallic, 0.1);
+	return cm;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _relative_transform(&mut self, root: Gd<Node>, node: Gd<Node>) -> Variant {
+	// node transform in root-local space, computed from the parent chain
+	// (works before the subtree enters the tree, unlike global_transform)
+	let mut chain = [];
+	let mut n = node;
+	while n != Variant::nil() and n != root {
+		chain.append(n);
+		n = n.get_parent();
+	}
+	let mut xf = Transform3D.IDENTITY;
+	for i in range(chain.size() - 1, -1, -1) {
+		let mut n3 = chain[i] as Node3D;
+		if n3 {
+			xf = xf * n3.transform;
+		}
+	}
+	return xf;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _merge_subtree(&mut self, root: Gd<Node3D>, exclude: Variant) -> () {
+	if root == Variant::nil() or not geometry_merge_enabled {
+		return;
+	}
+	let mut excluded = {};
+	for e in exclude {
+		if e is Node {
+			// GD: excluded[(e as Node).get_instance_id()] = true
+		}
+	}
+	let mut targets = [];
+	let mut stack = [];
+	for ch in root.get_children() {
+		stack.append(ch);
+	}
+	while not stack.is_empty() {
+		let mut n = stack.pop_back();
+		if excluded.has(n.get_instance_id()) {
+			continue;
+		}
+		if n is MeshInstance3D and (n as MeshInstance3D).skin == Variant::nil() {
+			// skinned meshes (Quaternius people) are never baked/merged;
+			// never free a mesh that carries an excluded descendant
+			let mut carries = false;
+			for e in exclude {
+				if e is Node and n.is_ancestor_of(e as Node) {
+					carries = true;
+					break;
+				}
+			}
+			if not carries {
+				targets.append(n);
+			}
+		}
+		for ch in n.get_children() {
+			stack.append(ch);
+		}
+	}
+	if targets.size() <= 1 {
+		return;
+	}
+	let mut groups = {}  # key -> {mat, cast, tool, ranges, vcount};
+	for mi_v in targets {
+		let mut mi = mi_v as MeshInstance3D;
+		if mi.mesh == Variant::nil() {
+			continue;
+		}
+		let mut rel = _relative_transform(root, mi);
+		for si in mi.mesh.get_surface_count() {
+			let mut m = mi.get_surface_override_material(si);
+			if m == Variant::nil() {
+				m = mi.mesh.surface_get_material(si);
+			}
+			let mut key = _merge_key(m, int(mi.cast_shadow));
+			if not groups.has(key) {
+				let mut tool = SurfaceTool.new();
+				tool.begin(Mesh.PRIMITIVE_TRIANGLES);
+				groups[key] = {"mat": _merge_material(m),;
+				// GD: "cast": int(mi.cast_shadow), "tool": tool,
+				// GD: "ranges": [], "vcount": 0}
+			}
+			let mut g = groups[key];
+			let mut tool = g["tool"];
+			let mut before = g["vcount"];
+			tool.append_from(mi.mesh, si, rel);
+			// vertex count of the appended surface
+			let mut arrays = mi.mesh.surface_get_arrays(si);
+			let mut vc = (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size();
+			g["vcount"] = before + vc;
+			let mut albedo = Color.WHITE;
+			if m is StandardMaterial3D and not _live_mats.has(m.get_rid()) {
+				albedo = (m as StandardMaterial3D).albedo_color;
+			}
+			// GD: (g["ranges"] as Array).append([before, vc, albedo,
+			mi.has_meta("merged_vc")]);
+		}
+	}
+	for mi_v in targets {
+		let mut mi = mi_v as MeshInstance3D;
+		if mi.get_parent() {
+			mi.get_parent().remove_child(mi);
+		}
+		mi.free();
+	}
+	for key in groups {
+		let mut g = groups[key];
+		if int(g["vcount"]) == 0 {
+			continue;
+		}
+		let mut am = (g["tool"] as SurfaceTool).commit();
+		if am == Variant::nil() {
+			continue;
+		}
+		// bake albedo into vertex colours (append_from leaves them black,
+		// or copies the baked colours of an already-merged mesh)
+		let mut arrays = am.surface_get_arrays(0);
+		let mut colors = PackedColorArray();
+		if arrays[Mesh.ARRAY_COLOR] != Variant::nil() {
+			colors = arrays[Mesh.ARRAY_COLOR];
+		}
+		if colors.size() != int(g["vcount"]) {
+			colors.resize(int(g["vcount"]));
+		}
+		for r in g["ranges"] {
+			let mut start = r[0];
+			let mut count = r[1];
+			let mut albedo = r[2];
+			if r[3] {
+				for i in range(start, start + count) {
+					colors[i] = colors[i] * albedo;
+				}
+			}
+			} else {
+			for i in range(start, start + count) {
+				colors[i] = albedo;
+			}
+		}
+		arrays[Mesh.ARRAY_COLOR] = colors;
+		let mut final = ArrayMesh.new();
+		final.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
+		final.surface_set_material(0, g["mat"]);
+		let mut merged = MeshInstance3D.new();
+		merged.mesh = final;
+		merged.cast_shadow = g["cast"] as GeometryInstance3D.ShadowCastingSetting;
+		merged.set_meta("merged_vc", true);
+		root.add_child(merged);
+	}
+	}
+	#[func]
+	pub fn _merge_scene_static(&mut self) -> () {
+	// merge everything static in the scene; dynamic subtrees are merged
+	// per moving part at build time and excluded here
+	let mut exclude = [track_root, decor_root, c2_root, ferris_wheel, pc_detail_root,;
+	// GD: motor_node, crank_node, drum_node, build_ghost, rain_node,
+	// GD: wait_sign_root, wait2_sign_root, wait_sign_mid_root, cloud_root]
+	if avatar.has("node") {
+		exclude.append(avatar["node"]);
+	}
+	for car in cars + train2_cars + c2_cars {
+		exclude.append(car);
+	}
+	for g in gate_pivots + c2_gate_pivots {
+		exclude.append(g["pivot"]);
+	}
+	for cover in gate_covers {
+		exclude.append(cover);
+	}
+	for e in gate_config_roots + gate_lane_roots {
+		exclude.append(e[0]);
+	}
+	for kind in panel_buttons {
+		exclude.append(panel_buttons[kind]["node"]);
+	}
+	for e in name_signs {
+		exclude.append(e["node"]);
+	}
+	// dynamic signs are rebuilt on language switch and snow cover toggles
+	// by season: neither may be baked into the static merged geometry
+	for e in dynamic_signs {
+		if is_instance_valid(e["node"]) {
+			exclude.append(e["node"]);
+		}
+	}
+	if snow_ground_root {
+		exclude.append(snow_ground_root);
+	}
+	if terrain_root {
+		exclude.append(terrain_root);
+	}
+	if snow_node {
+		exclude.append(snow_node);
+	}
+	for p in passengers {
+		exclude.append(p["node"]);
+	}
+	for st in staff {
+		if st.has("node") {
+			exclude.append(st["node"]);
+		}
+	}
+	_merge_subtree(self, exclude);
+	}
+	#[func]
 	pub fn _prefab_pts(&mut self, lv: i64) -> Variant {
 	// Course shape per prefab level. The station straight stays put (the
 	// platform and gates are built around it); higher levels lift higher,
@@ -191,25 +2040,88 @@ impl Main {
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
 		parent.add_child(mmi);
 	}
-	// sleepers (wood ties)
-	let mut sl_mesh = BoxMesh.new();
-	sl_mesh.size = Vector3(1.28, 0.07, 0.24) if steel else Vector3(1.5, 0.09, 0.27);
-	sl_mesh.material = MATS["steel_dark"] if steel else MATS["wood_dark"];
+	// sleepers (wood ties): metre-UV box so the weathered grain runs
+	// along the tie at real scale; per-instance colour so no two ties
+	// weather alike. Steel courses keep rusted-iron ties.
+	let mut sl_size = Vector3(1.28, 0.07, 0.24) if steel \;
+	// GD: else Vector3(1.5, 0.09, 0.27)
+	let mut sl_mesh = Variant::nil();
+	if steel {
+		let mut bm = BoxMesh.new();
+		bm.size = sl_size;
+		bm.material = MATS["steel_dark"];
+		sl_mesh = bm;
+	}
+	} else {
+		let mut am = _wood_box_mesh(sl_size, Vector3(0.31, 0.17, 0.53));
+		am.surface_set_material(0, MATS["sleeper"]);
+		sl_mesh = am;
+	}
 	let mut sstep = 0.58;
 	let mut scount = int(length / sstep);
 	let mut smm = MultiMesh.new();
 	smm.transform_format = MultiMesh.TRANSFORM_3D;
+	smm.use_colors = true;
 	smm.mesh = sl_mesh;
 	smm.instance_count = scount;
+	let mut tie_rng = RandomNumberGenerator.new();
+	tie_rng.seed = 4242 + slot * 131;
 	for i in scount {
 		let mut s = float(i) * sstep;
 		let mut fr = _frame_at(slot, s);
 		smm.set_instance_transform(i, Transform3D(fr["basis"], fr["pos"]));
+		let mut v = tie_rng.randf_range(0.78, 1.12);
+		// GD: smm.set_instance_color(i, Color(v, v * tie_rng.randf_range(0.94, 1.0),
+		// GD: v * tie_rng.randf_range(0.88, 0.98)))
 	}
 	let mut smmi = MultiMeshInstance3D.new();
 	smmi.multimesh = smm;
 	smmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
 	parent.add_child(smmi);
+	// tie plates + bolt heads under each rail (rusted iron hardware)
+	let mut plate_mesh = BoxMesh.new();
+	plate_mesh.size = Vector3(0.20, 0.018, 0.30);
+	plate_mesh.material = MATS["steel_dark"];
+	let mut pmm2 = MultiMesh.new();
+	pmm2.transform_format = MultiMesh.TRANSFORM_3D;
+	pmm2.mesh = plate_mesh;
+	pmm2.instance_count = scount * 2;
+	let mut bolt_mesh = CylinderMesh.new();
+	bolt_mesh.top_radius = 0.021;
+	bolt_mesh.bottom_radius = 0.021;
+	bolt_mesh.height = 0.022;
+	bolt_mesh.radial_segments = 6;
+	bolt_mesh.material = MATS["steel_dark"];
+	let mut bmm = MultiMesh.new();
+	bmm.transform_format = MultiMesh.TRANSFORM_3D;
+	bmm.mesh = bolt_mesh;
+	bmm.instance_count = scount * 8;
+	let mut top_y = sl_size.y * 0.5;
+	for i in scount {
+		let mut s = float(i) * sstep;
+		let mut fr = _frame_at(slot, s);
+		let mut basis = fr["basis"];
+		let mut p = fr["pos"];
+		for k in 2 {
+			let mut sx = -0.45 if k == 0 else 0.45;
+			// GD: pmm2.set_instance_transform(i * 2 + k, Transform3D(basis,
+			// GD: p + basis * Vector3(sx, top_y + 0.004, 0)))
+			for bx in [-0.065, 0.065] {
+				for bz in [-0.10, 0.10] {
+					let mut bi = (i * 2 + k) * 4 + (0 if bx < 0 else 2) \;
+					// GD: + (0 if bz < 0 else 1)
+					// GD: bmm.set_instance_transform(bi, Transform3D(basis,
+					// GD: p + basis * Vector3(sx + bx, top_y + 0.016, bz)))
+				}
+			}
+		}
+	}
+	for mmx in [pmm2, bmm] {
+		let mut mmi2 = MultiMeshInstance3D.new();
+		mmi2.multimesh = mmx;
+		mmi2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
+		parent.add_child(mmi2);
+	}
 	// centre spine under the ties
 	let mut spine_mesh = BoxMesh.new();
 	spine_mesh.size = Vector3(0.30, 0.22, 0.40) if steel else Vector3(0.34, 0.16, 0.40);
@@ -229,6 +2141,7 @@ impl Main {
 	pmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
 	parent.add_child(pmmi);
 	// A-frame supports with cross bracing + concrete footings
+	let mut foot_spots = []  # [foot pos, ring radius] (76);
 	let mut sup_mat = MATS["steel_dark"] if steel else MATS["support"];
 	let mut sup_dark = MATS["steel"] if steel else MATS["support_dark"];
 	let mut sup_r = 0.075 if steel else 0.11;
@@ -252,6 +2165,7 @@ impl Main {
 					let mut foot = Vector3(p.x, _terrain_height_at(p.x, p.z), p.z) + side * ps;
 					beam(parent, foot + Vector3(0, 0.06, 0), p + side * ps + Vector3(0, -0.18, 0), 0.07, sup_mat);
 					boxm(parent, foot + Vector3(0, 0.07, 0), Vector3(0.5, 0.14, 0.5), MATS["stone"]);
+					foot_spots.append([foot, 0.78]);
 				}
 				beam(parent, p - side * 0.6 + Vector3(0, -0.20, 0), p + side * 0.6 + Vector3(0, -0.20, 0), 0.05, sup_dark);
 			}
@@ -277,6 +2191,8 @@ impl Main {
 		beam(parent, foot_r + Vector3(0, 0.2, 0), ml, 0.04, sup_dark);
 		boxm(parent, foot_l + Vector3(0, 0.14, 0), Vector3(0.8, 0.28, 0.8), MATS["stone"]);
 		boxm(parent, foot_r + Vector3(0, 0.14, 0), Vector3(0.8, 0.28, 0.8), MATS["stone"]);
+		foot_spots.append([foot_l, 1.12]);
+		foot_spots.append([foot_r, 1.12]);
 		beam(parent, top - side * 0.75, top + side * 0.75, 0.07, sup_dark);
 		s += 3.6;
 	}
@@ -325,6 +2241,9 @@ impl Main {
 	for lx in [-0.5, 0.5] {
 		for lz in [-0.55, 0.55] {
 			beam(parent, motor + Vector3(lx, -0.4, lz), Vector3(motor.x + lx, 0.05, motor.z + lz), 0.06, MATS["support_dark"]);
+			// GD: foot_spots.append([Vector3(motor.x + lx,
+			// GD: _terrain_height_at(motor.x + lx, motor.z + lz),
+			// GD: motor.z + lz), 0.55])
 		}
 	}
 	// station brake fins
@@ -334,6 +2253,137 @@ impl Main {
 		boxm(parent, bp + Vector3(0, 0.02, 0), Vector3(0.08, 0.30, 0.8), MATS["steel_dark"]);
 	}
 	_build_gimmick_structures(parent, slot, offset);
+	// Batch 76: damp soil / moss / gravel ring (prop-base
+	// mode 3) around every support footing, so legs no longer
+	// stab straight into grass or dirt. One MultiMesh inside
+	// the track subtree: rebuilt with the course (level-up /
+	// editor preview), merged/Web safe (+1 visible per built
+	// coaster), seasonal leaf litter / snow / wet darkening
+	// ride the shared prop-base material drive.
+	let mut feet = [];
+	for fs in foot_spots {
+		if not _path_blocked(fs[0]) {
+			feet.append(fs);
+		}
+	}
+	if not feet.is_empty() {
+		let mut frng = RandomNumberGenerator.new();
+		frng.seed = 20261276 + slot * 131;
+		let mut fmm = MultiMesh.new();
+		fmm.transform_format = MultiMesh.TRANSFORM_3D;
+		fmm.use_colors = true;
+		fmm.mesh = _tree_base_mesh();
+		fmm.instance_count = feet.size();
+		for i in feet.size() {
+			let mut fp = feet[i][0];
+			let mut rad = feet[i][1];
+			// sit on the local ground layer (dirt yard /
+			// promenade paving / grass), following terrain
+			let mut lp = fp - offset;
+			let mut gy = 0.010;
+			if absf(lp.x) < 48.0 and lp.z > 19.5 and lp.z < 26.9 {
+				gy = 0.064;
+			}
+			} else if absf(lp.x) < 20.0 and lp.z > -26.0 and lp.z < 19.5 {
+			gy = 0.052;
+		}
+		gy = maxf(gy, fp.y + 0.008);
+		let mut fbasis = Basis(Vector3.UP, frng.randf() * std::f64::consts::TAU) \;
+		// GD: .scaled(Vector3(rad * frng.randf_range(0.92, 1.08),
+		// GD: 0.30, rad * frng.randf_range(0.92, 1.08)))
+		// GD: fmm.set_instance_transform(i, Transform3D(fbasis,
+		Vector3(fp.x, gy, fp.z)));
+		let mut ftv = frng.randf_range(0.88, 1.10);
+		// GD: fmm.set_instance_color(i, Color(
+		// GD: ftv * frng.randf_range(0.95, 1.04), ftv,
+		// GD: ftv * frng.randf_range(0.92, 1.0),
+		// GD: 3.0 + frng.randf() * 0.9))
+		let mut fnode = MultiMeshInstance3D.new();
+		fnode.name = "SupportBases";
+		fnode.multimesh = fmm;
+		fnode.material_override = _prop_base_material();
+		fnode.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
+		fnode.custom_aabb = AABB(Vector3(-60, -1, -50) + offset,;
+		Vector3(120, 4, 90));
+		parent.add_child(fnode);
+		print("[support-bases] slot=", slot, " rings=", feet.size());
+	}
+	}
+	#[func]
+	pub fn _cloud_puff_mat(&mut self, seed_v: f64, radius: f64, alpha_v: f64) -> Variant {
+	if _cloud_shader == Variant::nil() {
+		_cloud_shader = Shader.new();
+		_cloud_shader.code = CLOUD_SHADER;
+	}
+	let mut m = ShaderMaterial.new();
+	m.shader = _cloud_shader;
+	m.set_shader_parameter("puff_seed", seed_v);
+	m.set_shader_parameter("puff_radius", radius);
+	m.set_shader_parameter("puff_alpha", alpha_v);
+	cloud_mats.append(m);
+	return m;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _build_horizon(&mut self) -> () {
+	// one ArrayMesh: far disc + two tree-line ribbons (batch 66)
+	let mut verts = PackedVector3Array();
+	let mut uvs = PackedVector2Array();
+	let mut normals = PackedVector3Array();
+	// far ground disc under the park slab, rim far past every
+	// camera far plane so only haze colour ever meets the sky
+	let mut seg = 128;
+	let mut radius = 950.0;
+	for i in seg {
+		let mut a0 = std::f64::consts::TAU * float(i) / float(seg);
+		let mut a1 = std::f64::consts::TAU * float(i + 1) / float(seg);
+		verts.append(Vector3(0, -0.25, 0));
+		verts.append(Vector3(cos(a0) * radius, -0.25, sin(a0) * radius));
+		verts.append(Vector3(cos(a1) * radius, -0.25, sin(a1) * radius));
+		for k in 3 {
+			uvs.append(Vector2(0, 0));
+			normals.append(Vector3.UP);
+		}
+	}
+	// tree-line ribbons inside / just past the slab edge
+	for spec in [[185.0, 26.0, 1.0], [255.0, 36.0, 2.0]] {
+		let mut r = spec[0];
+		let mut h = spec[1];
+		let mut kind = spec[2];
+		let mut n = 360;
+		for i in n {
+			let mut a0 = std::f64::consts::TAU * float(i) / float(n);
+			let mut a1 = std::f64::consts::TAU * float(i + 1) / float(n);
+			let mut p0 = Vector3(cos(a0) * r, -1.0, sin(a0) * r);
+			let mut p1 = Vector3(cos(a1) * r, -1.0, sin(a1) * r);
+			let mut p2 = Vector3(cos(a1) * r, h, sin(a1) * r);
+			let mut p3 = Vector3(cos(a0) * r, h, sin(a0) * r);
+			verts.append_array([p0, p1, p2, p0, p2, p3]);
+			// GD: for uv in [Vector2(kind, 0), Vector2(kind, 0),
+			// GD: Vector2(kind, 1), Vector2(kind, 0),
+			if true { // GD: Vector2(kind, 1), Vector2(kind, 1)]:
+			}
+			uvs.append(uv);
+			normals.append(Vector3(-cos(a0), 0, -sin(a0)));
+		}
+	}
+	let mut arrays = [];
+	arrays.resize(Mesh.ARRAY_MAX);
+	arrays[Mesh.ARRAY_VERTEX] = verts;
+	arrays[Mesh.ARRAY_TEX_UV] = uvs;
+	arrays[Mesh.ARRAY_NORMAL] = normals;
+	let mut mesh = ArrayMesh.new();
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
+	let mut sh = Shader.new();
+	sh.code = HORIZON_SHADER;
+	horizon_mat = ShaderMaterial.new();
+	horizon_mat.shader = sh;
+	mesh.surface_set_material(0, horizon_mat);
+	let mut mi = MeshInstance3D.new();
+	mi.name = "Horizon";
+	mi.mesh = mesh;
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
+	add_child(mi);
 	}
 	#[func]
 	pub fn _build_environment(&mut self) -> () {
@@ -359,9 +2409,6 @@ impl Main {
 	// soft cloud clusters drifting high above the park
 	cloud_root = Node3D.new();
 	add_child(cloud_root);
-	cloud_mat = _pmat(Color(0.97, 0.98, 1.0, 0.82), 1.0);
-	cloud_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA;
-	cloud_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED;
 	let mut cr = RandomNumberGenerator.new();
 	cr.seed = 20261215;
 	for i in 14 {
@@ -369,26 +2416,30 @@ impl Main {
 		let mut cz = cr.randf_range(-150.0, 90.0);
 		let mut cy = cr.randf_range(52.0, 78.0);
 		for j in cr.randi_range(3, 6) {
-			let mut puff = spherem(cloud_root,;
-			// GD: Vector3(cx + cr.randf_range(-9.0, 9.0), cy + cr.randf_range(-1.2, 1.2),
-			// GD: cz + cr.randf_range(-4.0, 4.0)),
-			cr.randf_range(4.5, 9.0), cloud_mat, Vector3(1.7, 0.38, 1.0));
+			let mut puff_pos = Vector3(cx + cr.randf_range(-9.0, 9.0),;
+			// GD: cy + cr.randf_range(-1.2, 1.2), cz + cr.randf_range(-4.0, 4.0))
+			let mut puff_r = cr.randf_range(4.5, 9.0);
+			// seed/alpha from indices only: no extra RNG draws, so the
+			// cluster placement and drift stay exactly as before
+			let mut puff = spherem(cloud_root, puff_pos, puff_r,;
+			// GD: _cloud_puff_mat(float(i * 7 + j) * 0.618,
+			// GD: puff_r, 0.82 + 0.18 * fmod(float(i * 13 + j * 7) * 0.37, 1.0)),
+			Vector3(1.7, 0.38, 1.0));
 			puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
 		}
 	}
 	let mut we = WorldEnvironment.new();
 	let mut env = Environment.new();
 	let mut sky = Sky.new();
-	let mut psm = ProceduralSkyMaterial.new();
+	// batch 65 custom sky (see SKY_SHADER); radiance kept small:
+	// ambient/reflection only need the broad gradient, and the
+	// day cycle re-renders it as the sun moves
+	sky.radiance_size = Sky.RADIANCE_SIZE_128;
+	let mut psm = ShaderMaterial.new();
+	let mut sky_shader = Shader.new();
+	sky_shader.code = SKY_SHADER;
+	psm.shader = sky_shader;
 	sky_mat = psm;
-	psm.sky_top_color = Color(0.20, 0.42, 0.66);
-	psm.sky_horizon_color = Color(0.62, 0.74, 0.84);
-	psm.sky_curve = 0.10;
-	psm.ground_bottom_color = Color(0.29, 0.30, 0.28);
-	psm.ground_horizon_color = Color(0.55, 0.64, 0.68);
-	psm.energy_multiplier = 1.05;
-	psm.sun_angle_max = 18.0;
-	psm.sun_curve = 0.06;
 	sky.sky_material = psm;
 	env.sky = sky;
 	env.background_mode = Environment.BG_SKY;
@@ -422,6 +2473,10 @@ impl Main {
 	env.fog_depth_begin = float(q["fog_begin"]);
 	env.fog_depth_end = float(q["fog_end"]);
 	env.fog_depth_curve = 1.15;
+	// depth fog at sky depth would paint the whole sky the fog
+	// colour (the washed-out noon / uniform peach evening); the
+	// sky shader carries its own horizon haze instead (batch 65)
+	env.fog_sky_affect = 0.0;
 	env.fog_height = 18.0;
 	env.fog_height_density = 0.0012;
 	if RenderingServer.get_current_rendering_method() == "forward_plus" {
@@ -460,6 +2515,7 @@ impl Main {
 	boxm(self, Vector3(56, 0.025, -4.5), Vector3(28, 0.05, 11), MATS["dirt"]);
 	boxm(self, Vector3(66.5, 0.035, 11.0), Vector3(4.4, 0.05, 24.5), MATS["sandstone"]);
 	boxm(self, Vector3(40.5, 0.035, 8.0), Vector3(3.6, 0.05, 30.0), MATS["sandstone"]);
+	_build_horizon()  # far disc + tree lines hide the slab edge (66);
 	_build_park();
 	_build_ruins();
 	_build_ferris();
@@ -470,9 +2526,533 @@ impl Main {
 	_build_rain();
 	_build_snow();
 	_build_kenney_nature();
+	_build_grass_blades();
+	_build_path_edges();
 	if not geometry_merge_enabled {
 		_build_pc_detail();
 	}
+	// GD: _build_tree_bases()  # after detail trees so their bases count too
+	// GD: _build_prop_bases()  # batch 73: hedge/bench/lantern ground rings
+	}
+	#[func]
+	pub fn _grass_blade_mesh(&mut self) -> Variant {
+	// one tuft: 9 tapered, bent blades fanning from a point.
+	// UV.y carries height fraction (wind sway + tip colour),
+	// vertex colour carries per-blade shade variation.
+	let mut verts = PackedVector3Array();
+	let mut norms = PackedVector3Array();
+	let mut uvs = PackedVector2Array();
+	let mut cols = PackedColorArray();
+	let mut idx = PackedInt32Array();
+	let mut r = RandomNumberGenerator.new();
+	r.seed = 70070;
+	for b in 9 {
+		let mut ang = std::f64::consts::TAU * float(b) / 9.0 + r.randf_range(-0.25, 0.25);
+		let mut dir = Vector3(cos(ang), 0, sin(ang));
+		let mut side = Vector3(-sin(ang), 0, cos(ang));
+		let mut h = r.randf_range(0.22, 0.38);
+		let mut lean = r.randf_range(0.06, 0.20);
+		let mut w0 = r.randf_range(0.011, 0.017);
+		let mut shade = r.randf_range(0.78, 1.12);
+		let mut base_i = verts.size();
+		// three rows: base, mid (bent), tip point
+		let mut rows = [;
+		// GD: [dir * 0.015, w0, 0.0],
+		// GD: [dir * lean * 0.45 + Vector3(0, h * 0.55, 0), w0 * 0.62, 0.55],
+		// GD: [dir * lean + Vector3(0, h, 0), 0.0, 1.0],
+		// GD: ]
+		for row in rows {
+			let mut c = row[0];
+			let mut w = row[1];
+			let mut vf = row[2];
+			if w > 0.0 {
+				verts.append(c - side * w);
+				verts.append(c + side * w);
+				uvs.append(Vector2(0, vf));
+				uvs.append(Vector2(1, vf));
+				cols.append(Color(shade, shade, shade));
+				cols.append(Color(shade, shade, shade));
+				norms.append(Vector3.UP);
+				norms.append(Vector3.UP);
+			}
+			} else {
+			verts.append(c);
+			uvs.append(Vector2(0.5, vf));
+			cols.append(Color(shade, shade, shade));
+			norms.append(Vector3.UP);
+		}
+		// GD: idx.append_array([base_i, base_i + 1, base_i + 2,
+		// GD: base_i + 1, base_i + 3, base_i + 2,
+		// GD: base_i + 2, base_i + 3, base_i + 4])
+	}
+	let mut arrays = [];
+	arrays.resize(Mesh.ARRAY_MAX);
+	arrays[Mesh.ARRAY_VERTEX] = verts;
+	arrays[Mesh.ARRAY_NORMAL] = norms;
+	arrays[Mesh.ARRAY_TEX_UV] = uvs;
+	arrays[Mesh.ARRAY_COLOR] = cols;
+	arrays[Mesh.ARRAY_INDEX] = idx;
+	let mut mesh = ArrayMesh.new();
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
+	return mesh;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _build_grass_blades(&mut self) -> () {
+	// Batch 70: near-ground grass tufts as ONE MultiMesh (one
+	// visible GeometryInstance, merged/Web safe). Blades sway in
+	// the vertex shader, shrink away with distance (no far
+	// shimmer), recolour per season and bury under winter snow.
+	// Placement hugs path edges, flower beds and fence lines --
+	// never on walking surfaces (checked against _path_blocked
+	// with a margin, so audit_path cannot worsen).
+	let mut sh = Shader.new();
+	sh.code = """;
+	}
+	#[func]
+	pub fn _curb_mesh(&mut self) -> Variant {
+	// unit curb block: length 1 along x, height 1, depth 1,
+	// base at y=0, top corners chamfered so the row catches a
+	// highlight instead of a hard box edge. Instance scale sets
+	// the real size (~0.93 x 0.13 x 0.24 m).
+	let mut prof = [Vector2(-0.5, 0.0), Vector2(0.5, 0.0),;
+	// GD: Vector2(0.5, 0.70), Vector2(0.33, 1.0),
+	// GD: Vector2(-0.33, 1.0), Vector2(-0.5, 0.70)]
+	let mut verts = PackedVector3Array();
+	let mut norms = PackedVector3Array();
+	let mut uvs = PackedVector2Array();
+	let mut cols = PackedColorArray();
+	let mut idx = PackedInt32Array();
+	let mut quad = func(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:;
+	let mut n = (b - a).cross(c - a).normalized();
+	let mut base_i = verts.size();
+	for v in [a, b, c, d] {
+		verts.append(v);
+		norms.append(n);
+		cols.append(Color.WHITE);
+	}
+	// GD: uvs.append_array([Vector2(0, 0), Vector2(1, 0),
+	Vector2(1, 1), Vector2(0, 1)]);
+	// GD: idx.append_array([base_i, base_i + 1, base_i + 2,
+	// GD: base_i, base_i + 2, base_i + 3])
+	for i in prof.size() {
+		let mut p0 = prof[i];
+		let mut p1 = prof[(i + 1) % prof.size()];
+		// GD: quad.call(Vector3(-0.5, p0.y, p0.x), Vector3(0.5, p0.y, p0.x),
+		Vector3(0.5, p1.y, p1.x), Vector3(-0.5, p1.y, p1.x));
+	}
+	for sx in [-0.5, 0.5] {
+		let mut c0 = Vector3(sx, 0.45, 0.0);
+		for i in prof.size() {
+			let mut p0 = prof[i];
+			let mut p1 = prof[(i + 1) % prof.size()];
+			let mut a = Vector3(sx, p0.y, p0.x);
+			let mut b = Vector3(sx, p1.y, p1.x);
+			if sx < 0.0 {
+				quad.call(c0, b, a, a);
+			}
+			} else {
+			quad.call(c0, a, b, b);
+		}
+	}
+	let mut arrays = [];
+	arrays.resize(Mesh.ARRAY_MAX);
+	arrays[Mesh.ARRAY_VERTEX] = verts;
+	arrays[Mesh.ARRAY_NORMAL] = norms;
+	arrays[Mesh.ARRAY_TEX_UV] = uvs;
+	arrays[Mesh.ARRAY_COLOR] = cols;
+	arrays[Mesh.ARRAY_INDEX] = idx;
+	let mut mesh = ArrayMesh.new();
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
+	return mesh;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _leaf_mesh(&mut self) -> Variant {
+	// one fallen leaf: pointed oval along z, edges curled up a
+	// little, centre vein ridge. UV.x across, UV.y along.
+	let mut rows = [[-0.5, 0.0], [-0.28, 0.30], [0.0, 0.42],;
+	// GD: [0.28, 0.30], [0.5, 0.0]]
+	let mut verts = PackedVector3Array();
+	let mut norms = PackedVector3Array();
+	let mut uvs = PackedVector2Array();
+	let mut cols = PackedColorArray();
+	let mut idx = PackedInt32Array();
+	for ri in rows.size() {
+		let mut z = rows[ri][0];
+		let mut w = rows[ri][1];
+		let mut vf = float(ri) / float(rows.size() - 1);
+		if w <= 0.0 {
+			verts.append(Vector3(0, 0.012, z));
+			norms.append(Vector3.UP);
+			uvs.append(Vector2(0.5, vf));
+			cols.append(Color.WHITE);
+		}
+		} else {
+		for sx in [-1.0, 0.0, 1.0] {
+			let mut lift = 0.05 if sx != 0.0 else 0.0;
+			verts.append(Vector3(sx * w, lift, z));
+			norms.append(Vector3(-sx * 0.35, 1.0, 0).normalized());
+			uvs.append(Vector2(0.5 + sx * 0.5, vf));
+			cols.append(Color.WHITE);
+		}
+	}
+	// row vertex offsets: 0 | 1 2 3 | 4 5 6 | 7 8 9 | 10
+	// GD: idx.append_array([0, 2, 1, 0, 3, 2,
+	// GD: 1, 2, 5, 1, 5, 4, 2, 3, 6, 2, 6, 5,
+	// GD: 4, 5, 8, 4, 8, 7, 5, 6, 9, 5, 9, 8,
+	// GD: 7, 8, 10, 8, 9, 10])
+	let mut arrays = [];
+	arrays.resize(Mesh.ARRAY_MAX);
+	arrays[Mesh.ARRAY_VERTEX] = verts;
+	arrays[Mesh.ARRAY_NORMAL] = norms;
+	arrays[Mesh.ARRAY_TEX_UV] = uvs;
+	arrays[Mesh.ARRAY_COLOR] = cols;
+	arrays[Mesh.ARRAY_INDEX] = idx;
+	let mut mesh = ArrayMesh.new();
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
+	return mesh;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _build_path_edges(&mut self) -> () {
+	// Batch 71: curb stones + fallen leaves along the path /
+	// lawn boundary. Both are single MultiMeshes (+2 visible
+	// instances, merged/Web safe). Curbs sit just outside the
+	// walking surface with gaps at the entrance spurs; leaves
+	// hug the curb line on the grass side with a few blown
+	// onto the path edge, never in the walking band, so
+	// audit_path cannot worsen.
+	let mut r = RandomNumberGenerator.new();
+	r.seed = 20261271;
+	// ---- curb stones ----
+	let mut runs = [;
+	// promenade north edge (gaps at the two entrance spurs)
+	// GD: [Vector3(-47.5, 0, 19.52), Vector3(-15.1, 0, 19.52)],
+	// GD: [Vector3(-10.5, 0, 19.52), Vector3(7.9, 0, 19.52)],
+	// GD: [Vector3(13.1, 0, 19.52), Vector3(47.5, 0, 19.52)],
+	// promenade south edge
+	// GD: [Vector3(-47.5, 0, 26.88), Vector3(47.5, 0, 26.88)],
+	// east entrance spur sides
+	// GD: [Vector3(8.18, 0, 18.75), Vector3(8.18, 0, 19.45)],
+	// GD: [Vector3(12.82, 0, 18.75), Vector3(12.82, 0, 19.45)],
+	// east paths (second-coaster side) both edges
+	// GD: [Vector3(38.62, 0, -6.8), Vector3(38.62, 0, 19.45)],
+	// GD: [Vector3(42.38, 0, -6.8), Vector3(42.38, 0, 19.45)],
+	// GD: [Vector3(64.22, 0, -1.1), Vector3(64.22, 0, 19.45)],
+	// GD: [Vector3(68.78, 0, -1.1), Vector3(68.78, 0, 19.45)],
+	// GD: ]
+	let mut curbs = []  # [pos, yaw, len, height];
+	for run in runs {
+		let mut a = run[0];
+		let mut b = run[1];
+		let mut dir = (b - a).normalized();
+		let mut side = Vector3(-dir.z, 0, dir.x);
+		let mut total = a.distance_to(b);
+		let mut s = 0.49;
+		while s < total - 0.4 {
+			// GD: if r.randf() > 0.015:  # rare missing / replaced stone
+			let mut pos = a + dir * s \;
+			// GD: + side * r.randf_range(-0.016, 0.016)
+			let mut h = r.randf_range(0.10, 0.135);
+			if r.randf() < 0.06 {
+				h *= 0.62  # sunken stone;
+			}
+			curbs.append([pos, atan2(-dir.z, dir.x);
+			// GD: + r.randf_range(-0.012, 0.012),
+			r.randf_range(0.88, 0.95), h]);
+			s += 0.985;
+		}
+	}
+	let mut cmm = MultiMesh.new();
+	cmm.transform_format = MultiMesh.TRANSFORM_3D;
+	cmm.use_colors = true;
+	cmm.mesh = _curb_mesh();
+	cmm.instance_count = curbs.size();
+	for i in curbs.size() {
+		let mut pos2 = curbs[i][0];
+		let mut basis = Basis(Vector3.UP, float(curbs[i][1])).scaled(;
+		Vector3(float(curbs[i][2]), float(curbs[i][3]), 0.24));
+		cmm.set_instance_transform(i, Transform3D(basis, pos2));
+		let mut tv = r.randf_range(0.95, 1.28);
+		// GD: cmm.set_instance_color(i, Color(tv * r.randf_range(0.94, 1.04),
+		// GD: tv, tv * r.randf_range(0.90, 1.0)))
+	}
+	let mut curb_node = MultiMeshInstance3D.new();
+	curb_node.name = "PathCurbs";
+	curb_node.multimesh = cmm;
+	curb_node.material_override = MATS["curb_stone"];
+	curb_node.custom_aabb = AABB(Vector3(-55, -1, -12),;
+	Vector3(130, 3, 45));
+	add_child(curb_node);
+	// ---- fallen leaves ----
+	let mut sh = Shader.new();
+	sh.code = """;
+	}
+	#[func]
+	pub fn _tree_base_mesh(&mut self) -> Variant {
+	// unit mulch mound: radius 1, low dome with root-flare ridges
+	// radiating from the trunk. UV.x = angle fraction, UV.y =
+	// radius fraction (shader paints soil/mulch/grass fringe).
+	let mut segs = 28;
+	let mut rings = [0.0, 0.16, 0.34, 0.52, 0.70, 0.85, 0.95, 1.0];
+	let mut verts = PackedVector3Array();
+	let mut norms = PackedVector3Array();
+	let mut uvs = PackedVector2Array();
+	let mut idx = PackedInt32Array();
+	let mut height_at = func(rf: float, ang: float) -> float:;
+	let mut dome = 0.16 * pow(maxf(0.0, 1.0 - rf * rf), 1.25);
+	let mut ridge = 0.055 * pow(maxf(0.0, cos(ang * 6.0)), 3.0) \;
+	// GD: * (1.0 - rf) * smoothstep(0.0, 0.25, rf)
+	return dome + ridge - 0.025 * smoothstep(0.9, 1.0, rf);
+	for ri in rings.size() {
+		let mut rf = rings[ri];
+		for si in segs + 1 {
+			let mut ang = std::f64::consts::TAU * float(si) / float(segs);
+			let mut p = Vector3(cos(ang) * rf, height_at.call(rf, ang),;
+			sin(ang) * rf);
+			verts.append(p);
+			uvs.append(Vector2(float(si) / float(segs), rf));
+			// finite-difference normal
+			let mut e = 0.04;
+			let mut px = Vector3(cos(ang) * (rf + e),;
+			height_at.call(rf + e, ang), sin(ang) * (rf + e));
+			let mut pa = Vector3(cos(ang + e) * maxf(rf, 0.05),;
+			height_at.call(rf, ang + e), sin(ang + e) * maxf(rf, 0.05));
+			let mut n = (pa - p).cross(px - p);
+			// GD: norms.append(n.normalized() if n.length() > 0.0001
+			// GD: else Vector3.UP)
+		}
+	}
+	for ri in rings.size() - 1 {
+		for si in segs {
+			let mut a = ri * (segs + 1) + si;
+			let mut b = a + segs + 1;
+			idx.append_array([a, b, a + 1, a + 1, b, b + 1]);
+		}
+	}
+	let mut arrays = [];
+	arrays.resize(Mesh.ARRAY_MAX);
+	arrays[Mesh.ARRAY_VERTEX] = verts;
+	arrays[Mesh.ARRAY_NORMAL] = norms;
+	arrays[Mesh.ARRAY_TEX_UV] = uvs;
+	arrays[Mesh.ARRAY_INDEX] = idx;
+	let mut mesh = ArrayMesh.new();
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays);
+	return mesh;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _build_tree_bases(&mut self) -> () {
+	// Batch 72: soil/mulch ring + worn-grass fringe + root flare
+	// at every tree/palm base, as ONE MultiMesh (+1 visible
+	// instance, merged/Web safe). Trees already keep clear of
+	// paths (_path_blocked/_planting_blocked), and the mound is
+	// only ~0.16m of soft ground cover, so audit_path cannot
+	// worsen. Shader recolours per season: autumn leaf litter,
+	// winter snow cap, wet darkening in rain.
+	let mut sh = Shader.new();
+	sh.code = """;
+	}
+	#[func]
+	pub fn _build_prop_bases(&mut self) -> () {
+	// Batch 73: ground junction for hedges (mulch band), benches
+	// (trampled dust/gravel) and lantern posts (compacted dirt
+	// ring), as ONE MultiMesh (+1 visible, merged/Web safe).
+	// Batch 74 adds mode 3: stone plinths (statues, columns,
+	// tablets, arch pillars, stone lanterns) get damp soil +
+	// moss creep + gravel chips in the same MultiMesh.
+	// Batch 75 stretches mode 3 into long bands along the
+	// pyramid foot and the crumbling perimeter walls.
+	// Mode rides in instance colour alpha (0/1/2 + seed). Flat
+	// soft discs (<=0.1m) never block a walking band, so
+	// audit_path cannot worsen. Seasonal leaf litter / snow and
+	// wet darkening follow the tree-base drive (batch 72).
+	// Batch 76 reuses mode 3 at coaster support feet, built
+	// inside the track subtree so rings follow rebuilds.
+	// Batch 77 adds small mode-3 rings at fence / queue-rail
+	// post feet (coaster 2 gets its own MultiMesh).
+	// Batch 80 registers mode 3 (crates) / mode 2 (barrels)
+	// rings for the PC-detail scatter props in this same
+	// MultiMesh; merged builds scatter none, so no orphans.
+	// Batch 81 registers the same rings for the fixed
+	// ground-level crates / barrels and the Kenney dressing
+	// barrels (+0 visible; platform crates excluded, their
+	// floor is the deck, not soil). Coaster 2's fixed crate /
+	// barrel join its own post-base MultiMesh.
+	// Batch 82 registers mode-3 rings under every natural
+	// rock (fixed _rock boulders, PC-detail scatter rocks,
+	// Kenney rock models), sized to each rock's footprint
+	// and rotation; coaster 2's arch rocks join its own
+	// MultiMesh. +0 visible.
+	// Batch 83 adds mode 5: soil/mulch ring under every
+	// bush (PC-detail _detail_bush scatter + fixed queue
+	// bushes, Kenney plant_bush models), sized to each
+	// bush; platform planter bushes excluded (deck floor).
+	// Kenney bushes exist in merged builds too and the ring
+	// rides this same MultiMesh, so +0 visible there.
+	// Batch 84 adds mode 6: soil/mulch/moss ring under the
+	// Kenney stump_round and fallen log scatter, elliptical
+	// along the log's long axis; +0 visible.
+	_prop_base_material();
+	_build_prop_bases_instances();
+	}
+	#[func]
+	pub fn _prop_base_material(&mut self) -> Variant {
+	// shared by prop bases and coaster support feet (76);
+	// created lazily because the track builds first
+	if prop_base_mat {
+		return prop_base_mat;
+	}
+	let mut sh = Shader.new();
+	sh.code = """;
+		Variant::nil()
+	}
+	#[func]
+	pub fn _build_prop_bases_instances(&mut self) -> () {
+	let mut r = RandomNumberGenerator.new();
+	r.seed = 20261273;
+	let mut mm = MultiMesh.new();
+	mm.transform_format = MultiMesh.TRANSFORM_3D;
+	mm.use_colors = true;
+	mm.mesh = _tree_base_mesh();
+	mm.instance_count = prop_base_spots.size();
+	for i in prop_base_spots.size() {
+		let mut pos = prop_base_spots[i][0];
+		let mut sc = prop_base_spots[i][1];
+		let mut mode = prop_base_spots[i][3];
+		// sit on the local ground layer: promenade paving, dirt
+		// yards, or plain grass (hedges always on grass)
+		let mut gy = 0.010;
+		if mode != 0 {
+			if absf(pos.x) < 48.0 and pos.z > 19.5 and pos.z < 26.9 {
+				gy = 0.064;
+			}
+			} else if absf(pos.x) < 20.0 and pos.z > -26.0 and pos.z < 19.5 {
+			gy = 0.052;
+		}
+		let mut basis = Basis(Vector3.UP, float(prop_base_spots[i][2])) \;
+		.scaled(sc);
+		// GD: mm.set_instance_transform(i, Transform3D(basis,
+		Vector3(pos.x, gy, pos.z)));
+		let mut tv = r.randf_range(0.88, 1.10);
+		// GD: mm.set_instance_color(i, Color(tv * r.randf_range(0.95, 1.04),
+		// GD: tv, tv * r.randf_range(0.92, 1.0),
+		float(mode) + r.randf() * 0.9));
+	}
+	let mut node = MultiMeshInstance3D.new();
+	node.name = "PropBases";
+	node.multimesh = mm;
+	node.material_override = prop_base_mat;
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
+	node.custom_aabb = AABB(Vector3(-60, -1, -35),;
+	Vector3(140, 4, 75));
+	add_child(node);
+	print("[prop-bases] rings=", prop_base_spots.size());
+	}
+	#[func]
+	pub fn _add_rock_base(&mut self, pos: Vector3, ring_scale: Vector3, rot_y: f64, to_c2: Variant) -> () {
+	// batch 82: mode-3 damp soil / moss / gravel ring under a
+	// natural rock, elliptical to match its footprint. Flat
+	// disc (<=0.1m at the rim), so audit_path cannot worsen.
+	// Deduped by position: arch rocks share their centre with
+	// the log post foot, and the wider rock ring replaces it
+	// (the later _add_post_base call then finds this spot).
+	let mut spots = c2_post_base_spots if to_c2 else prop_base_spots;
+	for s in spots {
+		if (s[0] as Vector3).distance_squared_to(pos) < 0.0025 {
+			return;
+		}
+	}
+	spots.append([pos, ring_scale, rot_y, 3]);
+	}
+	#[func]
+	pub fn _add_bush_base(&mut self, pos: Vector3, ring_scale: Vector3, rot_y: f64) -> () {
+	// batch 83: mode-5 soil/mulch ring under a bush, sized
+	// to its canopy. Flat disc (<=0.1m at the rim), so
+	// audit_path cannot worsen. Deduped by position like
+	// the rock rings.
+	for s in prop_base_spots {
+		if (s[0] as Vector3).distance_squared_to(pos) < 0.0025 {
+			return;
+		}
+	}
+	prop_base_spots.append([pos, ring_scale, rot_y, 5]);
+	}
+	#[func]
+	pub fn _add_deadwood_base(&mut self, pos: Vector3, ring_scale: Vector3, rot_y: f64) -> () {
+	// batch 84: mode-6 soil/mulch/moss ring under a Kenney
+	// stump or fallen log, elliptical along the log axis.
+	// Flat disc (<=0.1m at the rim), so audit_path cannot
+	// worsen. Deduped by position like the rock rings.
+	for s in prop_base_spots {
+		if (s[0] as Vector3).distance_squared_to(pos) < 0.0025 {
+			return;
+		}
+	}
+	prop_base_spots.append([pos, ring_scale, rot_y, 6]);
+	}
+	#[func]
+	pub fn _add_post_base(&mut self, pp: Vector3, to_c2: bool, rad: Variant) -> () {
+	// batch 77: small mode-4 soil/moss/gravel ring at fence
+	// and queue-rail post feet, into the shared prop-base
+	// MultiMesh (main) or the coaster-2 list (rebuilt with
+	// it). Corner/junction posts are shared by two runs, so
+	// dedupe by position. Flat disc, never blocks walking.
+	// Batch 78 registers the same ring (wider rad for log
+	// pillars) at sign posts, arch / priority-entrance logs.
+	let mut spots = c2_post_base_spots if to_c2 else prop_base_spots;
+	for s in spots {
+		if (s[0] as Vector3).distance_squared_to(pp) < 0.0025 {
+			return;
+		}
+	}
+	let mut rot = fmod(pp.x * 12.9898 + pp.z * 78.233, std::f64::consts::TAU);
+	spots.append([pp, Vector3(rad, 0.22, rad), rot, 4]);
+	}
+	#[func]
+	pub fn _build_c2_post_bases(&mut self) -> () {
+	// batch 77: coaster-2 queue/fastpass post rings as one
+	// MultiMesh inside c2_root (+1 visible, merged/Web
+	// safe), same shared prop-base material drive.
+	if c2_post_base_spots.is_empty() {
+		return;
+	}
+	let mut r = RandomNumberGenerator.new();
+	r.seed = 20261277;
+	let mut mm = MultiMesh.new();
+	mm.transform_format = MultiMesh.TRANSFORM_3D;
+	mm.use_colors = true;
+	mm.mesh = _tree_base_mesh();
+	mm.instance_count = c2_post_base_spots.size();
+	for i in c2_post_base_spots.size() {
+		let mut pos = c2_post_base_spots[i][0];
+		let mut lp = pos - C2_OFFSET;
+		let mut gy = 0.010;
+		if absf(lp.x) < 48.0 and lp.z > 19.5 and lp.z < 26.9 {
+			gy = 0.064;
+		}
+		} else if absf(lp.x) < 20.0 and lp.z > -26.0 and lp.z < 19.5 {
+		gy = 0.052;
+	}
+	let mut basis = Basis(Vector3.UP,;
+	// GD: float(c2_post_base_spots[i][2])) \
+	.scaled(c2_post_base_spots[i][1]);
+	// GD: mm.set_instance_transform(i, Transform3D(basis,
+	Vector3(pos.x, gy, pos.z)));
+	let mut tv = r.randf_range(0.88, 1.10);
+	// GD: mm.set_instance_color(i, Color(tv * r.randf_range(0.95, 1.04),
+	// GD: tv, tv * r.randf_range(0.92, 1.0),
+	float(c2_post_base_spots[i][3]) + r.randf() * 0.9));
+	let mut node = MultiMeshInstance3D.new();
+	node.name = "C2PostBases";
+	node.multimesh = mm;
+	node.material_override = _prop_base_material();
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
+	node.custom_aabb = AABB(Vector3(-20, -1, -5) + C2_OFFSET,;
+	Vector3(45, 4, 35));
+	c2_root.add_child(node);
+	print("[c2-post-bases] rings=", c2_post_base_spots.size());
 	}
 	#[func]
 	pub fn _build_kenney_nature(&mut self) -> () {
@@ -513,8 +3093,74 @@ impl Main {
 			_oss_tree(pos, r.randf_range(0.7, 1.15), r);
 		}
 		} else {
-		// GD: _kenney_instance("res://assets/kenney/" + pick + ".glb", root, pos,
-		r.randf_range(1.4, 2.6), r.randf() * std::f64::consts::TAU, true);
+		let mut kscl = r.randf_range(1.4, 2.6);
+		let mut krot = r.randf() * std::f64::consts::TAU;
+		let mut kinst = _kenney_instance("res://assets/kenney/" + pick + ".glb", root, pos,;
+		// GD: kscl, krot, true)
+		if pick.contains("flower") {
+			_kenney_flower_apply(kinst);
+		}
+		} else if pick.contains("bush") {
+		if kinst != Variant::nil() {
+			// batch 83: mode-5 mulch ring sized from
+			// the model's own footprint (half
+			// extents, m); merged builds keep the
+			// bushes, and the ring rides the shared
+			// prop-base MultiMesh (+0 visible)
+			let mut bhalf = Vector2(0.198, 0.198);
+			if pick.contains("bushDetailed") {
+				bhalf = Vector2(0.301, 0.301);
+			}
+			} else if pick.contains("bushLarge") {
+			bhalf = Vector2(0.187, 0.168);
+		}
+		// GD: _add_bush_base(pos, Vector3(
+		// GD: bhalf.x * kscl * 1.15 + 0.26, 0.28,
+		// GD: bhalf.y * kscl * 1.15 + 0.26), krot)
+	}
+	} else if pick.contains("mushroom") {
+		_kenney_mushroom_apply(kinst);
+	}
+	} else if pick.contains("rock") {
+		_kenney_rock_apply(kinst);
+		if kinst != Variant::nil() {
+			// batch 82: mode-3 foot ring sized from the
+			// model's own footprint (half extents, m)
+			let mut half = Vector2(0.40, 0.45);
+			if pick.contains("rock_large") {
+				half = Vector2(0.393, 0.508);
+			}
+			} else if pick.contains("rock_small") {
+			half = Vector2(0.181, 0.181);
+		}
+		} else if pick.contains("rock-large") {
+		half = Vector2(0.835, 0.775);
+	}
+	} else if pick.contains("rock-a") {
+		half = Vector2(0.278, 0.311);
+	}
+	} else if pick.contains("rocks-large") {
+		half = Vector2(0.601, 0.674);
+	}
+	// GD: _add_rock_base(pos, Vector3(
+	// GD: half.x * kscl * 1.15 + 0.30, 0.28,
+	// GD: half.y * kscl * 1.15 + 0.30), krot)
+	} else if pick.contains("stump") or pick.ends_with("/log") {
+		// GD: _kenney_deadwood_apply(kinst,
+		// GD: 1 if pick.ends_with("/log") else 0)
+		if kinst != Variant::nil() {
+			// batch 84: mode-6 foot ring sized from the
+			// model's own footprint (half extents, m);
+			// the log's long axis is local z, so the
+			// ellipse follows its yaw
+			let mut dhalf = Vector2(0.161, 0.186);
+			if pick.ends_with("/log") {
+				dhalf = Vector2(0.117, 0.355);
+			}
+			// GD: _add_deadwood_base(pos, Vector3(
+			// GD: dhalf.x * kscl * 1.15 + 0.28, 0.28,
+			// GD: dhalf.y * kscl * 1.15 + 0.28), krot)
+		}
 	}
 	placed += 1;
 	// station dressing: benches, barrels, lanterns, stone pillars (clear of paths)
@@ -534,7 +3180,27 @@ impl Main {
 	// GD: ["survival-kit/signpost", Vector3(17.8, 0, 12.5), 1.8, -0.5],
 	// GD: ]
 	for d in dress {
-		_kenney_instance("res://assets/kenney/" + d[0] + ".glb", root, d[1], d[2], d[3]);
+		let mut dress_inst = _kenney_instance(;
+		// GD: "res://assets/kenney/" + d[0] + ".glb", root, d[1], d[2], d[3])
+		if String(d[0]).contains("banner") {
+			_banner_cloth_apply(dress_inst);
+		}
+		} else if String(d[0]).contains("barrel") {
+		_kenney_drum_apply(dress_inst);
+	}
+	if String(d[0]).contains("bench") {
+		// GD: prop_base_spots.append([d[1], Vector3(1.45, 0.28, 0.68),
+		float(d[3]), 1]);
+	}
+	} else if String(d[0]).contains("pillar") {
+		// GD: prop_base_spots.append([d[1], Vector3(1.10, 0.30, 1.10),
+		float(d[3]), 3]);
+	}
+	} else if String(d[0]).contains("barrel") {
+		// compacted dirt ring (mode 2, batch 81); the
+		// survival barrel is r=0.21m at dress scale 1.8
+		// GD: prop_base_spots.append([d[1], Vector3(0.46, 0.30, 0.46),
+		// GD: 0.0, 2])
 	}
 	print("[kenney] nature placed=", placed, " density=", density);
 	}
@@ -542,31 +3208,41 @@ impl Main {
 	pub fn _building(&mut self, pos: Vector3, w: f64, h: f64, d: f64) -> () {
 	let mut keys = ["facade1", "facade2", "facade3", "brick"];
 	let mut base = MATS[keys[rng.randi_range(0, 3)]];
-	let mut m = base.duplicate() as StandardMaterial3D;
-	if keys.has("brick") and base == MATS["brick"] {
-		m.uv1_scale = Vector3(maxf(1.0, w / 3.5), maxf(1.0, h / 3.5), 1);
+	// facade shader materials are shared as-is (world-metre window
+	// grid); only the procedural/brick materials need a scaled copy
+	let mut m = base;
+	if base is StandardMaterial3D {
+		let mut sm = base.duplicate() as StandardMaterial3D;
+		if base == MATS["brick"] {
+			sm.uv1_scale = Vector3(maxf(1.0, w / 3.5), maxf(1.0, h / 3.5), 1);
+		}
+		} else {
+		sm.uv1_scale = Vector3(maxf(1.0, w / 17.0), maxf(1.0, h / 17.0), 1);
 	}
-	} else {
-		m.uv1_scale = Vector3(maxf(1.0, w / 17.0), maxf(1.0, h / 17.0), 1);
-	}
-	boxm(self, pos + Vector3(0, h * 0.5, 0), Vector3(w, h, d), m);
-	boxm(self, pos + Vector3(0, h + 0.25, 0), Vector3(w + 0.5, 0.5, d + 0.5), MATS["concrete_dark"]);
+	m = sm;
+	// background skyline: no shadow casting (commit 507f872) --
+	// the towers sit outside the playable shadow range anyway
+	// GD: boxm(self, pos + Vector3(0, h * 0.5, 0), Vector3(w, h, d), m).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	// GD: boxm(self, pos + Vector3(0, h + 0.25, 0), Vector3(w + 0.5, 0.5, d + 0.5), MATS["roof_membrane"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if rng.randf() < 0.45 {
 		// GD: boxm(self, pos + Vector3(rng.randf_range(-w * 0.25, w * 0.25), h + 1.1, rng.randf_range(-d * 0.25, d * 0.25)),
-		Vector3(2.2, 1.4, 2.2), MATS["concrete"]);
+		Vector3(2.2, 1.4, 2.2), MATS["roof_penthouse"]);
 	}
 	if rng.randf() < 0.3 {
-		cylm(self, pos + Vector3(rng.randf_range(-w * 0.3, w * 0.3), h + 2.4, 0), 0.05, 0.09, 4.0, MATS["steel_dark"]);
+		let mut ax = rng.randf_range(-w * 0.3, w * 0.3);
+		cylm(self, pos + Vector3(ax, h + 2.4, 0), 0.05, 0.09, 4.0, MATS["roof_antenna"]);
+		spherem(self, pos + Vector3(ax, h + 4.45, 0), 0.15, MATS["roof_beacon"]);
 	}
 	}
 	#[func]
 	pub fn _build_ferris(&mut self) -> () {
 	let mut base = Vector3(-58, 0, -64);
 	let mut hub = base + Vector3(0, 17, 0);
-	beam(self, base + Vector3(-6, 0, 0), hub, 0.35, MATS["steel"]);
-	beam(self, base + Vector3(6, 0, 0), hub, 0.35, MATS["steel"]);
-	beam(self, base + Vector3(0, 0, -5), hub, 0.28, MATS["steel_dark"]);
-	beam(self, base + Vector3(0, 0, 5), hub, 0.28, MATS["steel_dark"]);
+	// support legs cast no shadow (commit 507f872)
+	// GD: beam(self, base + Vector3(-6, 0, 0), hub, 0.35, MATS["ferris_support"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	// GD: beam(self, base + Vector3(6, 0, 0), hub, 0.35, MATS["ferris_support"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	// GD: beam(self, base + Vector3(0, 0, -5), hub, 0.28, MATS["ferris_support"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	// GD: beam(self, base + Vector3(0, 0, 5), hub, 0.28, MATS["ferris_support"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	ferris_wheel = Node3D.new();
 	ferris_wheel.position = hub;
 	add_child(ferris_wheel);
@@ -576,7 +3252,7 @@ impl Main {
 	tm.outer_radius = 14.95;
 	tm.rings = 48;
 	tm.ring_segments = 10;
-	tm.material = MATS["white_paint"];
+	tm.material = MATS["ferris_rim"];
 	rim.mesh = tm;
 	rim.rotation.x = std::f64::consts::PI / 2;
 	ferris_wheel.add_child(rim);
@@ -590,29 +3266,32 @@ impl Main {
 	for i in 12 {
 		let mut a = std::f64::consts::TAU * float(i) / 12.0;
 		let mut p = Vector3(cos(a) * 14.75, sin(a) * 14.75, 0);
-		beam(ferris_wheel, Vector3(0, 0, -1.4), p + Vector3(0, 0, -1.4), 0.07, MATS["steel"]);
-		beam(ferris_wheel, Vector3(0, 0, 1.4), p + Vector3(0, 0, 1.4), 0.07, MATS["steel"]);
+		beam(ferris_wheel, Vector3(0, 0, -1.4), p + Vector3(0, 0, -1.4), 0.07, MATS["ferris_frame"]);
+		beam(ferris_wheel, Vector3(0, 0, 1.4), p + Vector3(0, 0, 1.4), 0.07, MATS["ferris_frame"]);
 		let mut cab = Node3D.new();
 		cab.position = p + Vector3(0, -1.5, 0);
 		ferris_wheel.add_child(cab);
-		boxm(cab, Vector3(0, 0.55, 0), Vector3(0.12, 1.1, 0.12), MATS["steel_dark"]);
-		boxm(cab, Vector3(0, -0.35, 0), Vector3(1.9, 1.5, 1.7), _pmat(cabin_cols[i % 4], 0.45, 0.15));
-		boxm(cab, Vector3(0, 0.05, 0), Vector3(1.94, 0.55, 1.74), MATS["glass"]);
-		boxm(cab, Vector3(0, 0.48, 0), Vector3(2.1, 0.14, 1.9), MATS["white_paint"]);
+		boxm(cab, Vector3(0, 0.55, 0), Vector3(0.12, 1.1, 0.12), MATS["ferris_frame"]);
+		// GD: boxm(cab, Vector3(0, -0.35, 0), Vector3(1.9, 1.5, 1.7),
+		_haze_opt_in(_paint_mat(cabin_cols[i % 4] * 1.25)));
+		boxm(cab, Vector3(0, 0.05, 0), Vector3(1.94, 0.55, 1.74), MATS["ferris_glass"]);
+		boxm(cab, Vector3(0, 0.48, 0), Vector3(2.1, 0.14, 1.9), MATS["ferris_roof"]);
 	}
 	_merge_subtree(ferris_wheel);
 	}
 	#[func]
 	pub fn _fence_run(&mut self, p1: Vector3, p2: Vector3) -> () {
-	// park-style timber fence: posts + two rails
-	beam(self, p1 + Vector3(0, 1.05, 0), p2 + Vector3(0, 1.05, 0), 0.05, MATS["bark_rail"]);
-	beam(self, p1 + Vector3(0, 0.55, 0), p2 + Vector3(0, 0.55, 0), 0.04, MATS["bark_rail"]);
+	// park-style timber fence: posts + two rails; the thin rails
+	// and posts cast no shadow (commit 507f872)
+	// GD: beam(self, p1 + Vector3(0, 1.05, 0), p2 + Vector3(0, 1.05, 0), 0.05, MATS["bark_rail"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	// GD: beam(self, p1 + Vector3(0, 0.55, 0), p2 + Vector3(0, 0.55, 0), 0.04, MATS["bark_rail"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	let mut len = p1.distance_to(p2);
 	let mut n = int(len / 2.6);
 	for i in n + 1 {
 		let mut pp = p1.lerp(p2, float(i) / maxf(1.0, float(n)));
-		cylm(self, pp + Vector3(0, 0.58, 0), 0.06, 0.07, 1.16, MATS["bark_post"]);
-		spherem(self, pp + Vector3(0, 1.18, 0), 0.075, MATS["bark_post"]);
+		// GD: cylm(self, pp + Vector3(0, 0.58, 0), 0.06, 0.07, 1.16, MATS["bark_post_snow"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		// GD: spherem(self, pp + Vector3(0, 1.18, 0), 0.075, MATS["bark_post_snow"]).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_add_post_base(pp, false);
 	}
 	}
 	#[func]
@@ -703,6 +3382,7 @@ impl Main {
 	inst.rotation.y = r.randf() * std::f64::consts::TAU;
 	add_child(inst);
 	_override_tree_foliage(inst);
+	tree_base_spots.append([pos, 0.45 + 0.75 * scale_v]);
 	}
 	#[func]
 	pub fn _override_tree_foliage(&mut self, n: Gd<Node>) -> () {
@@ -811,6 +3491,9 @@ impl Main {
 			cm.radial_segments = 12;
 			mesh = cm;
 		}
+		if true { // GD: "frond":
+			mesh = _palm_frond_mesh();
+		}
 		if true { // GD: "cone":
 			let mut km = CylinderMesh.new();
 			km.top_radius = 0.03;
@@ -869,22 +3552,30 @@ impl Main {
 	#[func]
 	pub fn _detail_palm(&mut self, r: Variant, pos: Vector3, sc: f64) -> () {
 	_contact_shadow(pos, 1.25 * sc);
+	tree_base_spots.append([pos, 0.55 + 0.45 * sc]);
 	let mut top = pos + Vector3(r.randf_range(-0.45, 0.45) * sc, 4.35 * sc,;
 	r.randf_range(-0.35, 0.35) * sc);
 	let mut dir = top - pos;
 	let mut trunk = _detail_part("cyl", (pos + top) * 0.5,;
 	Vector3(0.30 * sc, dir.length(), 0.30 * sc), MATS["bark"]);
 	trunk.basis = Basis(Quaternion(Vector3.UP, dir.normalized())) * Basis.from_scale(trunk.scale);
+	// feather fronds: drooping lower tier (rng jitter as before, so
+	// later placement is unchanged) + deterministic upright tier
 	for i in 9 {
 		let mut a = std::f64::consts::TAU * float(i) / 9.0 + r.randf_range(-0.16, 0.16);
-		let mut mid = top + Vector3(cos(a) * 1.25 * sc, 0.58 * sc, sin(a) * 1.25 * sc);
-		let mut tip = top + Vector3(cos(a) * 2.45 * sc, -0.62 * sc, sin(a) * 2.45 * sc);
-		// GD: _detail_part("sphere", mid.lerp(tip, 0.42),
-		// GD: Vector3(2.15 * sc, 0.20 * sc, 0.58 * sc), MATS["foliage_palm"],
-		Vector3(0.16, -a, 0.10));
-		// GD: _detail_part("sphere", mid.lerp(tip, 0.84),
-		// GD: Vector3(1.55 * sc, 0.16 * sc, 0.46 * sc), MATS["foliage_palm"],
-		Vector3(0.34, -a, 0.16));
+		let mut fl = 2.85 * sc * (0.92 + 0.08 * sin(float(i) * 3.7));
+		// GD: _detail_part("frond", top, Vector3(fl, fl, 1.35 * sc),
+		// GD: MATS["foliage_palm"],
+		// GD: Vector3(0.18 * sin(float(i) * 1.9), -a,
+		// GD: 0.10 + 0.08 * sin(float(i) * 2.3)))
+	}
+	for i in 6 {
+		let mut a2 = std::f64::consts::TAU * (float(i) + 0.5) / 6.0 + 0.21;
+		let mut fl2 = 2.20 * sc * (0.94 + 0.06 * sin(float(i) * 2.9));
+		// GD: _detail_part("frond", top + Vector3(0, 0.14 * sc, 0),
+		// GD: Vector3(fl2, fl2, 1.08 * sc), MATS["foliage_palm"],
+		// GD: Vector3(0.15 * sin(float(i) * 2.1), -a2,
+		// GD: 0.52 + 0.08 * sin(float(i) * 1.7)))
 	}
 	for i in 3 {
 		// GD: _detail_part("sphere", top + Vector3(r.randf_range(-0.24, 0.24), -0.24,
@@ -894,6 +3585,16 @@ impl Main {
 	#[func]
 	pub fn _detail_bush(&mut self, r: Variant, pos: Vector3, sc: f64) -> () {
 	_contact_shadow(pos, 0.85 * sc);
+	if pos.y < 0.5 {
+		// batch 83: mode-5 mulch ring matched to the canopy
+		// (PC detail only, so merged builds get no orphan
+		// ring; platform planter bushes sit on the deck and
+		// are excluded). Yaw hashes from position: no extra
+		// rng draws, so the scatter sequence never shifts.
+		// GD: _add_bush_base(pos, Vector3(1.02 * sc + 0.22, 0.30,
+		// GD: 0.95 * sc + 0.22),
+		fmod(pos.x * 12.9898 + pos.z * 78.233, std::f64::consts::TAU));
+	}
 	let mut keys = ["foliage1", "foliage2", "foliage3", "foliage3"];
 	for i in r.randi_range(3, 5) {
 		let mut rad = r.randf_range(0.42, 0.78) * sc;
@@ -907,11 +3608,19 @@ impl Main {
 	#[func]
 	pub fn _detail_rock(&mut self, r: Variant, pos: Vector3, sc: f64) -> () {
 	_contact_shadow(pos, 0.8 * sc);
+	// draws captured in the original order, so the scatter
+	// sequence (and every later placement) is unchanged
+	let mut size = Vector3(sc * r.randf_range(1.7, 2.5),;
+	// GD: sc * r.randf_range(0.9, 1.3),
+	// GD: sc * r.randf_range(1.5, 2.2))
+	let mut rot = Vector3(r.randf_range(-0.12, 0.12), r.randf() * std::f64::consts::TAU,;
+	r.randf_range(-0.12, 0.12));
+	// batch 82: mode-3 foot ring matched to footprint + yaw
+	// (PC detail only, so merged builds get no orphan ring)
+	// GD: _add_rock_base(pos, Vector3(size.x * 0.59 + 0.30, 0.28,
+	// GD: size.z * 0.59 + 0.30), rot.y)
 	// GD: _detail_part("sphere", pos + Vector3(0, sc * 0.34, 0),
-	// GD: Vector3(sc * r.randf_range(1.7, 2.5), sc * r.randf_range(0.9, 1.3),
-	// GD: sc * r.randf_range(1.5, 2.2)), MATS["stone_dark"],
-	// GD: Vector3(r.randf_range(-0.12, 0.12), r.randf() * TAU, r.randf_range(-0.12, 0.12)),
-	// GD: true, 120.0)
+	// GD: size, MATS["rock"], rot, true, 120.0)
 	// GD: _detail_part("sphere", pos + Vector3(sc * 0.32, sc * 0.72, sc * 0.18),
 	// GD: Vector3(sc * 1.05, sc * 0.42, sc * 0.9), MATS["moss"],
 	// GD: Vector3.ZERO, false, 90.0)
@@ -932,14 +3641,27 @@ impl Main {
 	let mut cols = [Color(0.72, 0.34, 0.32), Color(0.84, 0.66, 0.30),;
 	// GD: Color(0.84, 0.80, 0.72), Color(0.66, 0.42, 0.58), Color(0.78, 0.48, 0.28)]
 	let mut h = r.randf_range(0.30, 0.52);
+	// deterministic per-flower variation (no extra rng draws, so the
+	// shared scatter sequence never shifts)
+	let mut hash_v = absi(int(pos.x * 73.0 + pos.z * 149.0));
 	// GD: _detail_part("box", pos + Vector3(0, h * 0.5, 0), Vector3(0.035, h, 0.035),
 	// GD: MATS["foliage3"], Vector3.ZERO, false, 52.0)
+	let mut leaf_a = float(hash_v % 628) / 100.0;
+	// GD: _detail_part("sphere", pos + Vector3(cos(leaf_a) * 0.09, h * 0.45,
+	// GD: sin(leaf_a) * 0.09), Vector3(0.20, 0.045, 0.10),
+	// GD: MATS["foliage2"], Vector3(0.35, -leaf_a, 0.0), false, 52.0)
+	let mut head = 0.19 + float(hash_v % 5) * 0.012;
 	// GD: _detail_part("sphere", pos + Vector3(0, h + 0.06, 0),
-	// GD: Vector3(0.20, 0.15, 0.20), _pmat(cols[r.randi_range(0, 4)], 0.9),
-	// GD: Vector3.ZERO, false, 52.0)
+	// GD: Vector3(head, head * 0.62, head),
+	// GD: _flower_mat(cols[r.randi_range(0, 4)], hash_v % 3),
+	Vector3(0, leaf_a, 0), false, 52.0);
 	}
 	#[func]
 	pub fn _detail_hedge(&mut self, r: Variant, pos: Vector3, length: f64, rot_y: f64) -> () {
+	// mulch band under the hedge box (batch 73; PC detail only,
+	// matching the hedge itself, so merged builds get no orphan band)
+	// GD: prop_base_spots.append([pos, Vector3(length * 0.5 + 0.28, 0.55, 0.94),
+	// GD: rot_y, 0])
 	let mut root = Node3D.new();
 	root.position = pos;
 	root.rotation.y = rot_y;
@@ -965,30 +3687,49 @@ impl Main {
 	_contact_shadow(pos, maxf(w, d) * 0.62, 0.85);
 	let mut keys = ["facade1", "facade2", "facade3", "brick"];
 	let mut base = MATS[keys[r.randi_range(0, 3)]];
-	let mut m = base.duplicate() as StandardMaterial3D;
-	m.uv1_scale = Vector3(maxf(1.4, w / 6.5), maxf(1.4, h / 6.5), 1);
-	m.albedo_color = Color(0.82, 0.82, 0.80);
+	// facade shader materials are shared as-is (world-metre window
+	// grid); only the procedural/brick materials need a scaled copy
+	let mut m = base;
+	if base is StandardMaterial3D {
+		let mut sm = base.duplicate() as StandardMaterial3D;
+		sm.uv1_scale = Vector3(maxf(1.4, w / 6.5), maxf(1.4, h / 6.5), 1);
+		sm.albedo_color = Color(0.82, 0.82, 0.80);
+		m = sm;
+	}
 	// GD: _detail_part("box", pos + Vector3(0, h * 0.5, 0), Vector3(w, h, d), m,
 	Vector3(0, rot_y, 0));
 	// GD: _detail_part("box", pos + Vector3(0, h + 0.28, 0),
-	Vector3(w + 0.55, 0.55, d + 0.55), MATS["concrete_dark"], Vector3(0, rot_y, 0));
-	// roof clutter: the small boxes/tanks that sell a skyline from above
+	Vector3(w + 0.55, 0.55, d + 0.55), MATS["roof_membrane"], Vector3(0, rot_y, 0));
+	// roof clutter: the small boxes/tanks that sell a skyline from
+	// above. Material picks hash from position (no extra rng draws,
+	// so every later placement stays put): chipped painted-metal /
+	// rusted tanks, grey-beige HVAC boxes and concrete penthouses
+	// on the dark membrane roof.
+	let mut tank_mats = [MATS["roof_tank1"], MATS["roof_tank2"],;
+	// GD: MATS["roof_tank3"], MATS["roof_tank1"]]
+	let mut box_mats = [MATS["roof_hvac1"], MATS["roof_hvac2"],;
+	// GD: MATS["roof_penthouse"], MATS["roof_box"], MATS["roof_hvac1"]]
 	for i in r.randi_range(2, 5) {
 		let mut off = Vector3(r.randf_range(-w * 0.32, w * 0.32), 0,;
 		r.randf_range(-d * 0.32, d * 0.32)).rotated(Vector3.UP, rot_y);
+		let mut hv = absi(int((pos.x + off.x) * 37.0;
+		// GD: + (pos.z + off.z) * 91.0 + float(i) * 17.0))
 		if r.randf() < 0.35 {
 			// GD: _detail_part("cyl", pos + off + Vector3(0, h + 1.05, 0),
-			Vector3(1.5, 1.5, 1.5), MATS["concrete"], Vector3.ZERO, true, 190.0);
+			// GD: Vector3(1.5, 1.5, 1.5), tank_mats[hv % tank_mats.size()],
+			// GD: Vector3.ZERO, true, 190.0)
 		}
 		} else {
 		// GD: _detail_part("box", pos + off + Vector3(0, h + 0.95, 0),
 		// GD: Vector3(r.randf_range(1.2, 2.6), r.randf_range(0.8, 1.7),
-		// GD: r.randf_range(1.2, 2.4)), MATS["concrete"],
+		// GD: r.randf_range(1.2, 2.4)), box_mats[hv % box_mats.size()],
 		Vector3(0, rot_y, 0), true, 190.0);
 	}
 	if r.randf() < 0.55 {
 		// GD: _detail_part("cyl", pos + Vector3(0, h + 2.6, 0), Vector3(0.12, 4.4, 0.12),
-		// GD: MATS["steel_dark"], Vector3.ZERO, false, 210.0)
+		// GD: MATS["roof_antenna"], Vector3.ZERO, false, 210.0)
+		// GD: _detail_part("sphere", pos + Vector3(0, h + 4.85, 0),
+		// GD: Vector3.ONE * 0.30, MATS["roof_beacon"], Vector3.ZERO, false, 230.0)
 	}
 	}
 	#[func]
@@ -1229,18 +3970,30 @@ impl Main {
 		_contact_shadow(pos, 0.75);
 		if r.randf() < 0.5 {
 			let mut sc = r.randf_range(0.5, 0.8);
+			let mut rot_y = r.randf() * std::f64::consts::TAU;
+			// batch 80: damp soil / moss / gravel ring (mode 3)
+			// under the crate, like the fixed plinths (74), in
+			// the shared prop-base MultiMesh (+0 visible; PC
+			// detail only, so merged builds get no orphan ring)
+			// GD: prop_base_spots.append([pos,
+			// GD: Vector3(sc * 0.5 + 0.30, 0.26, sc * 0.5 + 0.30),
+			// GD: rot_y, 3])
 			// GD: _detail_part("box", pos + Vector3(0, sc * 0.5, 0),
-			// GD: Vector3.ONE * sc, MATS["wood"],
-			Vector3(0, r.randf() * std::f64::consts::TAU, 0), true, 100.0);
+			// GD: Vector3.ONE * sc, _prop_mat(0),
+			Vector3(0, rot_y, 0), true, 100.0);
 			if r.randf() < 0.45 {
 				// GD: _detail_part("box", pos + Vector3(0.08, sc + sc * 0.36, -0.05),
-				// GD: Vector3.ONE * sc * 0.72, MATS["wood_dark"],
+				// GD: Vector3.ONE * sc * 0.72, _prop_mat(0),
 				Vector3(0, r.randf() * std::f64::consts::TAU, 0), true, 100.0);
 			}
 		}
 		} else {
+		// batch 80: compacted dirt ring (mode 2) under the
+		// barrel, like the lantern-post feet (73)
+		// GD: prop_base_spots.append([pos,
+		Vector3(0.58, 0.30, 0.58), 0.0, 2]);
 		// GD: _detail_part("cyl", pos + Vector3(0, 0.42, 0),
-		Vector3(0.66, 0.84, 0.66), MATS["wood"], Vector3.ZERO, true, 100.0);
+		Vector3(0.66, 0.84, 0.66), _prop_mat(1), Vector3.ZERO, true, 100.0);
 		// GD: _detail_part("cyl", pos + Vector3(0, 0.68, 0),
 		Vector3(0.69, 0.06, 0.69), MATS["steel_dark"], Vector3.ZERO, false, 100.0);
 	}
@@ -1272,8 +4025,8 @@ impl Main {
 	// fixed platform fence between air gates: rails + vertical bars + end posts
 	let mut w = x2 - x1;
 	let mut cx = (x1 + x2) * 0.5;
-	boxm(par, Vector3(cx, PLATFORM_Y + 1.08, z), Vector3(w, 0.09, 0.08), MATS["wood_dark"]);
-	boxm(par, Vector3(cx, PLATFORM_Y + 0.14, z), Vector3(w, 0.07, 0.06), MATS["wood_dark"]);
+	boxm(par, Vector3(cx, PLATFORM_Y + 1.08, z), Vector3(w, 0.09, 0.08), MATS["wood_rail"]);
+	boxm(par, Vector3(cx, PLATFORM_Y + 0.14, z), Vector3(w, 0.07, 0.06), MATS["wood_rail"]);
 	boxm(par, Vector3(cx, PLATFORM_Y + 0.61, z), Vector3(w, 0.05, 0.05), MATS["bamboo"]);
 	let mut n = int(w / 0.24);
 	for i in n + 1 {
@@ -1281,8 +4034,8 @@ impl Main {
 		cylm(par, Vector3(bx, PLATFORM_Y + 0.61, z), 0.028, 0.028, 0.94, MATS["bamboo"], Vector3.ZERO, 8);
 	}
 	for px in [x1 + 0.05, x2 - 0.05] {
-		cylm(par, Vector3(px, PLATFORM_Y + 0.58, z), 0.06, 0.07, 1.16, MATS["bark_post"]);
-		spherem(par, Vector3(px, PLATFORM_Y + 1.18, z), 0.07, MATS["bark_post"]);
+		cylm(par, Vector3(px, PLATFORM_Y + 0.58, z), 0.06, 0.07, 1.16, MATS["bark_post_snow"]);
+		spherem(par, Vector3(px, PLATFORM_Y + 1.18, z), 0.07, MATS["bark_post_snow"]);
 	}
 	}
 	#[func]
@@ -1294,8 +4047,8 @@ impl Main {
 	let mut lw = GATE_HALF - 0.03;
 	let mut mid = dir_sign * lw * 0.5;
 	// frame: orange top rail, steel bottom/mid rails, outer stile
-	boxm(pivot, Vector3(mid, 1.08, 0), Vector3(lw, 0.10, 0.08), MATS["wood"]);
-	boxm(pivot, Vector3(mid, 0.14, 0), Vector3(lw, 0.07, 0.06), MATS["wood_dark"]);
+	boxm(pivot, Vector3(mid, 1.08, 0), Vector3(lw, 0.10, 0.08), MATS["wood_bench"]);
+	boxm(pivot, Vector3(mid, 0.14, 0), Vector3(lw, 0.07, 0.06), MATS["wood_rail"]);
 	boxm(pivot, Vector3(mid, 0.61, 0), Vector3(lw, 0.05, 0.045), MATS["bamboo"]);
 	boxm(pivot, Vector3(dir_sign * (lw - 0.03), 0.61, 0), Vector3(0.06, 1.0, 0.06), MATS["wood_dark"]);
 	boxm(pivot, Vector3(dir_sign * 0.04, 0.61, 0), Vector3(0.06, 1.0, 0.06), MATS["wood_dark"]);
@@ -1340,8 +4093,8 @@ impl Main {
 		for ci in car_ids {
 			let mut cx = CAR_OFFSETS[ci];
 			for px in [cx - GATE_HALF, cx + GATE_HALF] {
-				cylm(root, Vector3(px, PLATFORM_Y + 0.62, z), 0.07, 0.08, 1.24, MATS["bark_post"]);
-				spherem(root, Vector3(px, PLATFORM_Y + 1.27, z), 0.08, MATS["bark_post"]);
+				cylm(root, Vector3(px, PLATFORM_Y + 0.62, z), 0.07, 0.08, 1.24, MATS["bark_post_snow"]);
+				spherem(root, Vector3(px, PLATFORM_Y + 1.27, z), 0.08, MATS["bark_post_snow"]);
 				cylm(root, Vector3(px, PLATFORM_Y + 0.03, z), 0.17, 0.19, 0.06, MATS["stone_dark"]);
 			}
 			_gate_leaf(cx - GATE_HALF, 1.0, z, side, root);
@@ -1366,38 +4119,59 @@ impl Main {
 	}
 	#[func]
 	pub fn _crate(&mut self, pos: Vector3, sc: Variant, rot_y: Variant) -> () {
+	// damp soil / moss / gravel ring at the foot (batch 81);
+	// ground-level fixed crates only -- stacked and platform
+	// crates sit on wood/deck, not soil
+	if absf(pos.y) < 0.01 {
+		// GD: prop_base_spots.append([pos,
+		// GD: Vector3(sc * 0.5 + 0.30, 0.26, sc * 0.5 + 0.30),
+		// GD: rot_y, 3])
+	}
 	let mut root = Node3D.new();
 	root.position = pos;
 	root.rotation.y = rot_y;
 	add_child(root);
-	boxm(root, Vector3(0, sc * 0.5, 0), Vector3(sc, sc, sc), MATS["wood"]);
+	boxm(root, Vector3(0, sc * 0.5, 0), Vector3(sc, sc, sc), _prop_mat(0));
 	for e in [-0.5, 0.5] {
-		boxm(root, Vector3(e * sc, sc * 0.5, sc * 0.51), Vector3(0.09, sc, 0.03), MATS["wood_dark"]);
-		boxm(root, Vector3(0, sc * 0.5 + e * sc * 0.92, sc * 0.51), Vector3(sc, 0.09, 0.03), MATS["wood_dark"]);
-		boxm(root, Vector3(e * sc, sc * 0.5, -sc * 0.51), Vector3(0.09, sc, 0.03), MATS["wood_dark"]);
+		boxm(root, Vector3(e * sc, sc * 0.5, sc * 0.51), Vector3(0.09, sc, 0.03), MATS["wood_bench"]);
+		boxm(root, Vector3(0, sc * 0.5 + e * sc * 0.92, sc * 0.51), Vector3(sc, 0.09, 0.03), MATS["wood_bench"]);
+		boxm(root, Vector3(e * sc, sc * 0.5, -sc * 0.51), Vector3(0.09, sc, 0.03), MATS["wood_bench"]);
 	}
 	}
 	#[func]
 	pub fn _barrel(&mut self, pos: Vector3) -> () {
-	cylm(self, pos + Vector3(0, 0.42, 0), 0.30, 0.34, 0.84, MATS["wood"], Vector3.ZERO, 16);
+	// compacted dirt ring at the foot (batch 81);
+	// ground-level fixed barrels only, like _crate
+	if absf(pos.y) < 0.01 {
+		prop_base_spots.append([pos, Vector3(0.58, 0.30, 0.58), 0.0, 2]);
+	}
+	cylm(self, pos + Vector3(0, 0.42, 0), 0.30, 0.34, 0.84, _prop_mat(1), Vector3.ZERO, 16);
 	for hy in [0.16, 0.68] {
 		cylm(self, pos + Vector3(0, hy, 0), 0.345, 0.345, 0.06, MATS["steel_dark"], Vector3.ZERO, 16);
 	}
 	}
 	#[func]
 	pub fn _lantern_post(&mut self, pos: Vector3, h: Variant, parent: Gd<Node>) -> () {
+	// compacted dirt ring at the post foot (batch 73); fixed
+	// ground-level posts only -- platform and decor/c2-rebuilt
+	// posts (parent set) are excluded
+	if parent == Variant::nil() and absf(pos.y) < 0.01 {
+		prop_base_spots.append([pos, Vector3(0.50, 0.40, 0.50), 0.0, 2]);
+	}
 	let mut par = parent if parent else self;
+	// wood_cap caps: winter snow rests on the lantern roof
+	// (batch 50), summer look unchanged
+	let mut cap_mat = MATS.get("wood_cap", MATS["wood_dark"]);
 	cylm(par, pos + Vector3(0, h * 0.5, 0), 0.05, 0.07, h, MATS["bark_post"]);
-	boxm(par, pos + Vector3(0, h + 0.16, 0), Vector3(0.34, 0.07, 0.34), MATS["wood_dark"]);
-	let mut glow = _pmat(Color(1.0, 0.82, 0.52), 0.4);
-	glow.emission_enabled = true;
-	glow.emission = Color(1.0, 0.76, 0.42);
-	glow.emission_energy_multiplier = 1.2;
-	boxm(par, pos + Vector3(0, h - 0.05, 0), Vector3(0.24, 0.34, 0.24), glow);
-	boxm(par, pos + Vector3(0, h - 0.25, 0), Vector3(0.30, 0.05, 0.30), MATS["wood_dark"]);
+	boxm(par, pos + Vector3(0, h + 0.16, 0), Vector3(0.34, 0.07, 0.34), cap_mat);
+	// GD: boxm(par, pos + Vector3(0, h - 0.05, 0), Vector3(0.24, 0.34, 0.24),
+	// GD: MATS["lampshade"])
+	boxm(par, pos + Vector3(0, h - 0.25, 0), Vector3(0.30, 0.05, 0.30), cap_mat);
 	}
 	#[func]
 	pub fn _stone_tablet(&mut self, pos: Vector3, rot_y: Variant) -> () {
+	// damp soil / moss ring at the foot (batch 74)
+	prop_base_spots.append([pos, Vector3(0.85, 0.26, 0.55), rot_y, 3]);
 	let mut root = Node3D.new();
 	root.position = pos;
 	root.rotation.y = rot_y;
@@ -1411,6 +4185,12 @@ impl Main {
 	}
 	#[func]
 	pub fn _statue(&mut self, pos: Vector3, rot_y: f64, sc: Variant, parent: Gd<Node>) -> () {
+	// damp soil / moss ring around the plinth (batch 74); fixed
+	// statues only, not player decor or the stage-3 rebuild
+	if parent == Variant::nil() and absf(pos.y) < 0.01 {
+		// GD: prop_base_spots.append([pos,
+		Vector3(1.20 * sc, 0.32, 1.20 * sc), rot_y, 3]);
+	}
 	let mut root = Node3D.new();
 	root.position = pos;
 	root.rotation.y = rot_y;
@@ -1431,6 +4211,7 @@ impl Main {
 	}
 	#[func]
 	pub fn _column(&mut self, pos: Vector3, h: f64, broken: Variant) -> () {
+	prop_base_spots.append([pos, Vector3(1.06, 0.32, 1.06), 0.0, 3]);
 	boxm(self, pos + Vector3(0, 0.22, 0), Vector3(1.05, 0.44, 1.05), MATS["stone_dark"]);
 	cylm(self, pos + Vector3(0, 0.44 + h * 0.5, 0), 0.40, 0.46, h, MATS["stone"], Vector3.ZERO, 16);
 	if broken {
@@ -1441,1492 +4222,5 @@ impl Main {
 	} else {
 		boxm(self, pos + Vector3(0, 0.62 + h, 0), Vector3(1.05, 0.36, 1.05), MATS["stone_dark"]);
 	}
-	}
-	#[func]
-	pub fn _rock(&mut self, pos: Vector3, sc: f64) -> () {
-	// GD: spherem(self, pos + Vector3(0, sc * 0.38, 0), sc, MATS["stone_dark"],
-	Vector3(rng.randf_range(0.9, 1.35), rng.randf_range(0.55, 0.8), rng.randf_range(0.9, 1.2)));
-	// GD: spherem(self, pos + Vector3(sc * 0.35, sc * 0.72, sc * 0.2), sc * 0.45, MATS["moss"],
-	Vector3(1.15, 0.5, 1.0));
-	}
-	#[func]
-	pub fn _palm(&mut self, pos: Vector3, sc: f64) -> () {
-	if _planting_blocked(pos) or _path_blocked(pos) {
-		return;
-	}
-	for sp in sign_positions {
-		if Vector2(pos.x - sp.x, pos.z - sp.z).length() < 4.5 {
-			return;
-		}
-	}
-	for tp in tree_positions {
-		if Vector2(pos.x - tp.x, pos.z - tp.z).length() < 3.5 {
-			return;
-		}
-	}
-	tree_positions.append(pos);
-	let mut lean = rng.randf_range(-0.10, 0.10);
-	let mut top = pos + Vector3(lean * 4.2 * sc, 4.2 * sc, rng.randf_range(-0.4, 0.4));
-	beam(self, pos + Vector3(0, 0.1, 0), top, 0.15 * sc, MATS["bark"], 10);
-	for i in 7 {
-		let mut a = std::f64::consts::TAU * float(i) / 7.0 + rng.randf_range(-0.2, 0.2);
-		let mut mid = top + Vector3(cos(a) * 1.15 * sc, 0.55 * sc, sin(a) * 1.15 * sc);
-		let mut tip = top + Vector3(cos(a) * 2.25 * sc, -0.55 * sc, sin(a) * 2.25 * sc);
-		beam(self, top, mid, 0.05 * sc, MATS["foliage_palm"], 6);
-		beam(self, mid, tip, 0.035 * sc, MATS["foliage_palm"], 6);
-		let mut frond = spherem(self, mid.lerp(tip, 0.45), 0.50 * sc, MATS["foliage_palm"], Vector3(1.85, 0.20, 0.52));
-		frond.rotation.y = -a;
-		let mut frond2 = spherem(self, mid.lerp(tip, 0.82), 0.38 * sc, MATS["foliage_palm"], Vector3(1.6, 0.18, 0.45));
-		frond2.rotation.y = -a;
-	}
-	for i in 3 {
-		// GD: spherem(self, top + Vector3(rng.randf_range(-0.25, 0.25), -0.22, rng.randf_range(-0.25, 0.25)),
-		// GD: 0.15 * sc, MATS["wood_dark"])
-	}
-	}
-	#[func]
-	pub fn _bench(&mut self, pos: Vector3, rot_y: f64, parent: Gd<Node>) -> () {
-	let mut root = Node3D.new();
-	root.position = pos;
-	root.rotation.y = rot_y;
-	// GD: (parent if parent else self).add_child(root)
-	for slat in 3 {
-		boxm(root, Vector3(0, 0.46, -0.19 + slat * 0.19), Vector3(2.4, 0.05, 0.15), MATS["wood"]);
-	}
-	for slat in 2 {
-		let mut back = boxm(root, Vector3(0, 0.78 + slat * 0.24, 0.30 + slat * 0.05), Vector3(2.4, 0.16, 0.05), MATS["wood"]);
-		back.rotation.x = -0.18;
-	}
-	for lx in [-1.0, 1.0] {
-		boxm(root, Vector3(lx, 0.23, 0.0), Vector3(0.08, 0.46, 0.55), MATS["steel_dark"]);
-	}
-	}
-	#[func]
-	pub fn _build_park(&mut self) -> () {
-	// promenade lamps, benches, flower beds, hedges
-	for lx in range(-35, 36, 10) {
-		_lantern_post(Vector3(lx, 0, 20.3), 2.9);
-	}
-	for bx in [-26.0, -18.0, 20.0, 28.0] {
-		_bench(Vector3(bx, 0, 25.6), std::f64::consts::PI);
-	}
-	for fx in [-22.0, 24.0] {
-		boxm(self, Vector3(fx, 0.16, 20.6), Vector3(6.0, 0.32, 1.4), MATS["stone_dark"]);
-		boxm(self, Vector3(fx, 0.34, 20.6), Vector3(5.8, 0.08, 1.2), _pmat(Color(0.30, 0.22, 0.16), 1.0));
-		for i in 30 {
-			let mut fc = [Color(0.78, 0.36, 0.34), Color(0.90, 0.72, 0.30),;
-			// GD: Color(0.88, 0.86, 0.80), Color(0.72, 0.44, 0.62)][i % 4]
-			// GD: spherem(self, Vector3(fx + rng.randf_range(-2.7, 2.7), 0.48, 20.6 + rng.randf_range(-0.42, 0.42)),
-			// GD: 0.11, _pmat(fc, 0.9), Vector3(1, 0.8, 1))
-		}
-		spherem(self, Vector3(fx, 0.42, 20.6), 0.55, MATS["foliage2"], Vector3(4.8, 0.55, 1.1));
-	}
-	// carousel pavilion to the east
-	let mut cc = Vector3(-40, 0, 34);
-	cylm(self, cc + Vector3(0, 0.18, 0), 6.8, 7.0, 0.36, MATS["sandstone"], Vector3.ZERO, 28);
-	cylm(self, cc + Vector3(0, 2.1, 0), 1.5, 1.7, 4.2, MATS["cream"], Vector3.ZERO, 20);
-	cylm(self, cc + Vector3(0, 5.6, 0), 0.35, 7.4, 2.6, _pmat(Color(0.66, 0.24, 0.20), 0.7), Vector3.ZERO, 28);
-	cylm(self, cc + Vector3(0, 4.35, 0), 7.15, 7.15, 0.35, MATS["cream"], Vector3.ZERO, 28);
-	spherem(self, cc + Vector3(0, 7.15, 0), 0.42, MATS["gold"]);
-	let mut horse_cols = [Color(0.90, 0.88, 0.84), Color(0.45, 0.30, 0.20), Color(0.30, 0.30, 0.34), Color(0.72, 0.55, 0.36)];
-	for i in 10 {
-		let mut a = std::f64::consts::TAU * float(i) / 10.0;
-		let mut hp = cc + Vector3(cos(a) * 4.6, 0, sin(a) * 4.6);
-		cylm(self, hp + Vector3(0, 2.1, 0), 0.045, 0.045, 4.2, MATS["gold"], Vector3.ZERO, 8);
-		let mut horse = Node3D.new();
-		horse.position = hp + Vector3(0, 1.15 + (0.35 if i % 2 == 0 else 0.0), 0);
-		horse.rotation.y = -a;
-		add_child(horse);
-		let mut hm = _pmat(horse_cols[i % 4], 0.5, 0.1);
-		boxm(horse, Vector3(0, 0, 0), Vector3(1.25, 0.55, 0.42), hm);
-		// GD: boxm(horse, Vector3(0.72, 0.38, 0), Vector3(0.55, 0.34, 0.30), hm).rotation.z = -0.5
-		for lx in [-0.45, 0.45] {
-			for lz in [-0.14, 0.14] {
-				boxm(horse, Vector3(lx, -0.48, lz), Vector3(0.11, 0.55, 0.11), hm);
-			}
-		}
-		boxm(horse, Vector3(-0.05, 0.36, 0), Vector3(0.55, 0.16, 0.48), _pmat(Color(0.62, 0.20, 0.22), 0.7));
-	}
-	// distant wooden coaster silhouette to the west
-	let mut hill_pts = [Vector3(-66, 2, -30), Vector3(-58, 13, -36), Vector3(-49, 4, -40),;
-	// GD: Vector3(-41, 10, -42), Vector3(-34, 3, -40)]
-	for i in hill_pts.size() - 1 {
-		beam(self, hill_pts[i], hill_pts[i + 1], 0.32, MATS["bark_log"], 8);
-		beam(self, hill_pts[i] + Vector3(0, -0.8, 1.2), hill_pts[i + 1] + Vector3(0, -0.8, 1.2), 0.22, MATS["bark_log"], 8);
-	}
-	for hp2 in hill_pts {
-		for off in [Vector3(-1.6, 0, 0), Vector3(1.6, 0, 0)] {
-			beam(self, Vector3(hp2.x + off.x, 0, hp2.z), hp2, 0.30, MATS["bark_log"], 8);
-		}
-	}
-	// drop tower to the north-east
-	let mut tc = Vector3(88, 0, -48);
-	for ox in [-2.2, 2.2] {
-		for oz in [-2.2, 2.2] {
-			beam(self, tc + Vector3(ox, 0, oz), tc + Vector3(ox * 0.45, 30, oz * 0.45), 0.34, MATS["steel_dark"], 10);
-		}
-	}
-	boxm(self, tc + Vector3(0, 30.8, 0), Vector3(4.6, 1.8, 4.6), _pmat(Color(0.20, 0.42, 0.58), 0.5, 0.3));
-	cylm(self, tc + Vector3(0, 21, 0), 3.1, 3.1, 0.5, _pmat(Color(0.78, 0.34, 0.24), 0.5, 0.2), Vector3.ZERO, 24);
-	for i in 8 {
-		let mut a2 = std::f64::consts::TAU * float(i) / 8.0;
-		// GD: boxm(self, tc + Vector3(cos(a2) * 3.0, 20.2, sin(a2) * 3.0), Vector3(0.7, 1.1, 0.7),
-		_pmat(Color(0.90, 0.72, 0.30), 0.6));
-	}
-	// food stall east of the queue
-	let mut fs = Vector3(17.5, 0, 15.5);
-	boxm(self, fs + Vector3(0, 1.1, 0), Vector3(4.6, 2.2, 2.6), MATS["wood"]);
-	boxm(self, fs + Vector3(0, 1.05, 1.35), Vector3(4.2, 0.12, 0.7), MATS["wood_dark"]);
-	let mut awn = boxm(self, fs + Vector3(0, 2.75, 0.7), Vector3(5.2, 0.09, 3.4), _pmat(Color(0.66, 0.26, 0.22), 0.85));
-	awn.rotation.x = 0.22;
-	for i in 5 {
-		// GD: boxm(self, fs + Vector3(-2.1 + i * 1.05, 2.79, 0.7), Vector3(0.52, 0.10, 3.4), MATS["cream"]).rotation.x = 0.22
-	}
-	_sign_board(self, fs + Vector3(0, 3.30, 1.55), 1.7, 0.66);
-	_sign_text(self, fs + Vector3(0, 3.30, 1.64), "軽食", "SNACKS", 0.48, 0.0, Variant::nil(), "", 1.45, 0.52);
-	_sign_chains(self, 3.86, fs + Vector3(0, 3.66, 1.55), 0.62);
-	for i in 6 {
-		// GD: cylm(self, fs + Vector3(-1.8 + i * 0.72, 1.32, 1.35), 0.13, 0.13, 0.42,
-		// GD: _pmat([Color(0.80, 0.40, 0.24), Color(0.40, 0.62, 0.34), Color(0.88, 0.72, 0.30)][i % 3], 0.5),
-		// GD: Vector3.ZERO, 12)
-	}
-	}
-	#[func]
-	pub fn _build_ruins(&mut self) -> () {
-	// stepped pyramid temple inside the loop
-	let mut pc = Vector3(1.0, 0, -12.5);
-	for i in 4 {
-		let mut w = 9.6 - i * 1.7;
-		// GD: boxm(self, pc + Vector3(0, 0.45 + i * 0.9, 0), Vector3(w, 0.9, w * 0.78),
-		// GD: MATS["stone"] if i % 2 == 0 else MATS["stone_dark"])
-	}
-	boxm(self, pc + Vector3(0, 4.35, -0.4), Vector3(3.0, 1.7, 2.4), MATS["stone"]);
-	boxm(self, pc + Vector3(0, 5.35, -0.4), Vector3(3.5, 0.35, 2.9), MATS["stone_dark"]);
-	boxm(self, pc + Vector3(0, 4.15, 0.85), Vector3(1.05, 1.5, 0.18), MATS["black"]);
-	_carved_text(self, pc + Vector3(0, 5.05, 0.82), "◆", 0.52);
-	for i in 5 {
-		boxm(self, pc + Vector3(0, 0.22 + i * 0.72, 3.55 - i * 0.62), Vector3(1.7, 0.44, 0.85), MATS["stone_dark"]);
-	}
-	for i in 7 {
-		// GD: spherem(self, pc + Vector3(rng.randf_range(-4.2, 4.2), rng.randf_range(0.8, 3.4),
-		rng.randf_range(-3.2, 3.4)), rng.randf_range(0.4, 0.8), MATS["moss"], Vector3(1.2, 0.45, 1.0));
-	}
-	// columns and statues around the course
-	_column(Vector3(-7.5, 0, -9.5), 3.4);
-	_column(Vector3(-7.5, 0, -15.5), 1.7, true);
-	_column(Vector3(8.5, 0, -8.5), 2.4, true);
-	_column(Vector3(8.5, 0, -15.0), 3.8);
-	_column(Vector3(-11.5, 0, -19.5), 2.9);
-	_column(Vector3(13.5, 0, -20.5), 1.9, true);
-	_statue(Vector3(-7.0, 0, -6.2), 0.15, 1.05);
-	_statue(Vector3(7.0, 0, -6.2), -0.15, 1.05);
-	_statue(Vector3(11.8, 0, -13.8), -0.7, 1.35);
-	_statue(Vector3(-12.8, 0, -15.5), 0.8, 1.2);
-	// broken stone arch over the drop
-	for az in [-19.0, -24.0] {
-		boxm(self, Vector3(9.0, 2.6, az), Vector3(1.35, 5.2, 1.35), MATS["stone"]);
-		boxm(self, Vector3(9.0, 5.35, az), Vector3(1.7, 0.5, 1.7), MATS["stone_dark"]);
-		spherem(self, Vector3(9.45, 4.6, az + 0.4), 0.55, MATS["moss"], Vector3(0.8, 1.1, 0.8));
-	}
-	let mut lintel = boxm(self, Vector3(9.0, 5.95, -21.5), Vector3(1.5, 0.85, 6.6), MATS["stone"]);
-	lintel.rotation.x = 0.035;
-	_carved_text(self, Vector3(9.78, 5.95, -21.5), "▲◆▲", 0.40, std::f64::consts::PI / 2);
-	// crumbling perimeter walls inside the fence
-	let mut wx = -15.0;
-	while wx < 16.0 {
-		let mut wh = rng.randf_range(0.7, 2.3);
-		if rng.randf() > 0.18 {
-			// GD: boxm(self, Vector3(wx, wh * 0.5, -24.3), Vector3(2.9, wh, 0.8),
-			// GD: MATS["stone"] if int(wx) % 2 == 0 else MATS["stone_dark"])
-		}
-		wx += 3.0;
-	}
-	let mut wz = -21.0;
-	while wz < -6.0 {
-		let mut wh2 = rng.randf_range(0.6, 1.9);
-		if rng.randf() > 0.25 {
-			boxm(self, Vector3(-17.6, wh2 * 0.5, wz), Vector3(0.8, wh2, 2.9), MATS["stone_dark"]);
-		}
-		wz += 3.0;
-	}
-	// rocks and rubble, clear of the track
-	let mut placed = 0;
-	let mut guard = 0;
-	while placed < 32 and guard < 400 {
-		guard += 1;
-		let mut rx = rng.randf_range(-18.5, 18.5);
-		let mut rz = rng.randf_range(-24.5, -4.5);
-		let mut cp = curve.get_closest_point(Vector3(rx, 1, rz));
-		if Vector2(cp.x - rx, cp.z - rz).length() < 3.1 {
-			continue;
-		}
-		if absf(rx - 1.0) < 6.0 and absf(rz + 12.5) < 5.0 {
-			continue;
-		}
-		_rock(Vector3(rx, 0, rz), rng.randf_range(0.35, 1.05));
-		placed += 1;
-	}
-	// stone lanterns flanking the station approach
-	for lx in [-13.5, 13.5] {
-		boxm(self, Vector3(lx, 0.55, -4.8), Vector3(0.42, 1.1, 0.42), MATS["stone_dark"]);
-		let mut glow = _pmat(Color(1.0, 0.82, 0.52), 0.4);
-		glow.emission_enabled = true;
-		glow.emission = Color(1.0, 0.76, 0.42);
-		glow.emission_energy_multiplier = 1.1;
-		boxm(self, Vector3(lx, 1.32, -4.8), Vector3(0.52, 0.44, 0.52), glow);
-		boxm(self, Vector3(lx, 1.66, -4.8), Vector3(0.78, 0.20, 0.78), MATS["stone"]);
-	}
-	}
-	#[func]
-	pub fn _queue_rail(&mut self, p1: Vector3, p2: Vector3, parent: Gd<Node>) -> () {
-	let mut par = parent if parent else self;
-	beam(par, p1 + Vector3(0, 0.92, 0), p2 + Vector3(0, 0.92, 0), 0.045, MATS["bark_rail"]);
-	beam(par, p1 + Vector3(0, 0.52, 0), p2 + Vector3(0, 0.52, 0), 0.03, MATS["rope"]);
-	let mut n = int(p1.distance_to(p2) / 2.3);
-	for i in n + 1 {
-		let mut pp = p1.lerp(p2, float(i) / maxf(1.0, float(n)));
-		cylm(par, pp + Vector3(0, 0.46, 0), 0.055, 0.065, 0.92, MATS["bark_post"]);
-		spherem(par, pp + Vector3(0, 0.95, 0), 0.07, MATS["bark_post"]);
-	}
-	}
-	#[func]
-	pub fn _rock_at(&mut self, parent: Gd<Node>, pos: Vector3, r: f64) -> () {
-	if parent == self {
-		_rock(pos, r);
-	}
-	} else {
-		// GD: spherem(parent, pos + Vector3(0, r * 0.35, 0), r, MATS["stone_dark"],
-		Vector3(1.0, 0.65, 0.9));
-	}
-	}
-	#[func]
-	pub fn _stairs(&mut self, parent: Gd<Node>, low: Vector3, high: Vector3, width: f64) -> () {
-	// real steps from low (ground) to high (platform), timber treads
-	let mut dir = Vector3(high.x - low.x, 0, high.z - low.z);
-	let mut length = dir.length();
-	dir = dir.normalized();
-	let mut side = Vector3(-dir.z, 0, dir.x);
-	let mut steps = 20;
-	for i in steps {
-		let mut t = (float(i) + 0.5) / float(steps);
-		let mut c = low.lerp(high, t);
-		c.y = PLATFORM_Y * (float(i) + 1.0) / float(steps);
-		let mut tread = boxm(parent, c + Vector3(0, -0.05, 0),;
-		Vector3(width, 0.10, length / float(steps) + 0.06), MATS["wood_deck"]);
-		tread.rotation.y = atan2(dir.x, dir.z);
-		let mut riser = boxm(parent, c - dir * (length / float(steps) * 0.5);
-		// GD: + Vector3(0, -PLATFORM_Y / float(steps) * 0.5, 0),
-		Vector3(width, PLATFORM_Y / float(steps), 0.05), MATS["wood_dark"]);
-		riser.rotation.y = atan2(dir.x, dir.z);
-	}
-	for sd2 in [-1.0, 1.0] {
-		let mut mid = low.lerp(high, 0.5) + side * sd2 * width * 0.5;
-		mid.y = PLATFORM_Y * 0.5 - 0.25;
-		let mut stringer = boxm(parent, mid, Vector3(0.08, 0.55, length), MATS["wood_dark"]);
-		stringer.rotation.y = atan2(dir.x, dir.z);
-		stringer.rotation.x = -atan2(PLATFORM_Y, length);
-	}
-	// stringers + handrails
-	for sd in [-1.0, 1.0] {
-		// GD: beam(parent, low + side * sd * width * 0.5 + Vector3(0, 0.85, 0),
-		// GD: high + side * sd * width * 0.5 + Vector3(0, 0.85, 0), 0.04, MATS["wood_dark"])
-		for i in 5 {
-			let mut t2 = float(i) / 4.0;
-			let mut bp = low.lerp(high, t2) + side * sd * width * 0.5;
-			bp.y = PLATFORM_Y * t2;
-			cylm(parent, bp + Vector3(0, 0.42, 0), 0.035, 0.04, 0.85, MATS["wood_dark"]);
-		}
-	}
-	}
-	#[func]
-	pub fn _build_fastpass_lane(&mut self, parent: Gd<Node>, off: Vector3) -> () {
-	// paved lane with a gold carpet, rope rails both sides, carved
-	// stone signs at the entrance and at the merge point
-	let mut gold = _pmat(Color(0.72, 0.55, 0.22), 0.9);
-	boxm(parent, Vector3(12.6, 0.03, 16.2) + off, Vector3(1.7, 0.06, 11.4), MATS["sandstone"]);
-	boxm(parent, Vector3(12.6, 0.065, 16.2) + off, Vector3(0.85, 0.02, 11.4), gold);
-	// merge paving west into the normal queue lane
-	boxm(parent, Vector3(10.7, 0.03, 11.6) + off, Vector3(3.8, 0.06, 1.7), MATS["sandstone"]);
-	boxm(parent, Vector3(10.7, 0.065, 11.6) + off, Vector3(3.8, 0.02, 0.85), gold);
-	_queue_rail(Vector3(11.75, 0, 12.45) + off, Vector3(11.75, 0, 20.9) + off, parent);
-	_queue_rail(Vector3(13.45, 0, 10.75) + off, Vector3(13.45, 0, 20.9) + off, parent);
-	_queue_rail(Vector3(8.9, 0, 10.75) + off, Vector3(13.45, 0, 10.75) + off, parent);
-	// entrance posts + carved sign
-	for ax in [11.75, 13.45] {
-		cylm(parent, Vector3(ax, 1.55, 21.3) + off, 0.11, 0.14, 3.1, MATS["bark_log"]);
-		_rock_at(parent, Vector3(ax, 0, 21.3) + off, 0.45);
-	}
-	// GD: cylm(parent, Vector3(12.6, 3.55, 21.3) + off, 0.10, 0.10, 2.6, MATS["bark_log"],
-	Vector3(0, 0, std::f64::consts::PI / 2), 12);
-	_sign_board(parent, Vector3(12.6, 2.78, 21.3) + off, 2.35, 0.78);
-	_sign_text(parent, Vector3(12.6, 2.78, 21.40) + off, "優先パス入口", "PRIORITY ENTRANCE", 0.46, 0.0, Variant::nil(), "", 2.1, 0.62);
-	_sign_chains(parent, 3.50 + off.y, Vector3(12.6, 3.20, 21.3) + off, 0.85);
-	_sign_glow(Vector3(12.6, 2.7, 23.0) + off, 0.5, 6.0);
-	_lantern_post(Vector3(13.7, 0, 18.0) + off, 2.5, parent);
-	_lantern_post(Vector3(13.7, 0, 12.5) + off, 2.5, parent);
-	// merge sign where the priority lane joins the normal queue
-	cylm(parent, Vector3(10.7, 0.85, 12.55) + off, 0.05, 0.06, 1.7, MATS["bark_post"]);
-	_sign_board(parent, Vector3(10.7, 2.0, 12.55) + off, 1.9, 0.62, 0.0, true);
-	_sign_text(parent, Vector3(10.7, 2.0, 12.65) + off, "優先パス合流", "PRIORITY MERGE", 0.38, 0.0, Variant::nil(), "", 1.65, 0.48);
-	}
-	#[func]
-	pub fn _build_queue(&mut self) -> () {
-	// dirt queue yard south of the station
-	boxm(self, Vector3(0.5, 0.025, 14.3), Vector3(26, 0.05, 10.6), MATS["dirt"]);
-	// switchback rails (three lanes)
-	_queue_rail(Vector3(-9.7, 0, 16.4), Vector3(9.4, 0, 16.4));
-	_queue_rail(Vector3(-9.7, 0, 14.45), Vector3(7.6, 0, 14.45));
-	_queue_rail(Vector3(-7.6, 0, 12.55), Vector3(9.7, 0, 12.55));
-	_queue_rail(Vector3(-9.7, 0, 10.65), Vector3(9.7, 0, 10.65));
-	_queue_rail(Vector3(-9.7, 0, 12.55), Vector3(-9.7, 0, 16.4));
-	_queue_rail(Vector3(9.7, 0, 10.65), Vector3(9.7, 0, 14.45));
-	// entrance arch + attraction sign + wait-time board
-	for ax in [9.2, 11.8] {
-		cylm(self, Vector3(ax, 1.9, 18.8), 0.14, 0.18, 3.8, MATS["bark_log"]);
-		_rock(Vector3(ax, 0, 18.8), 0.55);
-	}
-	// grand hanging sign: log crossbeam, chains, carved stone slab
-	let mut arch_beam = cylm(self, Vector3(10.5, 4.92, 18.8), 0.13, 0.13, 4.6, MATS["bark_log"],;
-	Vector3(0, 0, std::f64::consts::PI / 2), 12);
-	for ax2 in [9.2, 11.8] {
-		cylm(self, Vector3(ax2, 4.35, 18.8), 0.11, 0.14, 1.15, MATS["bark_log"]);
-		spherem(self, Vector3(ax2, 5.02, 18.8), 0.15, MATS["gold"]);
-	}
-	_sign_board(self, Vector3(10.5, 4.02, 18.8), 4.7, 1.12);
-	_register_name_sign(0, self, Vector3(10.5, 4.02, 18.90), 0.58, 0.0, 4.25, 0.92);
-	_sign_chains(self, 4.86, Vector3(10.5, 4.64, 18.8), 1.75);
-	_sign_board(self, Vector3(10.5, 3.12, 18.8), 1.55, 0.60, 0.0, true);
-	_sign_text(self, Vector3(10.5, 3.12, 18.90), "入口", "ENTRANCE", 0.40, 0.0, Variant::nil(), "", 1.3, 0.46);
-	_sign_chains(self, 3.40, Vector3(10.5, 3.46, 18.8), 0.55);
-	_sign_glow(Vector3(10.5, 3.9, 20.6), 0.6, 7.0);
-	_lantern_post(Vector3(8.9, 0, 18.8), 2.7);
-	_lantern_post(Vector3(12.1, 0, 18.8), 2.7);
-	let mut wb = Vector3(14.6, 0, 19.6);
-	cylm(self, wb + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["bark_post"]);
-	_sign_board(self, wb + Vector3(0, 2.02, 0), 1.45, 1.12);
-	_sign_text(self, wb + Vector3(0, 2.30, 0.10), "待ち時間", "WAIT TIME", 0.30, 0.0, Variant::nil(), "", 1.2, 0.42);
-	wait_sign_root = _carved_text(self, wb + Vector3(0, 1.78, 0.10), "約0分", 0.40, 0.0, MATS["vermilion_letter"], 1.20, 0.44);
-	_lantern_post(wb + Vector3(1.05, 0, 0.55), 2.3);
-	// second wait-time board halfway through the switchbacks
-	let mut wb2 = Vector3(-12.9, 0, 13.5);
-	cylm(self, wb2 + Vector3(0, 0.85, 0), 0.06, 0.07, 1.7, MATS["bark_post"]);
-	_sign_board(self, wb2 + Vector3(0, 2.02, 0), 1.45, 1.12, std::f64::consts::PI / 2);
-	_sign_text(self, wb2 + Vector3(0.10, 2.30, 0), "待ち時間", "WAIT TIME", 0.30, std::f64::consts::PI / 2, Variant::nil(), "", 1.2, 0.42);
-	wait_sign_mid_root = _carved_text(self, wb2 + Vector3(0.10, 1.78, 0), "約0分", 0.40, std::f64::consts::PI / 2, MATS["vermilion_letter"], 1.20, 0.44);
-	// themed dressing inside the queue islands
-	_stone_tablet(Vector3(-4.0, 0, 14.45), 0.12);
-	_stone_tablet(Vector3(3.2, 0, 12.55), std::f64::consts::PI - 0.1);
-	_stone_tablet(Vector3(-6.8, 0, 10.65), -0.08);
-	_crate(Vector3(6.6, 0, 14.45), 0.66, 0.3);
-	_crate(Vector3(6.6, 0.66, 14.45), 0.52, -0.2);
-	_crate(Vector3(-6.2, 0, 12.55), 0.62, -0.4);
-	_barrel(Vector3(0.8, 0, 14.45));
-	_barrel(Vector3(-1.6, 0, 12.55));
-	_barrel(Vector3(7.8, 0, 10.65));
-	// miniature ruin model on a pedestal
-	let mut mp = Vector3(0.2, 0, 14.45);
-	boxm(self, mp + Vector3(0, 0.45, 0), Vector3(1.5, 0.9, 1.1), MATS["wood_dark"]);
-	for i in 3 {
-		let mut mw = 1.25 - i * 0.3;
-		boxm(self, mp + Vector3(0, 1.02 + i * 0.24, 0), Vector3(mw, 0.24, mw * 0.78), MATS["stone"]);
-	}
-	boxm(self, mp + Vector3(0, 1.86, 0), Vector3(0.42, 0.30, 0.36), MATS["stone_dark"]);
-	// excavation tools: shovels and a rope coil by the crates
-	for tx in [5.7, 5.95] {
-		beam(self, Vector3(tx, 0.05, 14.0), Vector3(tx + 0.35, 1.25, 14.45), 0.035, MATS["wood"]);
-		boxm(self, Vector3(tx - 0.04, 0.10, 13.95), Vector3(0.20, 0.28, 0.04), MATS["steel_dark"]);
-	}
-	let mut coil = MeshInstance3D.new();
-	let mut tm = TorusMesh.new();
-	tm.inner_radius = 0.26;
-	tm.outer_radius = 0.40;
-	tm.material = MATS["rope"];
-	coil.mesh = tm;
-	coil.position = Vector3(-5.2, 0.10, 12.55);
-	coil.rotation.x = std::f64::consts::PI / 2;
-	add_child(coil);
-	for lp in [Vector3(-9.7, 0, 14.45), Vector3(9.7, 0, 12.55), Vector3(-9.7, 0, 10.65), Vector3(4.5, 0, 16.4)] {
-		_lantern_post(lp, 2.4);
-	}
-	for pp in [Vector3(-14.8, 0, 17.5), Vector3(2.0, 0, 20.6), Vector3(-14.8, 0, 9.5), Vector3(15.2, 0, 14.5)] {
-		_palm(pp, rng.randf_range(0.75, 0.95));
-	}
-	// ramp up to the boarding platform (west end) + platform south rail
-	_stairs(self, Vector3(-11.0, 0, 15.3), Vector3(-11.0, PLATFORM_Y, 8.3), 1.4);
-	_queue_rail(Vector3(-9.8, PLATFORM_Y, 9.05), Vector3(11.9, PLATFORM_Y, 9.05));
-	_build_fastpass_lane(self, Vector3.ZERO);
-	}
-	#[func]
-	pub fn _build_shop_exit(&mut self) -> () {
-	// exit path along the west side, past the expedition shop: one
-	// continuous paved return route from the alighting ramp to the
-	// promenade, with stone edging so the way home reads clearly
-	boxm(self, Vector3(-15.6, 0.025, 4.6), Vector3(2.4, 0.05, 15.5), MATS["dirt"]);
-	boxm(self, Vector3(-13.9, 0.025, 14.6), Vector3(4.6, 0.05, 5.6), MATS["dirt"]);
-	// GD: boxm(self, Vector3(-15.35, 0.03, -3.4), Vector3(2.6, 0.06, 1.8), MATS["sandstone"])  # ramp foot
-	// GD: boxm(self, Vector3(-12.8, 0.03, 18.55), Vector3(3.2, 0.06, 3.4), MATS["sandstone"])  # arch -> promenade
-	for ez in range(-2, 13, 2) {
-		for ex in [-16.85, -14.35] {
-			boxm(self, Vector3(ex, 0.09, float(ez)), Vector3(0.28, 0.18, 0.55), MATS["stone"]);
-		}
-	}
-	for ez2 in [13.5, 15.5, 17.5, 19.3] {
-		for ex2 in [-14.55, -11.05] {
-			boxm(self, Vector3(ex2, 0.09, ez2), Vector3(0.28, 0.18, 0.55), MATS["stone"]);
-		}
-	}
-	// expedition goods shop, front facing the exit path
-	let mut sp = Vector3(-17.2, 0, 15.8);
-	boxm(self, sp + Vector3(0, 1.6, 0), Vector3(6.4, 3.2, 5.2), MATS["wood"]);
-	boxm(self, sp + Vector3(3.22, 1.35, 0), Vector3(0.10, 2.3, 4.4), MATS["black"]);
-	boxm(self, sp + Vector3(3.45, 0.95, 0), Vector3(0.65, 0.12, 4.6), MATS["wood_dark"]);
-	for i in 3 {
-		boxm(self, sp + Vector3(3.30, 1.55 + i * 0.55, 0), Vector3(0.30, 0.07, 4.2), MATS["wood_dark"]);
-		for j in 7 {
-			// GD: cylm(self, sp + Vector3(3.30, 1.78 + i * 0.55, -1.8 + j * 0.6), 0.13, 0.13, 0.40,
-			// GD: _pmat([Color(0.72, 0.44, 0.24), Color(0.38, 0.56, 0.42), Color(0.85, 0.68, 0.30),
-			Color(0.60, 0.34, 0.48)][(i + j) % 4], 0.5), Vector3.ZERO, 12);
-		}
-	}
-	let mut roof_l = boxm(self, sp + Vector3(-1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch"]);
-	roof_l.rotation.z = 0.42;
-	let mut roof_r = boxm(self, sp + Vector3(1.55, 3.85, 0), Vector3(3.9, 0.16, 5.9), MATS["thatch"]);
-	roof_r.rotation.z = -0.42;
-	let mut awn = boxm(self, sp + Vector3(3.95, 2.85, 0), Vector3(1.9, 0.09, 5.2), MATS["canvas"]);
-	awn.rotation.z = -0.28;
-	_sign_board(self, sp + Vector3(3.42, 3.32, 0), 4.3, 0.92, std::f64::consts::PI / 2);
-	_sign_text(self, sp + Vector3(3.53, 3.32, 0), "探検用品店", "EXPEDITION SHOP", 0.66, std::f64::consts::PI / 2, Variant::nil(), "", 3.95, 0.74);
-	_sign_glow(sp + Vector3(5.2, 3.1, 0), 0.5, 6.0);
-	_crate(Vector3(-13.2, 0, 12.9), 0.66, 0.4);
-	_crate(Vector3(-13.2, 0.66, 12.9), 0.5, -0.15);
-	_barrel(Vector3(-13.4, 0, 18.6));
-	_lantern_post(Vector3(-13.1, 0, 15.8), 2.6);
-	// exit arch back to the promenade
-	for ax in [-14.1, -11.5] {
-		cylm(self, Vector3(ax, 1.7, 18.4), 0.13, 0.17, 3.4, MATS["bark_log"]);
-	}
-	// GD: cylm(self, Vector3(-12.8, 4.42, 18.4), 0.12, 0.12, 3.9, MATS["bark_log"],
-	Vector3(0, 0, std::f64::consts::PI / 2), 12);
-	for ax3 in [-14.1, -11.5] {
-		cylm(self, Vector3(ax3, 3.95, 18.4), 0.10, 0.13, 1.0, MATS["bark_log"]);
-	}
-	_sign_board(self, Vector3(-12.8, 3.58, 18.4), 2.5, 0.92);
-	_sign_text(self, Vector3(-12.8, 3.58, 18.50), "出口", "EXIT", 0.58, 0.0, Variant::nil(), "", 2.2, 0.74);
-	_sign_chains(self, 4.36, Vector3(-12.8, 4.10, 18.4), 0.95);
-	_sign_glow(Vector3(-12.8, 3.5, 20.0), 0.5, 6.0);
-	_lantern_post(Vector3(-15.6, 0, 6.0), 2.5);
-	_lantern_post(Vector3(-15.6, 0, -1.5), 2.5);
-	}
-	#[func]
-	pub fn _build_alight_platform(&mut self) -> () {
-	// unload platform across the track from the boarding platform
-	_platform_slab(self, Vector3(0, 0, -2.78), Vector3(25.6, 0, 3.65));
-	boxm(self, Vector3(0, PLATFORM_Y + 0.015, -2.78), Vector3(25.6, 0.03, 3.65), MATS["wood_deck"]);
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.15), Vector3(25.6, 0.012, 0.16), MATS["white_paint"]);
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, -1.50), Vector3(25.6, 0.012, 0.42), MATS["yellow"]);
-	_build_air_gates(-1.0);
-	// back fence + canvas canopy on timber posts
-	_fence_segment(-12.8, 12.8, -4.6);
-	for px in [-12.35, -6.0, 0.0, 6.0, 12.35] {
-		boxm(self, Vector3(px, PLATFORM_Y + 1.85, -4.45), Vector3(0.17, 3.7, 0.17), MATS["wood_dark"]);
-		let mut beam_i = boxm(self, Vector3(px, PLATFORM_Y + 3.72, -3.1), Vector3(0.16, 0.24, 2.9), MATS["wood_dark"]);
-		beam_i.rotation.x = -0.05;
-	}
-	let mut canopy = boxm(self, Vector3(0, PLATFORM_Y + 3.95, -3.15), Vector3(25.2, 0.12, 3.7), MATS["canvas"]);
-	canopy.rotation.x = -0.05;
-	boxm(self, Vector3(0, PLATFORM_Y + 3.78, -1.38), Vector3(25.2, 0.42, 0.12), MATS["wood_dark"]);
-	_sign_board(self, Vector3(0, PLATFORM_Y + 2.62, -4.42), 3.1, 1.0);
-	_sign_text(self, Vector3(0, PLATFORM_Y + 2.62, -4.32), "降り場", "ALIGHTING", 0.72, 0.0, Variant::nil(), "", 2.8, 0.82);
-	for lx in [-8.0, 0.0, 8.0] {
-		cylm(self, Vector3(lx, PLATFORM_Y + 3.55, -3.1), 0.02, 0.02, 0.45, MATS["steel_dark"]);
-		let mut glow = _pmat(Color(1.0, 0.82, 0.52), 0.4);
-		glow.emission_enabled = true;
-		glow.emission = Color(1.0, 0.76, 0.42);
-		glow.emission_energy_multiplier = 1.1;
-		boxm(self, Vector3(lx, PLATFORM_Y + 3.22, -3.1), Vector3(0.26, 0.36, 0.26), glow);
-	}
-	// exit ramp down at the west end toward the shop path
-	_stairs(self, Vector3(19.9, 0, -3.4), Vector3(12.7, PLATFORM_Y, -3.4), 1.3);
-	_sign_board(self, Vector3(11.9, PLATFORM_Y + 1.95, -4.42), 1.8, 0.62, 0.0, true);
-	_sign_text(self, Vector3(11.9, PLATFORM_Y + 1.95, -4.32), "出口 →", "EXIT →", 0.40, 0.0, Variant::nil(), "", 1.55, 0.48);
-	}
-	#[func]
-	pub fn _platform_slab(&mut self, parent: Gd<Node>, center: Vector3, size: Vector3) -> () {
-	// elevated slab on pillars: people can walk underneath (2.9m clear)
-	// GD: boxm(parent, Vector3(center.x, PLATFORM_Y - 0.16, center.z),
-	Vector3(size.x, 0.32, size.z), MATS["stone"]);
-	let mut nx = int(size.x / 4.0);
-	for i in nx + 1 {
-		let mut px = center.x - size.x * 0.5 + 0.5 + float(i) * (size.x - 1.0) / float(maxi(nx, 1));
-		for pz in [center.z - size.z * 0.5 + 0.45, center.z + size.z * 0.5 - 0.45] {
-			// GD: boxm(parent, Vector3(px, (PLATFORM_Y - 0.32) * 0.5, pz),
-			Vector3(0.42, PLATFORM_Y - 0.32, 0.42), MATS["stone_dark"]);
-			boxm(parent, Vector3(px, 0.09, pz), Vector3(0.8, 0.18, 0.8), MATS["concrete"]);
-		}
-	}
-	}
-	#[func]
-	pub fn _build_station(&mut self) -> () {
-	// platform body + paved top + safety lines
-	_platform_slab(self, Vector3(0, 0, 5.08), Vector3(24, 0, 8.25));
-	boxm(self, Vector3(0, PLATFORM_Y + 0.015, 5.08), Vector3(24, 0.03, 8.25), MATS["sandstone"]);
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.15), Vector3(24, 0.012, 0.16), MATS["white_paint"]);
-	boxm(self, Vector3(0, PLATFORM_Y + 0.035, 1.50), Vector3(24, 0.012, 0.42), MATS["yellow"]);
-	// access ramp + steps at both ends
-	for sx in [-1.0, 1.0] {
-		_stairs(self, Vector3(sx * 19.3, 0, 7.6), Vector3(sx * 12.0, PLATFORM_Y, 7.6), 1.3);
-	}
-	// roof: sloped metal panels, fascia, beams, columns
-	let mut roof = boxm(self, Vector3(0, PLATFORM_Y + 4.42, 5.1), Vector3(25.6, 0.18, 9.2), MATS["thatch"]);
-	roof.rotation.x = 0.045;
-	let mut under = boxm(self, Vector3(0, PLATFORM_Y + 4.22, 5.1), Vector3(25.2, 0.06, 8.8), MATS["wood_dark"]);
-	under.rotation.x = 0.045;
-	boxm(self, Vector3(0, PLATFORM_Y + 4.08, 0.78), Vector3(25.6, 0.62, 0.14), MATS["wood_dark"]);
-	for px in [-12.35, -6.0, 0.0, 6.0, 12.35] {
-		// slim columns at the platform edge: the old x=-11 column stood
-		// right where the queue stairs arrive (the "big pillar" blocking
-		// the entrance side of the platform)
-		boxm(self, Vector3(px, PLATFORM_Y + 2.05, 8.85), Vector3(0.17, 4.1, 0.17), MATS["support"]);
-		boxm(self, Vector3(px, PLATFORM_Y + 0.06, 8.85), Vector3(0.42, 0.12, 0.42), MATS["steel_dark"]);
-		let mut beam_i = boxm(self, Vector3(px, PLATFORM_Y + 4.12, 5.0), Vector3(0.18, 0.30, 7.6), MATS["support_dark"]);
-		beam_i.rotation.x = 0.045;
-	}
-	// station sign: grand carved stone slab on the roof fascia
-	_sign_board(self, Vector3(0, PLATFORM_Y + 4.62, 9.55), 10.2, 1.42);
-	_register_name_sign(0, self, Vector3(0, PLATFORM_Y + 4.62, 9.66), 1.00, 0.0);
-	_sign_glow(Vector3(0, PLATFORM_Y + 4.4, 12.2), 0.65, 9.0);
-	for px in [-3.6, 3.6] {
-		cylm(self, Vector3(px, PLATFORM_Y + 4.30, 9.55), 0.06, 0.06, 0.5, MATS["steel_dark"]);
-	}
-	// benches (wood slats, steel legs)
-	for bx in [-8.5, 8.5] {
-		for slat in 3 {
-			boxm(self, Vector3(bx, PLATFORM_Y + 0.46, 8.02 + slat * 0.19), Vector3(2.6, 0.05, 0.15), MATS["wood"]);
-		}
-		for slat in 2 {
-			let mut back = boxm(self, Vector3(bx, PLATFORM_Y + 0.78 + slat * 0.24, 8.52 + slat * 0.05),;
-			Vector3(2.6, 0.16, 0.05), MATS["wood"]);
-			back.rotation.x = -0.18;
-		}
-		for lx in [-1.1, 1.1] {
-			boxm(self, Vector3(bx + lx, PLATFORM_Y + 0.23, 8.2), Vector3(0.08, 0.46, 0.55), MATS["steel_dark"]);
-		}
-	}
-	// hanging lamps under the roof
-	for lx in [-8.0, -2.7, 2.7, 8.0] {
-		cylm(self, Vector3(lx, PLATFORM_Y + 4.05, 5.2), 0.02, 0.02, 0.5, MATS["steel_dark"]);
-		cylm(self, Vector3(lx, PLATFORM_Y + 3.78, 5.2), 0.07, 0.24, 0.18, MATS["gold"], Vector3.ZERO, 16);
-		let mut bulb = _pmat(Color(1.0, 0.93, 0.74), 0.35);
-		bulb.emission_enabled = true;
-		bulb.emission = Color(1.0, 0.90, 0.68);
-		bulb.emission_energy_multiplier = 1.1;
-		spherem(self, Vector3(lx, PLATFORM_Y + 3.66, 5.2), 0.085, bulb);
-	}
-	// gate lanes: ONE short single-file lane right in front of each
-	// running car's air gate, rails running from the gate (z=1.05)
-	// back to z=3.65 only -- no long lanes across the platform, and
-	// no lane at all where there is no car (outer lanes appear with
-	// the extra-car upgrade, together with their gates).
-	for ci in CAR_OFFSETS.size() {
-		let mut cx = CAR_OFFSETS[ci];
-		let mut lane = Node3D.new();
-		add_child(lane);
-		for lx in [cx - 0.58, cx + 0.58] {
-			beam(lane, Vector3(lx, PLATFORM_Y + 0.88, 1.30), Vector3(lx, PLATFORM_Y + 0.88, 3.65), 0.04, MATS["wood_dark"]);
-			beam(lane, Vector3(lx, PLATFORM_Y + 0.48, 1.30), Vector3(lx, PLATFORM_Y + 0.48, 3.65), 0.028, MATS["bamboo"]);
-			for qz in [1.35, 2.50, 3.60] {
-				cylm(lane, Vector3(lx, PLATFORM_Y + 0.45, qz), 0.05, 0.06, 0.9, MATS["bark_post"]);
-				cylm(lane, Vector3(lx, PLATFORM_Y + 0.03, qz), 0.16, 0.18, 0.06, MATS["stone_dark"]);
-			}
-		}
-		lane.visible = up_extra_car or (ci >= 1 and ci <= 4);
-		gate_lane_roots.append([lane, ci]);
-		_merge_subtree(lane);
-	}
-	// expedition stores corner: crates, barrels, rope
-	// crates tucked into the far west corner, clear of the ramp walkway
-	_crate(Vector3(-12.6, PLATFORM_Y, 3.1), 0.78, 0.2);
-	_crate(Vector3(-12.6, PLATFORM_Y + 0.78, 3.1), 0.60, -0.3);
-	_barrel(Vector3(-12.6, PLATFORM_Y, 4.6));
-	_barrel(Vector3(10.4, PLATFORM_Y, 7.9));
-	boxm(self, Vector3(11.3, PLATFORM_Y + 1.55, 8.45), Vector3(1.5, 1.9, 0.10), MATS["steel_dark"]);
-	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.38), Vector3(1.3, 1.55, 0.04), MATS["white_paint"]);
-	_sign_board(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.40), 1.55, 0.58, std::f64::consts::PI, true);
-	_sign_text(self, Vector3(11.3, PLATFORM_Y + 2.30, 8.30), "探検案内", "EXPEDITION GUIDE", 0.33, std::f64::consts::PI, Variant::nil(), "", 1.3, 0.44);
-	boxm(self, Vector3(11.3, PLATFORM_Y + 1.62, 8.52), Vector3(1.3, 1.55, 0.04), MATS["cream"]);
-	boxm(self, Vector3(11.3, PLATFORM_Y + 1.95, 8.55), Vector3(1.1, 0.5, 0.03), MATS["wood_dark"]);
-	boxm(self, Vector3(11.3, PLATFORM_Y + 1.25, 8.55), Vector3(1.1, 0.65, 0.03), _pmat(Color(0.72, 0.58, 0.36), 0.85));
-	_build_air_gates(1.0);
-	_build_alight_platform();
-	_build_panel();
-	}
-	#[func]
-	pub fn _panel_label(&mut self, parent: Gd<Node>, pos: Vector3, text: GString, size: i64, c: Color, slope: f64, en: Variant, max_w: Variant) -> Variant {
-	let mut l = label3d(parent, pos, en if lang == "en" and en != "" else text, size, c, 0.0, max_w);
-	if en != "" {
-		panel_sign_labels.append({"label": l, "ja": text, "en": en, "max_w": max_w});
-	}
-	if sign_font {
-		l.font = sign_font  # themed serif, still flat for readability;
-	}
-	l.rotation.x = -(std::f64::consts::PI / 2.0 - slope);
-	return l;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _build_panel(&mut self) -> () {
-	// Dispatch panel near the front car: cabinet + sloped console with
-	// gate open / gate close / signal / dispatch buttons, indicator lamps
-	// and a status display. The signal step is separate from dispatch.
-	let mut root = Node3D.new();
-	root.position = PANEL_POS;
-	add_child(root);
-	let mut slope = 0.42;
-	let mut basis = Basis(Vector3.RIGHT, slope);
-	let mut normal = basis * Vector3.UP;
-	let mut cab = _pmat(Color(0.36, 0.28, 0.19), 0.55, 0.25);
-	let mut cab_dark = _pmat(Color(0.25, 0.19, 0.13), 0.6, 0.25);
-	// plinth + cabinet body + front door / vents / sign plate
-	boxm(root, Vector3(0, 0.06, 0), Vector3(1.86, 0.12, 0.88), MATS["black"]);
-	boxm(root, Vector3(0, 0.60, 0), Vector3(1.68, 0.96, 0.72), cab);
-	boxm(root, Vector3(0, 0.58, 0.365), Vector3(1.34, 0.78, 0.03), cab_dark);
-	boxm(root, Vector3(0.56, 0.58, 0.40), Vector3(0.05, 0.30, 0.05), MATS["steel"]);
-	for i in 4 {
-		boxm(root, Vector3(-0.42, 0.30 + i * 0.09, 0.385), Vector3(0.55, 0.035, 0.02), MATS["black"]);
-	}
-	boxm(root, Vector3(0, 0.94, 0.385), Vector3(0.98, 0.30, 0.035), MATS["brass_plate"]);
-	for bx2 in [-0.42, 0.42] {
-		// GD: cylm(root, Vector3(bx2, 0.94, 0.41), 0.022, 0.022, 0.03, MATS["bronze_dark"],
-		Vector3(std::f64::consts::PI / 2, 0, 0), 10);
-	}
-	_sign_text(root, Vector3(0, 0.94, 0.41), "操作盤", "CONTROL PANEL", 0.19, 0.0, MATS["bronze_dark"], "", 0.86, 0.24);
-	// cable conduit down to the platform
-	cylm(root, Vector3(-0.68, 0.30, -0.30), 0.045, 0.045, 0.62, MATS["steel_dark"]);
-	// sloped console top
-	let mut console_c = Vector3(0, 1.14, 0.02);
-	let mut console = boxm(root, console_c, Vector3(1.80, 0.10, 1.00), cab_dark);
-	console.rotation.x = slope;
-	let mut trim = boxm(root, console_c + basis * Vector3(0, 0.055, 0.46), Vector3(1.80, 0.03, 0.07), MATS["yellow"]);
-	trim.rotation.x = slope;
-	// status display (upper part of the slope)
-	let mut disp_c = console_c + basis * Vector3(0, 0.062, -0.26);
-	let mut disp = boxm(root, disp_c, Vector3(1.02, 0.035, 0.30), MATS["black"]);
-	disp.rotation.x = slope;
-	panel_display = _panel_label(root, disp_c + normal * 0.03, "乗車案内", 20, Color(0.55, 0.95, 0.62), slope, "", 0.92);
-	// indicator lamps: gate / bar-check / ready
-	let mut lamp_defs = [["gate", -0.62, Color(0.85, 0.30, 0.20), "ゲート", "Gate"],;
-	// GD: ["signal", -0.62, Color(0.95, 0.55, 0.15), "合図", "Signal"],
-	// GD: ["check", 0.62, Color(0.95, 0.70, 0.20), "確認", "Check"],
-	// GD: ["ready", 0.62, Color(0.30, 0.90, 0.40), "発車可", "Ready"]]
-	// gate/signal lamps left of the display, check/ready right (stacked)
-	let mut lamp_pos = {"gate": Vector3(-0.74, 0.07, -0.40), "signal": Vector3(-0.74, 0.07, -0.18),;
-	// GD: "check": Vector3(0.74, 0.07, -0.40), "ready": Vector3(0.74, 0.07, -0.18)}
-	for d in lamp_defs {
-		let mut lp = console_c + basis * lamp_pos[d[0]];
-		let mut lm = _pmat(d[2], 0.3, 0.1);
-		lm.emission_enabled = true;
-		lm.emission = d[2];
-		lm.emission_energy_multiplier = 0.15;
-		cylm(root, lp, 0.055, 0.065, 0.035, MATS["black"], Vector3(slope, 0, 0), 16);
-		spherem(root, lp + normal * 0.028, 0.042, lm, Vector3(1, 0.72, 1));
-		panel_lamps[d[0]] = lm;
-		_mark_live(lm);
-		_panel_label(root, lp + basis * Vector3(0, 0.012, 0.08), d[3], 13, Color(0.96, 0.97, 0.94), slope, d[4], 0.34);
-	}
-	// buttons: gate open / gate close / signal / dispatch (big)
-	let mut btn_defs = [["gate_open", -0.66, 0.095, Color(0.90, 0.58, 0.14), "ゲート開", "Open"],;
-	// GD: ["gate_close", -0.22, 0.095, Color(0.78, 0.30, 0.22), "ゲート閉", "Close"],
-	// GD: ["signal", 0.22, 0.11, Color(0.92, 0.72, 0.16), "合図", "Signal"],
-	// GD: ["dispatch", 0.66, 0.13, Color(0.22, 0.68, 0.34), "発車", "Go"]]
-	for d in btn_defs {
-		let mut bp = console_c + basis * Vector3(d[1], 0.05, 0.17);
-		cylm(root, bp, d[2] + 0.035, d[2] + 0.045, 0.04, MATS["black"], Vector3(slope, 0, 0), 22);
-		let mut bm = _pmat(d[3], 0.28, 0.1);
-		bm.emission_enabled = true;
-		bm.emission = d[3];
-		bm.emission_energy_multiplier = 0.15;
-		let mut btn = cylm(root, bp + normal * 0.045, d[2], d[2] * 1.06, 0.075, bm, Vector3(slope, 0, 0), 22);
-		_panel_label(root, bp + basis * Vector3(0, 0.02, -0.16), d[4], 16, Color(0.95, 0.95, 0.92), slope, d[5], 0.40);
-		_mark_live(bm);
-		panel_buttons[d[0]] = {"pos": PANEL_POS + bp + normal * 0.08, "base": btn.position,;
-		// GD: "normal": normal, "mat": bm, "node": btn, "press": 0.0, "color": d[3]}
-	}
-	}
-	#[func]
-	pub fn _panel_button_enabled(&mut self, kind: GString) -> Variant {
-	if true { // GD: match kind:
-		if true { // GD: "gate_open":
-			if state == State.WAIT_ALIGHT_OPEN {
-				return true;
-			}
-			return phase == Phase.OPEN and state == State.WAIT_GATE and not staged_seats[0].is_empty();
-		}
-		// GD: "gate_close": return state == State.WAIT_CLOSE or state == State.WAIT_ALIGHT_CLOSE
-		// GD: "signal": return state == State.READY and not signal_done
-		if true { // GD: "dispatch":
-			if state == State.READY {
-				return signal_done;
-			}
-			return phase == Phase.PREOPEN and not test_done and state == State.WAIT_GATE;
-		}
-	}
-	return false;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _update_panel_visuals(&mut self, delta: f64) -> () {
-	for kind in panel_buttons {
-		let mut b = panel_buttons[kind];
-		let mut en = _panel_button_enabled(kind);
-		if b.get("en_shown", Variant::nil()) != en {
-			b["en_shown"] = en;
-			b["mat"].emission_energy_multiplier = 1.25 if en else 0.10;
-			b["mat"].albedo_color = b["color"] if en else b["color"].darkened(0.45);
-		}
-		if b["press"] > 0.0 {
-			b["press"] = maxf(0.0, b["press"] - delta * 5.0);
-			b["node"].position = b["base"] - b["normal"] * 0.028 * sin(b["press"] * std::f64::consts::PI);
-		}
-	}
-	let mut all_checked = _bars_done(bars) >= _capacity();
-	panel_lamps["gate"].emission_energy_multiplier = 1.2 if (gate_target > 0.5 or gate_target_alight > 0.5) else 0.12;
-	panel_lamps["check"].emission_energy_multiplier = 1.2 if all_checked else 0.12;
-	let mut blink = int(Time.get_ticks_msec() / 450) % 2 == 0;
-	panel_lamps["signal"].emission_energy_multiplier = \;
-	// GD: 1.3 if (state == State.READY and (signal_done or blink)) else 0.12
-	let mut ready_on = state == State.READY and signal_done and blink;
-	panel_lamps["ready"].emission_energy_multiplier = 1.4 if ready_on else 0.12;
-	let mut done = _bars_done(bars);
-	let mut txt = "";
-	if phase == Phase.PREOPEN and state == State.WAIT_GATE {
-		txt = "開園前";
-	}
-	} else if phase == Phase.SUMMARY or phase == Phase.MANAGEMENT {
-		txt = "閉園";
-	}
-	if true { // GD: match state:
-		// GD: State.WAIT_GATE: txt = _t("乗車案内", "Boarding guide")
-		// GD: State.BOARDING: txt = _t("乗車中", "Boarding")
-		// GD: State.WAIT_CLOSE: txt = _t("ゲート閉", "Close gate")
-		// GD: State.BAR_CHECK: txt = _t("安全バー確認 %d/%d" % [done, _capacity()],
-		// GD: "Bar check %d/%d" % [done, _capacity()])
-		// GD: State.READY: txt = _t("発車可能", "Ready") if signal_done else _t("合図待ち", "Signal?")
-		// GD: State.RUNNING: txt = _t("巻き上げ中", "Winding") if pedal_active else (_t("モーター巻き上げ", "Motor lift") if up_motor and in_lift else _t("走行中", "Running"))
-		// GD: State.WAIT_ALIGHT_OPEN: txt = _t("降車案内", "Alighting")
-		// GD: State.ALIGHTING: txt = _t("降車中", "Alighting")
-		// GD: State.WAIT_ALIGHT_CLOSE: txt = _t("ゲート閉", "Close gate")
-	}
-	if phase == Phase.PREOPEN and state == State.WAIT_GATE {
-		txt = _t("開園前", "Before open");
-	}
-	} else if phase == Phase.SUMMARY or phase == Phase.MANAGEMENT {
-		txt = _t("閉園", "Closed");
-	}
-	if panel_display and panel_display.text != txt {
-		panel_display.text = txt;
-		_fit_label3d(panel_display, 0.92);
-	}
-	}
-	#[func]
-	pub fn _wheel(&mut self, parent: Gd<Node>, center: Vector3, radius: f64, tire_m: Variant, spoke_m: Variant) -> () {
-	// spoked wheel in the XY plane (axle along z), for the bicycle / drum / pulleys
-	let mut mi = MeshInstance3D.new();
-	let mut tm = TorusMesh.new();
-	tm.inner_radius = radius - 0.055;
-	tm.outer_radius = radius;
-	tm.rings = 28;
-	tm.ring_segments = 10;
-	tm.material = tire_m;
-	mi.mesh = tm;
-	mi.position = center;
-	mi.rotation.x = std::f64::consts::PI / 2.0;
-	parent.add_child(mi);
-	for i in 6 {
-		let mut a = float(i) * std::f64::consts::PI / 3.0;
-		let mut rim = center + Vector3(cos(a), sin(a), 0) * (radius - 0.05);
-		beam(parent, center, rim, 0.014, spoke_m, 6);
-	}
-	cylm(parent, center, 0.045, 0.045, 0.10, MATS["steel_dark"], Vector3(std::f64::consts::PI / 2, 0, 0), 12);
-	}
-	#[func]
-	pub fn _chain_run(&mut self, parent: Gd<Node>, p1: Vector3, p2: Vector3) -> () {
-	// a run of small dark links between two points (drive chain / haul cable)
-	let mut dist = p1.distance_to(p2);
-	let mut n = maxi(2, int(dist / 0.15));
-	let mut dir = (p2 - p1).normalized();
-	for i in n + 1 {
-		let mut p = p1.lerp(p2, float(i) / float(n));
-		let mut link = boxm(parent, p, Vector3(0.04, 0.028, 0.085), MATS["steel_dark"]);
-		let mut up_hint = Vector3.UP if absf(dir.y) < 0.9 else Vector3.RIGHT;
-		link.look_at_from_position(p, p + dir, up_hint);
-		link.rotate_object_local(Vector3(0, 0, 1), float(i % 2) * std::f64::consts::PI / 2.0);
-	}
-	}
-	#[func]
-	pub fn _build_bicycle(&mut self) -> () {
-	// Hand-built wooden winch bicycle beside the control panel: pedalling it
-	// turns a chainring -> belt -> winch drum -> haul cable to the lift base.
-	let mut root = Node3D.new();
-	root.position = BIKE_POS;
-	add_child(root);
-	let mut wood = MATS["wood_dark"];
-	let mut wood2 = MATS["support"];
-	let mut iron = MATS["steel_dark"];
-	// ground skids + cross planks (fixed winch frame, not a rideable bike)
-	for sz in [-0.32, 0.32] {
-		boxm(root, Vector3(0, 0.05, sz), Vector3(2.0, 0.10, 0.16), wood);
-	}
-	for px in [-0.85, 0.0, 0.85] {
-		boxm(root, Vector3(px, 0.115, 0), Vector3(0.22, 0.05, 0.86), wood2);
-	}
-	// wheels (rear / front), fixed in stands
-	_wheel(root, Vector3(-0.55, 0.38, 0), 0.38, MATS["tire"], wood2);
-	_wheel(root, Vector3(0.62, 0.38, 0), 0.38, MATS["tire"], wood2);
-	for wx in [-0.55, 0.62] {
-		for sz in [-0.14, 0.14] {
-			beam(root, Vector3(wx, 0.38, sz * 0.4), Vector3(wx - 0.28, 0.10, sz), 0.03, wood);
-			beam(root, Vector3(wx, 0.38, sz * 0.4), Vector3(wx + 0.28, 0.10, sz), 0.03, wood);
-		}
-	}
-	// wooden frame: saddle (-0.08,1.02), head tube (0.40,0.95), crank (0.04,0.50)
-	let mut saddle = Vector3(-0.08, 0.98, 0);
-	let mut head = Vector3(0.40, 0.95, 0);
-	let mut crank = Vector3(0.04, 0.50, 0);
-	beam(root, Vector3(-0.55, 0.38, 0), saddle, 0.035, wood);
-	beam(root, saddle, head, 0.038, wood);
-	beam(root, head, Vector3(0.62, 0.38, 0), 0.033, wood);
-	beam(root, crank, saddle, 0.035, wood);
-	beam(root, crank, head, 0.038, wood);
-	beam(root, crank, Vector3(-0.55, 0.38, 0), 0.028, iron);
-	for sz in [-0.09, 0.09] {
-		beam(root, Vector3(-0.55, 0.38, sz), Vector3(-0.10, 0.94, sz * 0.5), 0.02, iron);
-	}
-	// iron bands + bolts where the frame meets
-	for jp in [saddle, head, crank] {
-		spherem(root, jp, 0.055, iron);
-	}
-	// saddle (leather) on its post
-	cylm(root, Vector3(-0.08, 0.99, 0), 0.028, 0.028, 0.12, iron);
-	boxm(root, Vector3(-0.08, 1.045, 0), Vector3(0.32, 0.06, 0.25), MATS["leather"]);
-	boxm(root, Vector3(0.06, 1.03, 0), Vector3(0.16, 0.045, 0.11), MATS["leather"]);
-	// swept-back handlebar with leather grips at (0.26, 1.18, +-0.24)
-	beam(root, head, Vector3(0.26, 1.18, 0), 0.028, iron);
-	cylm(root, Vector3(0.26, 1.18, 0), 0.024, 0.024, 0.56, iron, Vector3(std::f64::consts::PI / 2, 0, 0), 10);
-	for sz in [-0.24, 0.24] {
-		cylm(root, Vector3(0.26, 1.18, sz), 0.037, 0.037, 0.13, MATS["leather"], Vector3(std::f64::consts::PI / 2, 0, 0), 10);
-		spherem(root, Vector3(0.26, 1.18, sz * 1.22), 0.04, MATS["gold"]);
-	}
-	// crank + chainring + pedals (rotates with pedal_angle)
-	crank_node = Node3D.new();
-	crank_node.position = crank;
-	root.add_child(crank_node);
-	let mut ring = MeshInstance3D.new();
-	let mut rtm = TorusMesh.new();
-	rtm.inner_radius = 0.145;
-	rtm.outer_radius = 0.19;
-	rtm.rings = 24;
-	rtm.ring_segments = 8;
-	rtm.material = MATS["bronze_dark"];
-	ring.mesh = rtm;
-	ring.rotation.x = std::f64::consts::PI / 2.0;
-	crank_node.add_child(ring);
-	for i in 5 {
-		let mut a = float(i) * std::f64::consts::TAU / 5.0;
-		beam(crank_node, Vector3.ZERO, Vector3(cos(a), sin(a), 0) * 0.15, 0.016, MATS["bronze_dark"], 6);
-	}
-	cylm(crank_node, Vector3.ZERO, 0.04, 0.04, 0.30, iron, Vector3(std::f64::consts::PI / 2, 0, 0), 10);
-	pedal_nodes.clear();
-	for side in [-1.0, 1.0] {
-		// side -1: right pedal starts up; side +1: left pedal starts down
-		let mut arm_end = Vector3(0, -side * 0.17, side * 0.16);
-		beam(crank_node, Vector3(0, 0, side * 0.16), arm_end, 0.024, iron);
-		let mut pedal = Node3D.new();
-		pedal.position = arm_end;
-		crank_node.add_child(pedal);
-		cylm(pedal, Vector3(0, 0, -side * 0.05), 0.018, 0.018, 0.10, iron, Vector3(std::f64::consts::PI / 2, 0, 0), 8);
-		boxm(pedal, Vector3(0, 0.01, 0), Vector3(0.20, 0.035, 0.12), wood2);
-		boxm(pedal, Vector3(0, 0.035, 0), Vector3(0.20, 0.02, 0.05), MATS["leather"]);
-		pedal_nodes.append(pedal);
-	}
-	// winch drum on the track side, belt-driven from the chainring
-	let mut drum_c = Vector3(0.05, 0.58, -0.68);
-	for sz in [-0.92, -0.44] {
-		beam(root, Vector3(-0.30, 0.10, sz), drum_c + Vector3(0, 0, sz + 0.68), 0.04, wood);
-		beam(root, Vector3(0.40, 0.10, sz), drum_c + Vector3(0, 0, sz + 0.68), 0.04, wood);
-	}
-	drum_node = Node3D.new();
-	drum_node.position = drum_c;
-	root.add_child(drum_node);
-	cylm(drum_node, Vector3.ZERO, 0.27, 0.27, 0.36, wood2, Vector3(std::f64::consts::PI / 2, 0, 0), 18);
-	for fz in [-0.20, 0.20] {
-		cylm(drum_node, Vector3(0, 0, fz), 0.34, 0.34, 0.045, iron, Vector3(std::f64::consts::PI / 2, 0, 0), 22);
-	}
-	for i in 4 {
-		let mut wrap = MeshInstance3D.new();
-		let mut wtm = TorusMesh.new();
-		wtm.inner_radius = 0.272;
-		wtm.outer_radius = 0.30;
-		wtm.rings = 24;
-		wtm.ring_segments = 8;
-		wtm.material = MATS["rope"];
-		wrap.mesh = wtm;
-		wrap.position = Vector3(0, 0, -0.12 + float(i) * 0.08);
-		wrap.rotation.x = std::f64::consts::PI / 2.0;
-		drum_node.add_child(wrap);
-	}
-	// belt runs: chainring -> drum, both pulleys in the same plane (z=-0.50)
-	// a second ring on the crank axle extension carries the belt
-	let mut belt_ring = MeshInstance3D.new();
-	let mut brtm = TorusMesh.new();
-	brtm.inner_radius = 0.145;
-	brtm.outer_radius = 0.19;
-	brtm.rings = 24;
-	brtm.ring_segments = 8;
-	brtm.material = MATS["bronze_dark"];
-	belt_ring.mesh = brtm;
-	belt_ring.position = Vector3(0, 0, -0.50);
-	belt_ring.rotation.x = std::f64::consts::PI / 2.0;
-	crank_node.add_child(belt_ring);
-	cylm(crank_node, Vector3(0, 0, -0.32), 0.032, 0.032, 0.42, iron, Vector3(std::f64::consts::PI / 2, 0, 0), 10);
-	_chain_run(root, crank + Vector3(0, 0.185, -0.50), drum_c + Vector3(0, 0.30, 0.18));
-	_chain_run(root, crank + Vector3(0, -0.185, -0.50), drum_c + Vector3(0, -0.30, 0.18));
-	// haul cable: drum -> pulley post at the platform corner -> lift-base housing
-	let mut drum_top = BIKE_POS + drum_c + Vector3(0, 0.30, 0);
-	let mut pulley_top = Vector3(11.85, PLATFORM_Y + 1.10, 1.95);
-	let mut housing_top = Vector3(18.2, 1.30, -1.8);
-	_chain_run(self, drum_top, pulley_top);
-	_chain_run(self, pulley_top, housing_top);
-	cylm(self, Vector3(11.85, PLATFORM_Y + 0.55, 1.95), 0.06, 0.08, 1.1, wood);
-	beam(self, Vector3(11.85, PLATFORM_Y + 0.95, 1.95), Vector3(11.35, PLATFORM_Y + 0.05, 2.45), 0.035, wood);
-	_wheel(self, pulley_top, 0.17, iron, MATS["bronze_dark"]);
-	// lift-base sprocket housing beside the track
-	boxm(self, Vector3(18.2, 0.55, -1.8), Vector3(1.15, 1.1, 1.15), MATS["stone"]);
-	boxm(self, Vector3(18.2, 1.16, -1.8), Vector3(1.3, 0.12, 1.3), wood);
-	_wheel(self, housing_top + Vector3(0, 0.05, 0), 0.24, iron, MATS["bronze_dark"]);
-	_lantern_post(Vector3(9.78, PLATFORM_Y, 4.05), 2.3);
-	_merge_subtree(crank_node, pedal_nodes);
-	_merge_subtree(drum_node);
-	for pedal in pedal_nodes {
-		_merge_subtree(pedal);
-	}
-	// player avatar (staff uniform + cap), shown only while pedalling
-	avatar = _make_person(Color(0.22, 0.64, 0.60), Color(0.46, 0.36, 0.26),;
-	Color(0.94, 0.74, 0.58), Color(0.14, 0.11, 0.09), 2, 1.0);
-	add_child(avatar["node"]);
-	_attach_seasonal_outfit(avatar, 0, true);
-	avatar["node"].visible = false;
-	_pose_avatar();
-	}
-	#[func]
-	pub fn _ik2(&mut self, l1: f64, l2: f64, ty: f64, tz: f64, bend_forward: bool) -> Variant {
-	// two-bone IK in the sagittal plane for a limb hanging -y, facing +z.
-	// target (ty, tz) relative to the joint; returns [joint_rot_x, next_rot_x].
-	let mut d = clampf(sqrt(ty * ty + tz * tz), 0.08, l1 + l2 - 0.012);
-	let mut phi = atan2(tz, -ty);
-	let mut alpha = acos(clampf((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d), -1.0, 1.0));
-	let mut beta = acos(clampf((l1 * l1 + l2 * l2 - d * d) / (2.0 * l1 * l2), -1.0, 1.0));
-	if bend_forward {
-		// knee points forward (+z): thigh rotated past the target line
-		return [-(phi + alpha), std::f64::consts::PI - beta];
-	}
-	// elbow points back/down: upper arm short of the target line
-	return [-(phi - alpha), -(std::f64::consts::PI - beta)];
-		Variant::nil()
-	}
-	#[func]
-	pub fn _pose_avatar(&mut self) -> () {
-	if avatar.is_empty() {
-		return;
-	}
-	let mut node = avatar["node"];
-	let mut j = avatar["joints"];
-	let mut bob = sin(pedal_angle * 2.0) * 0.012;
-	node.position = BIKE_POS + Vector3(-0.08, 1.06 - 0.90 + bob, 0);
-	node.rotation = Vector3(0, std::f64::consts::PI / 2.0, 0)  # face +x, toward the lift;
-	avatar["stand"].rotation = Vector3(0.06, 0, sin(pedal_angle) * 0.035);
-	_play_person(avatar, "pedal" if avatar.get("quat", false) else "drive");
-	// legs follow the pedals: crank centre is 0.12 ahead / 0.56 below the hips
-	// GD: for leg in [["hip_r", "knee_r", "ankle_r", pedal_angle],
-	if true { // GD: ["hip_l", "knee_l", "ankle_l", pedal_angle + PI]]:
-	}
-	let mut a = leg[3];
-	let mut ty = -0.56 + 0.17 * cos(a);
-	let mut tz = 0.12 + 0.17 * sin(a);
-	let mut ik = _ik2(0.42, 0.40, ty, tz, true);
-	j[leg[0]].rotation.x = ik[0];
-	j[leg[1]].rotation.x = ik[1];
-	j[leg[2]].rotation.x = -(ik[0] + ik[1]) * 0.9;
-	// hands on the grips: 0.34 ahead / 0.12 above the hips, shoulder 0.52 above hips
-	let mut arm_ik = _ik2(0.30, 0.27, 0.12 - 0.52, 0.34, false);
-	j["sh_l"].rotation = Vector3(arm_ik[0], 0, -0.08);
-	j["sh_r"].rotation = Vector3(arm_ik[0], 0, 0.08);
-	j["el_l"].rotation.x = arm_ik[1];
-	j["el_r"].rotation.x = arm_ik[1];
-	// crank, level pedals and drum turn together
-	if crank_node {
-		crank_node.rotation.z = -pedal_angle;
-	}
-	for pedal in pedal_nodes {
-		pedal.rotation.z = pedal_angle;
-	}
-	if drum_node {
-		drum_node.rotation.z = -pedal_angle * 0.55;
-	}
-	}
-	#[func]
-	pub fn _update_pedal_camera(&mut self) -> () {
-	// fixed side angle: pedalling player in front, train climbing behind
-	camera.global_position = Vector3(7.4, PLATFORM_Y + 1.65, 5.6);
-	camera.look_at(Vector3(11.6, PLATFORM_Y + 0.80, -1.5));
-	}
-	#[func]
-	pub fn _pedal_mash(&mut self) -> () {
-	mash_timer = 0.0;
-	if pedal_click_timer <= 0.0 {
-		pedal_click_timer = 0.13;
-		_play_sfx("pedal", -9.0, randf_range(0.92, 1.08));
-	}
-	}
-	#[func]
-	pub fn _mount_bicycle(&mut self) -> () {
-	pedal_active = true;
-	mash_timer = 99.0;
-	pedal_grace = 1.2;
-	lift_stopped = false;
-	avatar["node"].visible = true;
-	_pose_avatar();
-	_play_sfx("bar_check", -8.0, 0.8);
-	// GD: _show_message(_t("坂だ！ Space連打でペダルを漕いで巻き上げろ！",
-	// GD: "The slope! Mash Space to pedal the train up!"))
-	}
-	#[func]
-	pub fn _dismount_bicycle(&mut self) -> () {
-	pedal_active = false;
-	avatar["node"].visible = false;
-	player_pos = PANEL_POS + Vector3(0, 0, 1.7);
-	yaw = 0.0;
-	pitch = -0.10;
-	_play_sfx("bar_all", -8.0);
-	_show_message(_t("登り切った！ 操作盤に戻りました", "Over the top! Back at the panel"));
-	}
-	#[func]
-	pub fn _build_stage2_props(&mut self) -> () {
-	// motor unit beside the winch bicycle (shown once motorisation is bought)
-	motor_node = Node3D.new();
-	motor_node.position = Vector3(11.05, PLATFORM_Y, 4.55);
-	add_child(motor_node);
-	boxm(motor_node, Vector3(0, 0.10, 0), Vector3(1.15, 0.20, 0.85), MATS["wood_dark"]);
-	boxm(motor_node, Vector3(0, 0.42, 0), Vector3(0.95, 0.48, 0.70), MATS["steel_dark"]);
-	let mut motor_body = cylm(motor_node, Vector3(-0.08, 0.78, 0), 0.30, 0.30, 0.78,;
-	_pmat(Color(0.16, 0.42, 0.44), 0.45, 0.35), Vector3(0, 0, std::f64::consts::PI / 2), 20);
-	for i in 5 {
-		let mut fin = cylm(motor_node, Vector3(-0.38 + i * 0.15, 0.78, 0), 0.345, 0.345, 0.045,;
-		// GD: MATS["steel_dark"], Vector3(0, 0, PI / 2), 20)
-		fin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
-	}
-	boxm(motor_node, Vector3(-0.08, 1.16, 0), Vector3(0.34, 0.16, 0.30), MATS["black"]);
-	_wheel(motor_node, Vector3(0.52, 0.78, 0), 0.30, MATS["steel_dark"], MATS["bronze_dark"]);
-	label3d(motor_node, Vector3(0, 1.52, 0.30), "モーター", 64, Color(0.98, 0.90, 0.62));
-	// GD: _chain_run(self, Vector3(11.55, PLATFORM_Y + 0.95, 4.55),
-	// GD: BIKE_POS + Vector3(0.05, 0.92, -0.68))
-	motor_node.visible = false;
-	_merge_subtree(motor_node);
-	// ride-photo camera on a tripod by the drop, with a flash unit
-	let mut cam_pos = Vector3(6.1, 0, -18.9);
-	for leg_a in [0.0, 2.1, 4.2] {
-		// GD: beam(self, cam_pos + Vector3(cos(leg_a) * 0.55, 0.02, sin(leg_a) * 0.55),
-		// GD: cam_pos + Vector3(0, 1.45, 0), 0.035, MATS["steel_dark"])
-	}
-	let mut cam_body = boxm(self, cam_pos + Vector3(0, 1.62, 0), Vector3(0.42, 0.34, 0.55), MATS["black"]);
-	cam_body.look_at_from_position(cam_pos + Vector3(0, 1.62, 0), Vector3(9.5, 2.6, -21.8), Vector3.UP);
-	let mut lens = cylm(self, cam_pos + Vector3(0.16, 1.62, -0.20), 0.11, 0.13, 0.22,;
-	// GD: MATS["steel"], Vector3(PI / 2.6, 0, -0.5), 16)
-	lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
-	let mut flash_box = boxm(self, cam_pos + Vector3(0, 1.95, 0), Vector3(0.34, 0.16, 0.10), MATS["white_paint"]);
-	flash_box.look_at_from_position(cam_pos + Vector3(0, 1.95, 0), Vector3(9.5, 2.6, -21.8), Vector3.UP);
-	photo_flash = OmniLight3D.new();
-	photo_flash.position = cam_pos + Vector3(0.4, 2.1, -0.5);
-	photo_flash.light_color = Color(1.0, 0.98, 0.92);
-	photo_flash.light_energy = 0.0;
-	photo_flash.omni_range = 16.0;
-	add_child(photo_flash);
-	_sign_board(self, cam_pos + Vector3(-0.85, 1.05, 0.55), 1.05, 0.52, 0.5, true);
-	_sign_text(self, cam_pos + Vector3(-0.80, 1.05, 0.62), "写真", "PHOTO", 0.34, 0.5, Variant::nil(), "", 0.85, 0.4);
-	// priority-pass lane sign + gold carpet at the queue entrance
-	boxm(self, Vector3(11.85, 0.035, 20.6), Vector3(1.05, 0.05, 3.6), _pmat(Color(0.72, 0.55, 0.22), 0.9));
-	cylm(self, Vector3(14.35, 1.05, 19.6), 0.055, 0.07, 2.1, MATS["bark_post"]);
-	_sign_board(self, Vector3(14.35, 2.45, 19.6), 1.85, 0.68);
-	_sign_text(self, Vector3(14.35, 2.45, 19.70), "優先パス", "PRIORITY PASS", 0.44, 0.0, Variant::nil(), "", 1.6, 0.54);
-	_sign_chains(self, 3.05, Vector3(14.35, 2.80, 19.6), 0.70);
-	// merchandise display in front of the expedition shop: goods table,
-	// ride-photo board and a live price sign
-	let mut gt = Vector3(-14.15, 0, 17.9);
-	boxm(self, gt + Vector3(0, 0.78, 0), Vector3(0.85, 0.09, 2.5), MATS["wood_dark"]);
-	for lx in [-0.32, 0.32] {
-		for lz in [-1.1, 1.1] {
-			boxm(self, gt + Vector3(lx, 0.38, lz), Vector3(0.09, 0.76, 0.09), MATS["wood_dark"]);
-		}
-	}
-	let mut goods_cols = [Color(0.74, 0.36, 0.26), Color(0.30, 0.52, 0.62), Color(0.86, 0.68, 0.28),;
-	// GD: Color(0.44, 0.62, 0.36), Color(0.62, 0.40, 0.56), Color(0.88, 0.84, 0.76)]
-	for i in 12 {
-		let mut gx2 = gt.x - 0.22 + float(i % 2) * 0.44;
-		let mut gz2 = gt.z - 1.05 + float(i / 2) * 0.42;
-		if i % 3 == 0 {
-			spherem(self, Vector3(gx2, 1.02, gz2), 0.17, _pmat(goods_cols[i % 6], 0.7), Vector3(1, 0.9, 1));
-			spherem(self, Vector3(gx2, 1.22, gz2), 0.11, _pmat(goods_cols[(i + 2) % 6], 0.7));
-		}
-		} else if i % 3 == 1 {
-		boxm(self, Vector3(gx2, 1.00, gz2), Vector3(0.30, 0.36, 0.30), _pmat(goods_cols[i % 6], 0.8));
-	}
-	} else {
-		cylm(self, Vector3(gx2, 1.02, gz2), 0.12, 0.14, 0.40, _pmat(goods_cols[i % 6], 0.55), Vector3.ZERO, 14);
-	}
-	let mut pb = Vector3(-14.15, 0, 13.55);
-	for lz in [-0.95, 0.95] {
-		boxm(self, pb + Vector3(0, 0.85, lz), Vector3(0.10, 1.7, 0.10), MATS["wood_dark"]);
-	}
-	boxm(self, pb + Vector3(0, 1.42, 0), Vector3(0.08, 1.35, 2.15), MATS["wood"]);
-	for r in 3 {
-		for c in 4 {
-			let mut card = boxm(self, pb + Vector3(0.07, 1.82 - r * 0.42, -0.78 + c * 0.52),;
-			Vector3(0.03, 0.34, 0.42), MATS["white_paint"]);
-			card.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
-			// GD: boxm(self, pb + Vector3(0.09, 1.86 - r * 0.42, -0.78 + c * 0.52),
-			Vector3(0.02, 0.20, 0.32), _pmat(goods_cols[(r * 4 + c) % 6], 0.6));
-		}
-	}
-	_sign_board(self, pb + Vector3(0.05, 2.42, 0), 1.7, 0.58, std::f64::consts::PI / 2, true);
-	_sign_text(self, pb + Vector3(0.16, 2.42, 0), "ライド写真", "RIDE PHOTO", 0.36, std::f64::consts::PI / 2, Variant::nil(), "", 1.45, 0.44);
-	shop_price_label = label3d(self, Vector3(-13.75, 2.25, 15.8), "", 56,;
-	Color(0.99, 0.93, 0.72), std::f64::consts::PI / 2, 3.4);
-	}
-	#[func]
-	pub fn _apply_upgrades_visual(&mut self) -> () {
-	if motor_node {
-		motor_node.visible = up_motor;
-	}
-	for ci in cars.size() {
-		let mut outer = ci == 0 or ci == 5;
-		cars[ci].visible = up_extra_car or not outer;
-		train2_cars[ci].visible = up_second_train and (up_extra_car or not outer);
-	}
-	for e in gate_config_roots {
-		// GD: (e[0] as Node3D).visible = bool(e[1]) == up_extra_car
-	}
-	for e in gate_lane_roots {
-		// GD: (e[0] as Node3D).visible = up_extra_car or (int(e[1]) >= 1 and int(e[1]) <= 4)
-	}
-	if shop_price_label {
-		shop_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]], "%s %d / Photo %d" % [_goods_name(0), c_goods_price[0], c_photo_price[0]]);
-		_fit_label3d(shop_price_label, 3.4);
-	}
-	if shop2_price_label and is_instance_valid(shop2_price_label) {
-		shop2_price_label.text = _t("%s %d / 写真 %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]], "%s %d / Photo %d" % [_goods_name(1), c_goods_price[1], c_photo_price[1]]);
-		_fit_label3d(shop2_price_label, 3.4);
-	}
-	_update_train_transform();
-	}
-	#[func]
-	pub fn _upgrade_defs(&mut self) -> Variant {
-	return [;
-	// GD: {"id": "motor", "name": _t("モーター化", "Motorised lift"), "price": _pace_price(4000), "owned": up_motor,
-	// GD: "desc": _t("坂は自動で登る。自転車漕ぎが不要になる", "The lift climbs automatically; no more pedalling")},
-	// GD: {"id": "auto_dispatch", "name": _t("自動発車", "Auto dispatch"), "price": _pace_price(4500), "owned": up_auto_dispatch,
-	// GD: "desc": _t("安全バー確認後に自動で合図→発車する", "Signals and dispatches automatically after the bar check")},
-	// GD: {"id": "auto_bar", "name": _t("自動バー確認", "Auto bar check"), "price": _pace_price(6000), "owned": up_auto_bar,
-	// GD: "desc": _t("ゲートを閉めると全席を自動確認（完全自動化）", "Checks every bar when the gate closes (full automation)")},
-	// GD: {"id": "extra_car", "name": _t("車両増結", "Extra cars"), "price": _pace_price(4000), "owned": up_extra_car,
-	// GD: "desc": _t("8席→12席。1回で乗れる人数が増える", "8 to 12 seats per dispatch")},
-	// GD: {"id": "second_train", "name": _t("2編成化", "Second train"), "price": _pace_price(8000), "owned": up_second_train,
-	// GD: "desc": _t("2編成目が自動運行し、輸送力が大きく上がる", "A second train runs automatically, boosting capacity")},
-	// GD: {"id": "attract", "name": _t("集客アップ Lv%d", "Attraction Lv%d") % mini(3, up_attract_lv + 1),
-	// GD: "price": _pace_price([2000, 5000, 10000][mini(2, up_attract_lv)]), "owned": up_attract_lv >= 3,
-	// GD: "desc": _t("来客数 +10/+20/+35 パーセント（現在 Lv%d）", "Guests +10/+20/+35 percent (now Lv%d)") % up_attract_lv},
-	// GD: {"id": "speed", "name": _t("速度アップ Lv%d", "Speed up Lv%d") % mini(3, up_speed_lv + 1),
-	// GD: "price": _pace_price([3000, 6000, 12000][mini(2, up_speed_lv)]), "owned": up_speed_lv >= 3,
-	// GD: "desc": _t("走行速度 +10/+20/+35 パーセント、満足度も上がる（現在 Lv%d）", "Ride speed +10/+20/+35 percent, happier guests (now Lv%d)") % up_speed_lv},
-	// GD: {"id": "training", "name": _t("スタッフ研修 Lv%d", "Staff training Lv%d") % mini(3, up_training_lv + 1),
-	// GD: "price": _pace_price([2500, 5000, 10000][mini(2, up_training_lv)]), "owned": up_training_lv >= 3,
-	// GD: "desc": _t("全スタッフの対応力 +25/+50/+80 パーセント（現在 Lv%d）", "All staff effectiveness +25/+50/+80 percent (now Lv%d)") % up_training_lv},
-	// GD: {"id": "shop_up", "name": _t("物販効率アップ Lv%d", "Shop efficiency Lv%d") % mini(3, up_shop_lv + 1),
-	// GD: "price": _pace_price([1500, 3000, 6000][mini(2, up_shop_lv)]), "owned": up_shop_lv >= 3,
-	// GD: "desc": _t("物販収入 +15/+30/+50 パーセント（現在 Lv%d）", "Shop income +15/+30/+50 percent (now Lv%d)") % up_shop_lv},
-	// GD: ]
-		Variant::nil()
-	}
-	#[func]
-	pub fn _buy_upgrade(&mut self, id: GString) -> Variant {
-	for d in _upgrade_defs() {
-		if d["id"] != id {
-			continue;
-		}
-		if d["owned"] {
-			_play_sfx("denied", -12.0);
-			_show_message(_t("購入済みです", "Already purchased"));
-			return false;
-		}
-		if coins < int(d["price"]) {
-			_play_sfx("denied", -12.0);
-			// GD: _show_message(_t("コインが足りません（必要 %d）" % int(d["price"]),
-			// GD: "Not enough coins (need %d)" % int(d["price"])))
-			return false;
-		}
-		coins -= int(d["price"]);
-		if true { // GD: match id:
-			// GD: "motor": up_motor = true
-			// GD: "auto_dispatch": up_auto_dispatch = true
-			// GD: "auto_bar": up_auto_bar = true
-			// GD: "extra_car": up_extra_car = true
-			if true { // GD: "second_train":
-				up_second_train = true;
-				_reset_train2();
-			}
-			// GD: "attract": up_attract_lv = mini(3, up_attract_lv + 1)
-			// GD: "shop_up": up_shop_lv = mini(3, up_shop_lv + 1)
-			// GD: "speed": up_speed_lv = mini(3, up_speed_lv + 1)
-			// GD: "training": up_training_lv = mini(3, up_training_lv + 1)
-		}
-		_apply_upgrades_visual();
-		_play_sfx("purchase", -4.0);
-		// GD: _show_message(_t("%s を購入しました（-%d コイン）" % [d["name"], int(d["price"])],
-		// GD: "Purchased %s (-%d coins)" % [d["name"], int(d["price"])]))
-		if phase == Phase.MANAGEMENT or phase == Phase.SUMMARY {
-			_save_game();
-		}
-		_refresh_overlay();
-		return true;
-	}
-	return false;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _attract_factor(&mut self) -> Variant {
-	return [1.0, 1.10, 1.20, 1.35][up_attract_lv];
-		Variant::nil()
-	}
-	#[func]
-	pub fn _shop_factor(&mut self) -> Variant {
-	return [1.0, 1.15, 1.30, 1.50][up_shop_lv];
-		Variant::nil()
-	}
-	#[func]
-	pub fn _speed_factor(&mut self) -> Variant {
-	return [1.0, 1.10, 1.20, 1.35][up_speed_lv];
-		Variant::nil()
-	}
-	#[func]
-	pub fn _training_factor(&mut self) -> Variant {
-	return [1.0, 1.25, 1.50, 1.80][up_training_lv];
-		Variant::nil()
-	}
-	#[func]
-	pub fn _staff_power(&mut self, post: GString) -> Variant {
-	// effective staff strength at a post, training included (batch 2)
-	return float(_staff_stars(post)) * _training_factor();
-		Variant::nil()
-	}
-	#[func]
-	pub fn _goods_name(&mut self, slot: i64) -> Variant {
-	let mut g = GOODS_CATALOG[clampi(c_goods_item[slot], 0, GOODS_CATALOG.size() - 1)];
-	return _t(str(g["name"]), str(g["en"]));
-		Variant::nil()
-	}
-	#[func]
-	pub fn _staff_at(&mut self, post: GString) -> Variant {
-	let mut best = {};
-	for st in staff {
-		if st["post"] == post and (best.is_empty() or int(st["stars"]) > int(best["stars"])) {
-			best = st;
-		}
-	}
-	return best;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _staff_stars(&mut self, post: GString) -> Variant {
-	// called many times per frame (guide/operator checks, per guest);
-	// staff assignments only change on hire/fire, so cache per frame
-	let mut frame = Engine.get_process_frames();
-	if frame != _staff_stars_frame {
-		_staff_stars_frame = frame;
-		_staff_stars_cache.clear();
-	}
-	if _staff_stars_cache.has(post) {
-		return int(_staff_stars_cache[post]);
-	}
-	let mut st = _staff_at(post);
-	let mut stars = int(st["stars"]) if not st.is_empty() else 0;
-	_staff_stars_cache[post] = stars;
-	return stars;
-		Variant::nil()
-	}
-	#[func]
-	pub fn _staff_capacity(&mut self) -> Variant {
-	return clampi(unlocked_lv - 2, 0, 8);
-		Variant::nil()
-	}
-	#[func]
-	pub fn _rebuild_staff_visuals(&mut self) -> () {
-	for st in staff {
-		if st.has("node") and is_instance_valid(st["node"]) {
-			// GD: st["node"].queue_free()
-		}
-		st.erase("node");
-	}
-	let mut post_count = {};
-	let mut skins = [Color(0.94, 0.74, 0.58), Color(0.86, 0.62, 0.46),;
-	// GD: Color(0.97, 0.80, 0.66), Color(0.72, 0.50, 0.36)]
-	let mut hairs = [Color(0.14, 0.11, 0.09), Color(0.32, 0.20, 0.11), Color(0.07, 0.07, 0.09),;
-	// GD: Color(0.50, 0.34, 0.18), Color(0.62, 0.30, 0.16), Color(0.78, 0.78, 0.80)]
-	let mut accents = [Color(0.85, 0.45, 0.20), Color(0.85, 0.72, 0.25), Color(0.72, 0.30, 0.42),;
-	// GD: Color(0.35, 0.55, 0.85), Color(0.45, 0.72, 0.35), Color(0.62, 0.45, 0.80),
-	// GD: Color(0.90, 0.55, 0.65), Color(0.30, 0.75, 0.72)]
-	for st in staff {
-		let mut look = int(st["look"]);
-		let mut post = st["post"];
-		let mut nth = int(post_count.get(post, 0));
-		post_count[post] = nth + 1;
-		let mut person = _make_person(Color(0.20, 0.58, 0.55), Color(0.38, 0.32, 0.26),;
-		// GD: skins[look % skins.size()], hairs[(look / 3) % hairs.size()],
-		// GD: look % 8, 0.94 + float(look % 5) * 0.03)
-		add_child(person["node"]);
-		let mut stand = person["stand"];
-		let mut accent = _pmat(accents[look % accents.size()], 0.7);
-		// uniform cap with an accent band + neck scarf: no two staff alike
-		let mut cap_y = 1.80 if person.get("quat", false) else 1.905;
-		cylm(stand, Vector3(0, cap_y, 0), 0.135 if person.get("quat", false) else 0.165, 0.155 if person.get("quat", false) else 0.185, 0.11, _pmat(Color(0.16, 0.44, 0.42), 0.8), Vector3.ZERO, 16);
-		cylm(stand, Vector3(0, cap_y - 0.043, 0), 0.158 if person.get("quat", false) else 0.188, 0.162 if person.get("quat", false) else 0.192, 0.035, accent, Vector3.ZERO, 16);
-		boxm(stand, Vector3(0, cap_y - 0.06, 0.20 if person.get("quat", false) else 0.24), Vector3(0.23, 0.03, 0.16) if person.get("quat", false) else Vector3(0.27, 0.03, 0.19), _pmat(Color(0.16, 0.44, 0.42), 0.8));
-		let mut scarf = cylm(stand, Vector3(0, 1.52, 0), 0.115, 0.135, 0.10, accent, Vector3.ZERO, 14);
-		scarf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF;
-		boxm(stand, Vector3(0.10, 1.30, 0.20), Vector3(0.11, 0.07, 0.03), MATS["gold"]);
-		// post prop
-		if true { // GD: match post:
-			if true { // GD: "guide":
-				beam(stand, Vector3(0.34, 0.75, 0.10), Vector3(0.40, 1.95, 0.14), 0.02, MATS["wood_dark"]);
-				boxm(stand, Vector3(0.56, 1.82, 0.14), Vector3(0.34, 0.24, 0.03), accent);
-			}
-			if true { // GD: "cleaning":
-				beam(stand, Vector3(0.30, 1.25, 0.22), Vector3(0.52, 0.10, 0.48), 0.025, MATS["wood"]);
-				boxm(stand, Vector3(0.54, 0.09, 0.50), Vector3(0.10, 0.18, 0.34), _pmat(Color(0.78, 0.64, 0.34), 0.95));
-			}
-			if true { // GD: "complaint":
-				boxm(stand, Vector3(-0.30, 1.02, 0.24), Vector3(0.30, 0.42, 0.04), MATS["wood"]);
-				boxm(stand, Vector3(-0.30, 1.04, 0.27), Vector3(0.24, 0.34, 0.02), MATS["white_paint"]);
-			}
-			if true { // GD: "shop":
-				boxm(stand, Vector3(0, 1.02, 0.205), Vector3(0.42, 0.72, 0.04), _pmat(Color(0.88, 0.82, 0.68), 0.9));
-			}
-			if true { // GD: "maintenance":
-				boxm(stand, Vector3(0.42, 0.22, 0.18), Vector3(0.46, 0.30, 0.26), _pmat(Color(0.68, 0.26, 0.20), 0.6, 0.2));
-				boxm(stand, Vector3(0.42, 0.42, 0.18), Vector3(0.30, 0.06, 0.08), MATS["steel_dark"]);
-			}
-			if true { // GD: "operator":
-				boxm(stand, Vector3(0.34, 1.18, 0.22), Vector3(0.10, 0.16, 0.10), MATS["black"]);
-				let mut lamp_m = _pmat(Color(0.30, 0.90, 0.40), 0.3);
-				lamp_m.emission_enabled = true;
-				lamp_m.emission = Color(0.30, 0.90, 0.40);
-				lamp_m.emission_energy_multiplier = 1.2;
-				spherem(stand, Vector3(0.34, 1.30, 0.22), 0.045, lamp_m);
-			}
-		}
-		let mut merge_exclude = [person["joints"]["sh_l"],;
-		// GD: person["joints"]["sh_r"], person["joints"]["hip_l"],
-		// GD: person["joints"]["hip_r"]]
-		if person.has("model") {
-			merge_exclude.append(person["model"]);
-		}
-		_merge_subtree(stand, merge_exclude);
-		_attach_seasonal_outfit(person, look, true);
-		let mut def = STAFF_POST_POS.get(post, STAFF_POST_POS[""]);
-		let mut base_pos = def[0];
-		let mut rot_y = def[1];
-		let mut side = Vector3(cos(rot_y), 0, -sin(rot_y));
-		let mut pos = base_pos + side * float(nth) * 0.9;
-		person["node"].global_position = pos;
-		person["node"].rotation = Vector3(0, rot_y, 0);
-		_pose_neutral(person);
-		st["node"] = person["node"];
-		st["person"] = person;
-		st["base_pos"] = pos;
-		st["base_rot_y"] = rot_y;
-		st["bob"] = float(look) * 1.37;
-	}
-	}
-	#[func]
-	pub fn _update_staff_idle(&mut self, t: f64) -> () {
-	for st in staff {
-		if not st.has("node") or not is_instance_valid(st["node"]) {
-			continue;
-		}
-		let mut node = st["node"];
-		let mut base = st["base_pos"];
-		node.global_position = base + Vector3(0, absf(sin(t * 1.6 + float(st["bob"]))) * 0.02, 0);
-		node.rotation.y = float(st["base_rot_y"]) + sin(t * 0.45 + float(st["bob"])) * 0.14;
-		if st["post"] == "guide" or st["post"] == "operator" {
-			let mut j = st["person"]["joints"];
-			j["sh_r"].rotation = Vector3(-2.35 + sin(t * 3.2 + float(st["bob"])) * 0.35, 0, 0.35);
-			j["el_r"].rotation.x = -0.25;
-		}
-	}
-	}
-	#[func]
-	pub fn _gen_candidates(&mut self) -> () {
-	// three fresh candidates each day, deterministic for the day number
-	candidate_day = day;
-	candidates = [];
-	let mut r = RandomNumberGenerator.new();
-	r.seed = day * 7919 + 1357;
-	let mut used = {};
-	for st in staff {
-		used[st["name"]] = true;
-	}
-	let mut guard = 0;
-	while candidates.size() < 3 and guard < 200 {
-		guard += 1;
-		let mut name = STAFF_NAMES[r.randi_range(0, STAFF_NAMES.size() - 1)];
-		if used.has(name) {
-			continue;
-		}
-		used[name] = true;
-		let mut roll = r.randf();
-		let mut stars = 1 if roll < 0.45 else (2 if roll < 0.80 else 3);
-		candidates.append({"name": name, "stars": stars, "look": _next_unique_look(), "hired": false});
-	}
-	}
-	#[func]
-	pub fn _hire_candidate(&mut self, idx: i64) -> Variant {
-	if idx < 0 or idx >= candidates.size() or candidates[idx]["hired"] {
-		return false;
-	}
-	if staff.size() >= _staff_capacity() {
-		_play_sfx("denied", -12.0);
-		// GD: _show_message(_t("雇用枠がいっぱいです（評判Lvで増えます）",
-		// GD: "No staff slots left (reputation Lv adds more)"))
-		return false;
-	}
-	let mut c = candidates[idx];
-	c["hired"] = true;
-	// start on the first post nobody covers yet; changeable any time
-	let mut post = "";
-	for p in STAFF_POSTS {
-		if _staff_at(p).is_empty() {
-			post = p;
-			break;
-		}
-	}
-	// GD: staff.append({"name": c["name"], "stars": int(c["stars"]), "post": post,
-	// GD: "look": int(c["look"])})
-	_rebuild_staff_visuals();
-	_play_sfx("purchase", -6.0);
-	// GD: _show_message(_t("%s（★%d）を雇用しました。配置：%s" % [c["name"], int(c["stars"]), _post_name(post)],
-	// GD: "Hired %s (★%d). Post: %s" % [c["name"], int(c["stars"]), _post_name(post)]))
-	if phase == Phase.MANAGEMENT or phase == Phase.SUMMARY {
-		_save_game();
-	}
-	_refresh_overlay();
-	return true;
-		Variant::nil()
 	}
 }
