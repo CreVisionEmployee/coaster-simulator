@@ -85,13 +85,6 @@ impl V {
 			Self::log_missing("Nil", method);
 			return V::nil();
 		}
-		if method == "get_current_rendering_method" {
-			// Godot 4.4+ API; on 4.3 read the project setting.
-			return V::singleton("ProjectSettings").callm(
-				"get_setting",
-				vec![V::from("rendering/renderer/rendering_method")],
-			);
-		}
 		if let Ok(obj) = self.0.try_to::<Gd<Object>>() {
 			if !obj.has_method(method) {
 				Self::log_missing(&obj.get_class().to_string(), method);
@@ -906,9 +899,9 @@ impl V {
 		V::from(ClassDb::singleton().class_get_integer_constant(class, name))
 	}
 	pub fn class_call(class: &str, method: &str, args: Vec<V>) -> V {
-		// class_call_static is Godot 4.4+; on 4.3 instantiate and call.
-		let inst = ClassDb::singleton().instantiate(class);
-		V(inst).callm(method, args)
+		// ClassDB.class_call_static (Godot 4.4+; runtime is 4.8).
+		let argv: Vec<Variant> = args.into_iter().map(|a| a.0).collect();
+		V(ClassDb::singleton().class_call_static(class, method, &argv))
 	}
 }
 

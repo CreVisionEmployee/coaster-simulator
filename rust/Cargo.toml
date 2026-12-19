@@ -7,7 +7,11 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-godot = { git = "https://github.com/godot-rust/gdext", branch = "master", features = ["api-4-3"] }
+# Runtime / CI / project.godot target Godot 4.8. gdext master has no
+# api-4-8 feature yet (latest is api-4-7), so compile against the 4.7 API:
+# an extension built against an older 4.x API loads on a newer 4.x runtime,
+# it just cannot use 4.8-only typed APIs. Switch to api-4-8 when gdext adds it.
+godot = { git = "https://github.com/godot-rust/gdext", branch = "master", features = ["api-4-7"] }
 
 # Release tuning (inspired by fixed-size, allocation-free simulation cores
 # such as disnana/GPT-6.3 native/sim.rs: keep the hot path lean and let the
