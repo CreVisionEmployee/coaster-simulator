@@ -60,8 +60,37 @@ impl V {
 		self.eval(rhs, op).truthy()
 	}
 
+	fn log_missing(type_name: &str, method: &str) {
+		use std::cell::RefCell;
+		use std::collections::HashSet;
+		thread_local! {
+			static SEEN: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+		}
+		let key = format!("{type_name}.{method}");
+		let first = SEEN.with(|s| s.borrow_mut().insert(key.clone()));
+		if first {
+			godot::global::godot_error!(
+				"[gd] method not found: {key} (returning nil, further occurrences suppressed)"
+			);
+		}
+	}
+
 	/// GDScript method call on any value: `x.foo(a, b)`.
 	pub fn callm(&self, method: &str, args: Vec<V>) -> V {
+		// Variant::call panics on nil receivers / missing methods, which
+		// in GDScript is a (non-fatal) runtime error returning null.
+		// Mirror GDScript: log once per (type, method) and return nil,
+		// instead of panicking every frame.
+		if self.is_nil() {
+			Self::log_missing("Nil", method);
+			return V::nil();
+		}
+		if let Ok(obj) = self.0.try_to::<Gd<Object>>() {
+			if !obj.has_method(method) {
+				Self::log_missing(&obj.get_class().to_string(), method);
+				return V::nil();
+			}
+		}
 		// VarDictionary/Array/String/Object all dispatch through Variant::call.
 		// A few GDScript builtins differ in name or are missing there.
 		match method {

@@ -253,7 +253,89 @@ impl Main {
 	let __sp = self as *mut Self;
 	if (self._quat_shader).clone() == V::nil() {
 		self._quat_shader = V::from(V::new_class("Shader"));
-		self._quat_shader = self._quat_shader.set_prop("code", V::from(r##""##));
+		self._quat_shader = self._quat_shader.set_prop("code", V::from(r##"
+shader_type spatial;
+render_mode diffuse_lambert, specular_schlick_ggx;
+uniform sampler2D base_tex : source_color, filter_linear_mipmap;
+uniform sampler2D mask_tex : filter_linear_mipmap;
+uniform vec4 shirt_col : source_color;
+uniform vec4 pants_col : source_color;
+uniform vec4 skin_col : source_color;
+uniform vec4 shoe_col : source_color;
+uniform float pattern = 0.0;
+uniform float uniform_flag = 0.0;
+uniform float pose_y = 0.0;
+varying vec3 bind_pos;
+vec4 cloth_mask(vec3 p) {
+	float ax = abs(p.x);
+	float shoes = 1.0 - smoothstep(0.115, 0.14, p.y);
+	float pants = smoothstep(0.12, 0.15, p.y)
+		* (1.0 - smoothstep(0.99, 1.02, p.y))
+		* (1.0 - smoothstep(0.27, 0.31, ax));
+	float shirt = smoothstep(0.985, 1.01, p.y)
+		* (1.0 - smoothstep(1.45, 1.48, p.y))
+		* (1.0 - smoothstep(0.56, 0.61, ax));
+	shirt *= 1.0 - (1.0 - smoothstep(0.07, 0.10, ax))
+		* smoothstep(1.40, 1.44, p.y);
+	float trim = shirt * max(1.0 - smoothstep(1.03, 1.06, p.y),
+		max(smoothstep(1.415, 1.44, p.y), smoothstep(0.49, 0.54, ax)));
+	trim = max(trim, pants * max(smoothstep(0.945, 0.975, p.y),
+		1.0 - smoothstep(0.18, 0.21, p.y)));
+	return vec4(shirt, pants, shoes, trim);
+}
+void vertex() {
+	bind_pos = VERTEX;
+	vec4 mask = cloth_mask(VERTEX + vec3(0.0, pose_y, 0.0));
+	float cloth = max(mask.r, mask.g);
+	VERTEX += NORMAL * (cloth * 0.016 + mask.b * 0.010);
+}
+void fragment() {
+	vec3 base = texture(base_tex, UV).rgb;
+	// bind_pos is the SKINNED position: seated, the whole body sits
+	// ~0.55m lower, so height bands must be shifted by pose_y or
+	// heads paint as shirts and torsos as pants (all-blue seated)
+	vec4 mask = cloth_mask(bind_pos + vec3(0.0, pose_y, 0.0));
+	float lum = clamp(dot(base, vec3(0.35, 0.45, 0.20)) * 1.55, 0.45, 1.05);
+	float weave = 0.96 + 0.04 * sin(UV.x * 900.0) * sin(UV.y * 900.0);
+	vec3 col = base * skin_col.rgb;
+	// shirt: fabric shading + per-person pattern (plain / stripes / check)
+	vec3 shirt_c = shirt_col.rgb * (0.72 + 0.28 * lum) * weave;
+	if (pattern > 1.5) {
+		float stripe = step(0.5, fract(bind_pos.y * 9.0));
+		shirt_c = mix(shirt_c, shirt_c * 0.72 + vec3(0.10), stripe * 0.55);
+	} else if (pattern > 0.5) {
+		float check = step(0.5, fract(bind_pos.y * 7.0)) *
+			step(0.5, fract((bind_pos.x + bind_pos.z) * 7.0));
+		shirt_c *= 1.0 - check * 0.22;
+	}
+	// uniform: front placket + chest pocket
+	float front = step(0.10, bind_pos.z);
+	float placket = front * (1.0 - smoothstep(0.008, 0.016, abs(bind_pos.x)))
+		* step(1.04, bind_pos.y) * step(bind_pos.y, 1.44);
+	shirt_c *= 1.0 - placket * uniform_flag * 0.35;
+	float pocket = front * step(0.06, bind_pos.x) * step(bind_pos.x, 0.15)
+		* step(1.24, bind_pos.y) * step(bind_pos.y, 1.34);
+	shirt_c *= 1.0 - pocket * uniform_flag * 0.18;
+	col = mix(col, shirt_c, mask.r);
+	// pants: denim-like weave, front crease shading
+	vec3 pants_c = pants_col.rgb * (0.70 + 0.30 * lum) * weave;
+	pants_c *= 0.94 + 0.06 * sin(UV.x * 500.0 + UV.y * 500.0);
+	col = mix(col, pants_c, mask.g);
+	// shoes: coloured upper, pale sole
+	vec3 shoe_c = shoe_col.rgb * (0.65 + 0.35 * lum);
+	shoe_c = mix(vec3(0.82, 0.80, 0.76), shoe_c, step(0.035, bind_pos.y));
+	col = mix(col, shoe_c, mask.b);
+	// trim (collar / hem / cuffs / waistband): darker band; waistband = belt
+	float belt = mask.g * mask.a * step(0.90, bind_pos.y + pose_y);
+	col = mix(col, col * 0.62, mask.a * max(mask.r, mask.g) * 0.85);
+	col = mix(col, vec3(0.23, 0.16, 0.11), belt * 0.9);
+	float buckle = belt * front * (1.0 - smoothstep(0.03, 0.045, abs(bind_pos.x)));
+	col = mix(col, vec3(0.75, 0.62, 0.30), buckle);
+	ALBEDO = col;
+	ROUGHNESS = 0.88;
+	SPECULAR = 0.18;
+}
+"##));
 	}
 		V::nil()
 	

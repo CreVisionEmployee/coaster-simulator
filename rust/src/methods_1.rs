@@ -2464,7 +2464,44 @@ impl Main {
 	// never on walking surfaces (checked against _path_blocked
 	// with a margin, so audit_path cannot worsen).
 	let mut sh: V = V::from(V::new_class("Shader"));
-	sh = sh.set_prop("code", V::from(r##""##));
+	sh = sh.set_prop("code", V::from(r##"
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_schlick_ggx;
+uniform vec4 base_color : source_color = vec4(0.16, 0.34, 0.12, 1.0);
+uniform vec4 tip_color : source_color = vec4(0.42, 0.66, 0.26, 1.0);
+uniform float bury = 0.0;
+uniform float wind_strength = 0.55;
+uniform float backlight = 0.0;
+uniform float dim = 1.0;
+uniform float fade_begin = 26.0;
+uniform float fade_end = 44.0;
+varying float hgt;
+varying vec3 tint;
+void vertex() {
+	hgt = UV.y;
+	tint = COLOR.rgb;
+	float phase = COLOR.a * 6.28318;
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float dist = distance(wp, CAMERA_POSITION_WORLD);
+	float fade = 1.0 - smoothstep(fade_begin, fade_end, dist);
+	float grow = fade * (1.0 - bury * 0.90);
+	VERTEX.y *= grow;
+	VERTEX.xz *= mix(0.30, 1.0, fade) * (1.0 - bury * 0.88);
+	float sway = sin(TIME * 1.9 + phase + wp.x * 0.35 + wp.z * 0.27)
+			+ 0.55 * sin(TIME * 3.7 + phase * 1.7 + wp.x * 0.9);
+	float bend = sway * 0.035 * wind_strength * hgt * hgt * grow;
+	VERTEX.x += bend;
+	VERTEX.z += bend * 0.6;
+	NORMAL = vec3(0.0, 1.0, 0.0);
+}
+void fragment() {
+	vec3 col = mix(base_color.rgb, tip_color.rgb, pow(hgt, 1.35));
+	ALBEDO = col * tint * dim;
+	ROUGHNESS = 0.92;
+	SPECULAR = 0.22;
+	EMISSION = tip_color.rgb * backlight * hgt * hgt;
+}
+"##));
 	
 ;V::nil()
 }
@@ -2622,7 +2659,43 @@ impl Main {
 	V(self.base_mut().call("add_child", &[V::from((curb_node).clone()).0]));
 	// ---- fallen leaves ----
 	let mut sh: V = V::from(V::new_class("Shader"));
-	sh = sh.set_prop("code", V::from(r##""##));
+	sh = sh.set_prop("code", V::from(r##"
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_schlick_ggx;
+uniform float amount = 0.2;
+uniform float vivid = 0.45;
+uniform float bury = 0.0;
+uniform float wet = 0.0;
+uniform float dim = 1.0;
+varying vec3 tint;
+varying vec2 luv;
+void vertex() {
+	tint = COLOR.rgb;
+	luv = UV;
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float dist = distance(wp, CAMERA_POSITION_WORLD);
+	float show = step(COLOR.a, amount)
+			* (1.0 - smoothstep(34.0, 50.0, dist));
+	VERTEX *= show;
+}
+void fragment() {
+	vec3 col = tint;
+	float lum = dot(col, vec3(0.299, 0.587, 0.114));
+	col = mix(vec3(lum) * vec3(0.92, 0.88, 0.72), col, vivid);
+	// centre vein + edge scorch + mottle
+	float vein = 1.0 - smoothstep(0.0, 0.07, abs(luv.x - 0.5));
+	float edge = smoothstep(0.32, 0.5, abs(luv.x - 0.5));
+	float mott = 0.88 + 0.24 * sin(luv.y * 23.0 + luv.x * 31.0)
+			* sin(luv.y * 7.0 - luv.x * 13.0);
+	col *= (1.0 - vein * 0.28) * (1.0 - edge * 0.30) * mott;
+	col *= 1.0 - wet * 0.38;
+	// winter: the few that show are dusted white
+	col = mix(col, vec3(0.80, 0.84, 0.90) * (0.45 + lum), bury * 0.75);
+	ALBEDO = col * dim;
+	ROUGHNESS = mix(0.94, 0.42, wet);
+	SPECULAR = mix(0.20, 0.55, wet);
+}
+"##));
 	
 ;V::nil()
 }
@@ -2687,7 +2760,76 @@ impl Main {
 	// worsen. Shader recolours per season: autumn leaf litter,
 	// winter snow cap, wet darkening in rain.
 	let mut sh: V = V::from(V::new_class("Shader"));
-	sh = sh.set_prop("code", V::from(r##""##));
+	sh = sh.set_prop("code", V::from(r##"
+shader_type spatial;
+render_mode diffuse_lambert_wrap, specular_schlick_ggx;
+uniform vec4 grass_color : source_color = vec4(0.30, 0.52, 0.20, 1.0);
+uniform float leaf_amt = 0.15;
+uniform float snow_amt = 0.0;
+uniform float wet = 0.0;
+uniform float dim = 1.0;
+varying vec2 buv;
+varying vec4 tint;
+varying vec3 wpos;
+float hash21(vec2 p) {
+	p = fract(p * vec2(234.34, 435.345));
+	p += dot(p, p + 34.23);
+	return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1, 0)), f.x),
+		mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), f.x), f.y);
+}
+void vertex() {
+	buv = UV;
+	tint = COLOR;
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	float rf = buv.y;
+	vec2 wp = wpos.xz;
+	// bark-chip mulch: elongated cells in two directions
+	float chip = vnoise(vec2(wp.x * 14.0, wp.y * 42.0)) * 0.55
+		+ vnoise(vec2(wp.x * 38.0, wp.y * 13.0)) * 0.45;
+	float grain = vnoise(wp * 55.0);
+	float patch = vnoise(wp * 3.1 + tint.a * 17.0);
+	vec3 mulch = mix(vec3(0.24, 0.16, 0.09), vec3(0.50, 0.36, 0.21),
+		chip);
+	mulch *= 0.82 + 0.36 * grain;
+	// dark damp soil showing between chips near the trunk
+	vec3 soil = vec3(0.20, 0.14, 0.085) * (0.8 + 0.45 * grain);
+	vec3 col = mix(soil, mulch, smoothstep(0.05, 0.42, rf)
+		* (0.55 + 0.45 * patch));
+	// root-flare grooves shade the ring
+	float groove = 0.5 + 0.5 * cos(buv.x * 6.28318 * 6.0);
+	col *= 1.0 - 0.20 * (1.0 - groove) * (1.0 - rf);
+	// worn grass fringe: green flecks take over toward the rim,
+	// patchy so the edge never reads as a drawn circle
+	float fleck = vnoise(wp * 26.0 + 4.7);
+	float grass_mix = smoothstep(0.62, 0.98, rf + (patch - 0.5) * 0.30)
+		* smoothstep(0.25, 0.75, fleck + rf * 0.35);
+	col = mix(col, grass_color.rgb * (0.62 + 0.42 * fleck), grass_mix);
+	// autumn: fallen-leaf speckle over the mulch
+	float leaf_n = hash21(floor(wp * 22.0));
+	float leaf = step(1.0 - leaf_amt * 0.55, leaf_n)
+		* (1.0 - smoothstep(0.75, 1.0, rf));
+	vec3 leaf_col = mix(vec3(0.55, 0.26, 0.08), vec3(0.72, 0.44, 0.14),
+		hash21(floor(wp * 22.0) + 9.1));
+	col = mix(col, leaf_col, leaf * 0.85);
+	// winter: snow settles on the mound, thinner at the rim
+	float snow = snow_amt * (0.45 + 0.55 * vnoise(wp * 5.0))
+		* (1.0 - smoothstep(0.8, 1.0, rf) * 0.6);
+	vec3 snow_col = vec3(0.80, 0.85, 0.92) * (0.82 + 0.30 * grain);
+	col = mix(col, snow_col, clamp(snow, 0.0, 1.0));
+	col *= 1.0 - wet * 0.34;
+	ALBEDO = col * tint.rgb * dim;
+	ROUGHNESS = mix(0.96, 0.48, wet);
+	SPECULAR = mix(0.18, 0.5, wet);
+}
+"##));
 	
 ;V::nil()
 }
@@ -2744,7 +2886,177 @@ impl Main {
 		return V::from((self.prop_base_mat).clone());
 	}
 	let mut sh: V = V::from(V::new_class("Shader"));
-	sh = sh.set_prop("code", V::from(r##""##));
+	sh = sh.set_prop("code", V::from(r##"
+shader_type spatial;
+render_mode diffuse_lambert_wrap, specular_schlick_ggx;
+uniform vec4 grass_color : source_color = vec4(0.30, 0.52, 0.20, 1.0);
+uniform float leaf_amt = 0.15;
+uniform float snow_amt = 0.0;
+uniform float wet = 0.0;
+uniform float dim = 1.0;
+varying vec2 buv;
+varying vec4 tint;
+varying vec3 wpos;
+float hash21(vec2 p) {
+	p = fract(p * vec2(234.34, 435.345));
+	p += dot(p, p + 34.23);
+	return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1, 0)), f.x),
+		mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), f.x), f.y);
+}
+void vertex() {
+	buv = UV;
+	tint = COLOR;
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	float rf = buv.y;
+	float mode = floor(tint.a + 0.001);
+	float seed = fract(tint.a) * 23.0;
+	vec2 wp = wpos.xz;
+	float grain = vnoise(wp * 55.0 + seed);
+	float patch = vnoise(wp * 3.4 + seed);
+	float fleck = vnoise(wp * 26.0 + 4.7 + seed);
+	vec3 col;
+	if (mode < 0.5) {
+		// hedge: bark-chip mulch over damp soil, like tree bases
+		float chip = vnoise(vec2(wp.x * 14.0, wp.y * 42.0)) * 0.55
+			+ vnoise(vec2(wp.x * 38.0, wp.y * 13.0)) * 0.45;
+		vec3 mulch = mix(vec3(0.23, 0.15, 0.085),
+			vec3(0.48, 0.34, 0.20), chip) * (0.82 + 0.36 * grain);
+		vec3 soil = vec3(0.19, 0.13, 0.08) * (0.8 + 0.45 * grain);
+		col = mix(soil, mulch, smoothstep(0.05, 0.45, rf)
+			* (0.55 + 0.45 * patch));
+	} else if (mode < 1.5) {
+		// bench: trampled pale gravel/dust, scuffed darker where
+		// feet shuffle in front of the seat, worn light centre
+		float stones = hash21(floor(wp * 34.0 + seed));
+		vec3 gravel = mix(vec3(0.42, 0.36, 0.27),
+			vec3(0.60, 0.53, 0.42), stones)
+			* (0.85 + 0.30 * grain);
+		float scuff = vnoise(vec2(wp.x * 6.0, wp.y * 30.0) + seed);
+		col = gravel * (0.88 + 0.24 * patch);
+		col *= 1.0 - 0.22 * smoothstep(0.55, 0.9, scuff)
+			* (1.0 - rf);
+		col = mix(col, vec3(0.52, 0.44, 0.33),
+			(1.0 - smoothstep(0.0, 0.55, rf)) * 0.35);
+	} else if (mode < 2.5) {
+		// lantern: compacted dirt ring with gravel speckle
+		float stones = hash21(floor(wp * 40.0 + seed));
+		vec3 dirt = mix(vec3(0.30, 0.22, 0.14),
+			vec3(0.46, 0.36, 0.24), patch)
+			* (0.82 + 0.36 * grain);
+		dirt = mix(dirt, vec3(0.58, 0.52, 0.44),
+			step(0.82, stones) * 0.55);
+		col = dirt * (0.9 + 0.2 * fleck);
+		col *= 1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.4, rf));
+	} else if (mode > 5.5) {
+		// deadwood (batch 84): damp dark soil against the
+		// stump / log, bark-chip mulch, moss creeping out
+		// from the shaded foot, pale wood chips and twig
+		// litter shed by the rotting wood
+		float chip = vnoise(vec2(wp.x * 14.0, wp.y * 42.0)) * 0.55
+			+ vnoise(vec2(wp.x * 38.0, wp.y * 13.0)) * 0.45;
+		vec3 mulch = mix(vec3(0.20, 0.13, 0.075),
+			vec3(0.42, 0.30, 0.18), chip) * (0.82 + 0.36 * grain);
+		vec3 soil = vec3(0.14, 0.095, 0.055) * (0.8 + 0.45 * grain);
+		col = mix(soil, mulch, smoothstep(0.12, 0.52, rf)
+			* (0.55 + 0.45 * patch));
+		float moss_n = vnoise(wp * 9.0 + seed * 1.7);
+		float moss = smoothstep(0.40, 0.78,
+				moss_n + (1.0 - rf) * 0.42)
+			* (1.0 - smoothstep(0.55, 0.95, rf));
+		vec3 moss_col = mix(vec3(0.09, 0.155, 0.07),
+			vec3(0.19, 0.26, 0.125), fleck);
+		col = mix(col, moss_col, moss * 0.62);
+		float wchip = hash21(floor(wp * 30.0 + seed * 5.3));
+		col = mix(col, vec3(0.62, 0.50, 0.34),
+			step(0.88, wchip) * (1.0 - smoothstep(0.7, 1.0, rf)) * 0.65);
+		float twig = vnoise(vec2(wp.x * 8.0, wp.y * 60.0) + seed);
+		col *= 1.0 - 0.28 * smoothstep(0.72, 0.92, twig)
+			* (1.0 - smoothstep(0.7, 1.0, rf));
+	} else if (mode > 4.5) {
+		// bush (batch 83): bark-chip mulch ring like the
+		// hedge band, but the centre stays dark damp soil
+		// under the canopy and shed leaves / twig litter
+		// speckle the whole ring all year
+		float chip = vnoise(vec2(wp.x * 14.0, wp.y * 42.0)) * 0.55
+			+ vnoise(vec2(wp.x * 38.0, wp.y * 13.0)) * 0.45;
+		vec3 mulch = mix(vec3(0.23, 0.15, 0.085),
+			vec3(0.48, 0.34, 0.20), chip) * (0.82 + 0.36 * grain);
+		vec3 soil = vec3(0.17, 0.115, 0.07) * (0.8 + 0.45 * grain);
+		col = mix(soil, mulch, smoothstep(0.18, 0.58, rf)
+			* (0.55 + 0.45 * patch));
+		float twig = vnoise(vec2(wp.x * 8.0, wp.y * 60.0) + seed);
+		col *= 1.0 - 0.28 * smoothstep(0.72, 0.92, twig)
+			* (1.0 - smoothstep(0.7, 1.0, rf));
+		float shed = hash21(floor(wp * 26.0 + seed * 3.1));
+		col = mix(col, vec3(0.42, 0.28, 0.12),
+			step(0.90, shed) * (1.0 - smoothstep(0.75, 1.0, rf)) * 0.7);
+	} else {
+		// stone plinth (batch 74): damp dark soil against the
+		// stone, moss creeping out from the foot, pale gravel
+		// and stone chips scattered through the outer ring.
+		// Mode 4 (batch 77 fence / queue post feet) is the
+		// same ring with the moss thinned right down: posts
+		// stand in trodden dirt, not in a moss bed.
+		float stones = hash21(floor(wp * 36.0 + seed));
+		vec3 soil = mix(vec3(0.17, 0.12, 0.075),
+			vec3(0.34, 0.26, 0.16), patch)
+			* (0.80 + 0.40 * grain);
+		float moss_n = vnoise(wp * 9.0 + seed * 1.7);
+		float moss = smoothstep(0.42, 0.78,
+				moss_n + (1.0 - rf) * 0.38)
+			* (1.0 - smoothstep(0.55, 0.95, rf));
+		vec3 moss_col = mix(vec3(0.09, 0.155, 0.07),
+			vec3(0.19, 0.26, 0.125), fleck);
+		col = mix(soil, moss_col,
+			moss * (mode > 3.5 ? 0.30 : 0.78));
+		col = mix(col, vec3(0.56, 0.52, 0.45),
+			step(0.86, stones) * smoothstep(0.25, 0.6, rf) * 0.6);
+		col *= 1.0 - 0.30 * (1.0 - smoothstep(0.0, 0.38, rf));
+	}
+	// worn grass fringe toward the rim, patchy so the edge
+	// never reads as a drawn ellipse (less on bench dust)
+	float fringe_amt = mode > 0.5 && mode < 1.5 ? 0.45
+		: (mode > 3.5 && mode < 4.5 ? 0.40 : 1.0);
+	float grass_mix = smoothstep(0.60, 0.98,
+		rf + (patch - 0.5) * 0.30)
+		* smoothstep(0.25, 0.75, fleck + rf * 0.35) * fringe_amt;
+	col = mix(col, grass_color.rgb * (0.62 + 0.42 * fleck),
+		grass_mix);
+	// autumn: fallen-leaf speckle, heaviest under bushes
+	float leaf_n = hash21(floor(wp * 22.0 + seed));
+	float leaf = step(1.0 - leaf_amt * (mode > 4.5 ? 0.85 : (mode < 0.5 ? 0.65 : (mode > 2.5 ? 0.45 : 0.4))),
+			leaf_n) * (1.0 - smoothstep(0.75, 1.0, rf));
+	vec3 leaf_col = mix(vec3(0.55, 0.26, 0.08),
+		vec3(0.72, 0.44, 0.14),
+		hash21(floor(wp * 22.0 + seed) + 9.1));
+	col = mix(col, leaf_col, leaf * 0.85);
+	// winter: snow settles, thinner at the rim and where feet
+	// keep bench patches trodden
+	float trodden = mode > 0.5 && mode < 1.5 ? 0.55
+		: (mode > 2.5 && mode < 4.5 ? 0.6 : 1.0);
+	float snow = snow_amt * trodden
+		* (0.45 + 0.55 * vnoise(wp * 5.0 + seed))
+		* (1.0 - smoothstep(0.8, 1.0, rf) * 0.6);
+	vec3 snow_col = vec3(0.80, 0.85, 0.92) * (0.82 + 0.30 * grain);
+	col = mix(col, snow_col, clamp(snow, 0.0, 1.0));
+	col *= 1.0 - wet * 0.34;
+	ALBEDO = col * tint.rgb * dim;
+	// stippled rim so the patch melts into grass or paving
+	ALPHA = 1.0 - smoothstep(0.80, 1.0,
+		rf + (fleck - 0.5) * 0.22);
+	ALPHA_SCISSOR_THRESHOLD = 0.5;
+	ROUGHNESS = mix(0.96, 0.48, wet);
+	SPECULAR = mix(0.18, 0.5, wet);
+}
+"##));
 		V::nil()
 	
 ;V::nil()
