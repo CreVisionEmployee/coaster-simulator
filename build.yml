@@ -194,8 +194,13 @@ jobs:
           set -euo pipefail
           # NDKが無ければ取得（setup-android は platform-tools のみ入れている）
           if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            # yes は sdkmanager 終了時に Broken pipe で落ちるため
+            # pipefail を一時的に外し、成否は NDK ディレクトリで判定する
+            set +o pipefail
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null || \
             yes | sdkmanager "ndk;27.2.12479018"
+            set -o pipefail
+            test -d "$ANDROID_NDK_HOME"
           fi
           cargo install cargo-ndk --locked
           # arm64 / x86_64 / x86(i686) / arm32(armv7) を保持（エミュレータ検証用にx86系を外さない）
