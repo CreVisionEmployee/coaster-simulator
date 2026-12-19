@@ -31,6 +31,12 @@ main.gd の全コードを godot-rust (gdext) の GDExtension として Rust 側
 - デフォルト引数は落としている。呼び出し側の補完が必要な箇所がある。
 - audit_overlap.gd / audit_path.gd は開発用ツールのため GDScript のまま。
 - Android x86 / x86_64 はエミュレータ検証用に gdextension 側にも残してある。
+- CI制約（2026-12-19確認）: godot-rust(gdext)は64bit専用で、32bit
+  （i686 / armv7）と wasm32 では godot-core の Variant サイズ静的
+  アサーション（E0080）で失敗する。v0.5.6 / v0.4.5 でも同様。
+  そのためルート build.yml では windows-x86 / linux-x86 / linux-arm32 /
+  web / Android i686・armv7 を対象外にした。Android x86_64 は保持。
+  32bit/Web対応には gdext 側の対応か別実装が必要。
 
 ## ビルド
 ```
