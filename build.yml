@@ -1,0 +1,64 @@
+# Rust beta build workflow proposal (place at .github/workflows/rust-build.yml)
+name: rust-beta-build
+on:
+  push:
+    branches: [rust-beta]
+  workflow_dispatch:
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build GDExtension (release)
+        working-directory: rust
+        run: cargo build --release --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coaster-rust-${{ matrix.target }}
+          path: |
+            rust/target/${{ matrix.target }}/release/libcoaster_rust.*
+            rust/target/${{ matrix.target }}/release/coaster_rust.dll
+          if-no-files-found: ignore
+  android:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-linux-android, x86_64-linux-android, i686-linux-android]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build GDExtension (Android release)
+        working-directory: rust
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: cargo ndk -t ${{ matrix.target }} build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coaster-rust-${{ matrix.target }}
+          path: rust/target/${{ matrix.target }}/release/libcoaster_rust.so
+          if-no-files-found: ignore
